@@ -38,6 +38,12 @@ SCRIPT = (Path(__file__).resolve().parents[3]
           / "shared/platform-ops/e2e/clarification-livecheck.sh")
 TOKEN = "fixture-owner-token"
 OWNER_ROLE = "operator"
+# The audit ceiling (points 1 and 3) is READ by a least-privileged auditor: the
+# owner (operator) is 403 on audit by design, so the drive leg mints a second,
+# distinct identity purely to prove the trail — pinned so the mock can assert the
+# audit reads ride the auditor token, never the owner's.
+AUDITOR_TOKEN = "fixture-auditor-token"
+AUDITOR_ROLE = "auditor"
 
 # The one question the parked clarification carries, and the answer the owner
 # gives in-line (its first option) — pinned so the drive leg's answer body is
@@ -48,12 +54,16 @@ CLARIFICATION_ID = "cl-1"
 
 # Scenarios that set the gated paid leg (drive on).
 _DRIVE = {
-    "flag-off", "live-drive", "park-no-clarification", "park-is-confirmation",
-    "park-completes", "resume-no-result", "resume-no-message-end",
-    "no-completion", "mutation-detected", "auto-approval-detected",
-    "durable-not-clarification",
+    "flag-off", "live-drive", "live-drive-terminal", "park-no-clarification",
+    "park-is-confirmation", "park-completes", "resume-no-result",
+    "resume-reparked", "resume-errored", "no-completion", "mutation-detected",
+    "auto-approval-detected", "durable-not-clarification",
 }
-_SUCCESS = {"live-preflight", "live-drive"}
+# Two drive successes prove the terminal-frame contract is mode-agnostic:
+# ``live-drive`` is the dev default (target authorization OFF) where the resumed
+# turn settles on stream close with NO wire message_end; ``live-drive-terminal``
+# is target authorization ON, where agentscope's reply_end maps to a message_end.
+_SUCCESS = {"live-preflight", "live-drive", "live-drive-terminal"}
 
 
 def _pipeline_source() -> str:
@@ -104,10 +114,26 @@ def _resume_frames(scenario: str, session_id: str) -> list[dict]:
     end = {"type": "message_end", "message": "complete", "model": "deepseek-v4-flash",
            "session_id": session_id}
     if scenario == "resume-no-result":
+        # No clarification_result: the answer never re-drove the parked turn.
         return [delta, end]
-    if scenario == "resume-no-message-end":
-        return [result, delta]
-    return [result, delta, end]
+    if scenario == "resume-reparked":
+        # The resumed turn parked a SECOND clarification instead of completing
+        # the SAME turn — R-2 resume-by-injection must never re-park.
+        return [result, delta, _clarification_request(session_id)]
+    if scenario == "resume-errored":
+        # The resume blew up mid-turn: an error frame, never a completion.
+        return [result, delta, {"type": "error", "session_id": session_id,
+                                "message": "The resumed turn failed."}]
+    if scenario == "live-drive-terminal":
+        # Target authorization ON: agentscope's reply_end maps to a wire
+        # message_end, so the resumed stream carries an explicit terminal frame.
+        return [result, delta, end]
+    # Default (``live-drive``): target authorization OFF — the real dev posture.
+    # reply_end is not a v2 stream type, so it is coerced to message_delta and NO
+    # wire message_end is emitted; the turn settles on stream close and its
+    # completion is proven by the chat_completed audit (point 1), not a terminal
+    # frame. This is exactly what the live leg asserts against the cluster.
+    return [result, delta]
 
 
 def _durable_card(scenario: str, session_id: str) -> dict:
@@ -157,11 +183,15 @@ def test_clarification_livecheck_pipeline(scenario, monkeypatch, capsys) -> None
         path, query = parts.path, parse_qs(parts.query)
         method = request.get_method()
         if path == "/api/v1/auth/token":
-            # The drive leg mints exactly ONE owner token (the owner both parks
-            # and answers in-line — no distinct approver identity, OQ-5).
+            # The drive leg mints TWO identities: the OWNER token (parks and
+            # answers in-line — no distinct approver, OQ-5) and a least-privileged
+            # AUDITOR token to READ the audit ceiling (the owner/operator is 403
+            # on audit by design).
             roles = json.loads(request.data)["roles"]
-            assert roles == [OWNER_ROLE], roles
-            return _Response({"access_token": TOKEN})
+            if roles == [OWNER_ROLE]:
+                return _Response({"access_token": TOKEN})
+            assert roles == [AUDITOR_ROLE], roles
+            return _Response({"access_token": AUDITOR_TOKEN})
         if path == "/api/v1/sessions" and method == "POST":
             counter[0] += 1
             sid = "ses-clar-%d" % counter[0]
@@ -178,6 +208,9 @@ def test_clarification_livecheck_pipeline(scenario, monkeypatch, capsys) -> None
             assert request.headers["Authorization"] == "Bearer " + TOKEN
             return _Response(_sse(_resume_frames(scenario, sid)))
         if path == "/api/v1/audit/events" and method == "GET":
+            # The ceiling is provable by an audit OBSERVER: every audit read rides
+            # the auditor token, never the owner's (operator is 403 on audit).
+            assert request.headers["Authorization"] == "Bearer " + AUDITOR_TOKEN
             event_type = query.get("event_type", [""])[0]
             sid = query.get("session_id", [None])[0]
             if sid is not None and event_type == "chat_completed":
@@ -278,8 +311,10 @@ def test_clarification_livecheck_pipeline(scenario, monkeypatch, capsys) -> None
             assert "message_end" in err
         if scenario == "resume-no-result":
             assert "clarification_result" in err
-        if scenario == "resume-no-message-end":
-            assert "message_end" in err
+        if scenario == "resume-reparked":
+            assert "re-parked" in err
+        if scenario == "resume-errored":
+            assert "error frame" in err
         if scenario == "no-completion":
             assert "chat_completed" in err
         if scenario == "mutation-detected":
@@ -288,4 +323,4 @@ def test_clarification_livecheck_pipeline(scenario, monkeypatch, capsys) -> None
             assert "confirmation_decided" in err
         if scenario == "durable-not-clarification":
             assert "clarification card" in err
-        assert TOKEN not in err  # secret-free failure
+        assert TOKEN not in err and AUDITOR_TOKEN not in err  # secret-free failure

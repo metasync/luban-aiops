@@ -10,6 +10,22 @@ waves and validation outcomes rather than published product releases.
 
 ## Available Notes
 
+- `2026-11-28-spec-080-clarification-park-patch.md`
+  - patch (v0.62.1) — follow-up to the v0.62.0 SPEC-080 agent-initiated
+    clarification, from the billable live-check and an L3 deep security review.
+    Fixes `GatewayPermissionMiddleware` mis-classifying the read-only external
+    `AskUser` builtin (a clarification parked as a *mutating* confirmation with
+    approver routing, instead of a `park_kind="clarification"` the session owner
+    answers in-line), and the live-check's drive leg asserting a wire
+    `message_end` that target-authorization-off never emits (replaced with a
+    mode-agnostic completion contract leaning on the `chat_completed` audit). The
+    L3 review surfaced one medium-severity access-control finding (CWE-863)
+    against the new read-only-external ALLOW branch; the patch binds it to a
+    closed name allowlist (`{"AskUser"}`) plus a registration-origin check (no
+    `gateway_tool_name`), so a model-selected or gateway-discovered external tool
+    cannot ride it past the SPEC-020 approval gate. With `AGENT_ASKUSER_ENABLED`
+    off (the default) every deployed path stays byte-identical; no contract,
+    schema, or knob changes.
 - `2026-11-27-spec-080-agent-initiated-clarification.md`
   - minor (v0.62.0) — agent-initiated clarification (SPEC-080). Adds a second,
     **read-only** HITL park *kind* beside the mutating confirmation: behind the

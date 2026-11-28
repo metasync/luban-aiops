@@ -51,9 +51,11 @@ def _load_schema(name: str) -> dict:
 
 
 class _StubTool:
-    def __init__(self, name, gateway_tool_name=None, is_read_only=True):
+    def __init__(self, name, gateway_tool_name=None, is_read_only=True,
+                 is_external_tool=False):
         self.name = name
         self.is_read_only = is_read_only
+        self.is_external_tool = is_external_tool
         if gateway_tool_name is not None:
             self.gateway_tool_name = gateway_tool_name
 
@@ -287,6 +289,76 @@ class GatewayPermissionMiddlewareTests(unittest.TestCase):
             auto_allowed=frozenset({"k8s_restart_pod"}),
         )
         tool = _StubTool("k8s_restart_pod", is_read_only=False)
+        decision, calls = self._decide(mw, tool)
+        self.assertEqual(decision.behavior, PermissionBehavior.ASK)
+        self.assertEqual(calls, [])
+
+    def test_read_only_external_builtin_allowed_not_asked(self) -> None:
+        """SPEC-080 R-5 regression (the v0.62.0 clarification defect): the
+        read-only ``AskUser`` external builtin is ALLOWed, never ASKed. An ASK
+        parks the call on ``RequireUserConfirmEvent`` (the SPEC-020 mutating
+        approval bridge); only an ALLOW lets agentscope emit
+        ``RequireExternalExecutionEvent``, which the kernel bridges to the
+        read-only ``clarification`` park the OWNER answers in-line (OQ-5). The
+        builtin is not a gateway tool, so it is absent from the auto-allow list
+        and — pre-fix — fell straight through to the ASK catch-all. Delegation
+        is bypassed (the built-in engine is never consulted)."""
+        from agentscope.permission import PermissionBehavior
+
+        mw = GatewayPermissionMiddleware()
+        tool = _StubTool("AskUser", is_read_only=True, is_external_tool=True)
+        decision, calls = self._decide(mw, tool)
+        self.assertEqual(decision.behavior, PermissionBehavior.ALLOW)
+        self.assertEqual(calls, [])  # built-in resolution bypassed
+
+    def test_mutating_external_tool_still_asks(self) -> None:
+        """Scope guard for the SPEC-080 exemption: it is keyed on the read-only
+        half, so a hypothetical *mutating* external tool (``is_read_only=False``)
+        is NOT admitted here and still parks on the ASK catch-all. v1 admits only
+        the read-only ``AskUser`` builtin as an external tool; this pins that the
+        exemption cannot silently widen to a mutating one."""
+        from agentscope.permission import PermissionBehavior
+
+        mw = GatewayPermissionMiddleware()
+        tool = _StubTool("AskUser", is_read_only=False, is_external_tool=True)
+        decision, calls = self._decide(mw, tool)
+        self.assertEqual(decision.behavior, PermissionBehavior.ASK)
+        self.assertEqual(calls, [])
+
+    def test_non_builtin_read_only_external_tool_still_asks(self) -> None:
+        """v0.62.1 L3 access-control regression: the SPEC-080 exemption is keyed
+        on a closed name allowlist, not on the self-declared attributes alone. A
+        *non-builtin* external tool that merely declares ``is_read_only=True`` +
+        ``is_external_tool=True`` (any name other than the kernel-defined
+        ``AskUser``) is NOT admitted and still parks on the ASK catch-all, so an
+        agent/model-selected external tool can never ride the read-only-external
+        branch past the SPEC-020 approval gate."""
+        from agentscope.permission import PermissionBehavior
+
+        mw = GatewayPermissionMiddleware()
+        tool = _StubTool(
+            "SomeModelSelectedExternal", is_read_only=True, is_external_tool=True,
+        )
+        decision, calls = self._decide(mw, tool)
+        self.assertEqual(decision.behavior, PermissionBehavior.ASK)
+        self.assertEqual(calls, [])
+
+    def test_gateway_discovered_tool_named_askuser_still_asks(self) -> None:
+        """v0.62.1 L3 access-control regression (registration-origin check): the
+        exemption also requires the resolved tool to be a kernel-registered
+        builtin, proven by the ABSENCE of ``gateway_tool_name`` (every
+        gateway-discovered tool carries its dotted name there). A gateway tool
+        that collides with the builtin name ``AskUser`` and self-declares
+        ``is_read_only`` / ``is_external_tool`` is therefore NOT admitted and
+        still ASKs — the origin check, not the name alone, binds the exemption
+        to the kernel's own ``build_askuser_tool`` registration."""
+        from agentscope.permission import PermissionBehavior
+
+        mw = GatewayPermissionMiddleware()
+        tool = _StubTool(
+            "AskUser", gateway_tool_name="ext.ask_user",
+            is_read_only=True, is_external_tool=True,
+        )
         decision, calls = self._decide(mw, tool)
         self.assertEqual(decision.behavior, PermissionBehavior.ASK)
         self.assertEqual(calls, [])

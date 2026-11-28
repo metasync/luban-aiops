@@ -125,6 +125,19 @@ KERNEL_LOCAL_TOOL_NAMES = TASK_TOOL_NAMES | {
     COMPRESS_CONTEXT_TOOL_NAME,
 }
 
+# SPEC-080 R-5 (hardened v0.62.1): the closed set of kernel-defined read-only
+# external builtins the permission gate may auto-ALLOW for an in-line
+# clarification park. Only the agentscope ``AskUser`` tool qualifies: the kernel
+# registers it (``build_askuser_tool``) behind ``AGENT_ASKUSER_ENABLED``, it is
+# not a gateway tool, and it executes nothing. Admission is bound to this name
+# allowlist PLUS a registration-origin check (the resolved tool carries no
+# ``gateway_tool_name``), never to the self-declared ``is_read_only`` /
+# ``is_external_tool`` attributes alone, so a model-selected or gateway-discovered
+# external tool cannot ride the branch past the SPEC-020 approval gate. The name
+# mirrors ``ASK_USER_TOOL_NAME`` in kernel_confirmations, kept local because that
+# module already imports this one (a top-level import here would be circular).
+READ_ONLY_EXTERNAL_BUILTIN_NAMES = frozenset({"AskUser"})
+
 # Vetted tool names that may bypass the permission gate. Only read-only
 # tools on this explicit allow-list are auto-approved; every other tool is
 # answered with an explicit ASK and parks for operator confirmation
@@ -548,6 +561,42 @@ class GatewayPermissionMiddleware(MiddlewareBase):
             return PermissionDecision(
                 behavior=PermissionBehavior.ALLOW,
                 message=f"{name} mutates only session-local agent state.",
+            )
+        if (
+            tool is not None
+            and name in READ_ONLY_EXTERNAL_BUILTIN_NAMES
+            and not getattr(tool, "gateway_tool_name", None)
+            and getattr(tool, "is_external_tool", False)
+            and getattr(tool, "is_read_only", False)
+        ):
+            # SPEC-080 R-5 (hardened v0.62.1): the read-only ``AskUser`` external
+            # builtin — the only external tool v1 admits, flag-gated at toolkit
+            # registration — is always-ALLOW. It is not a gateway tool and touches
+            # no external system, so it must NOT fall through to the ASK catch-all
+            # below: that would park it as a mutating ``RequireUserConfirmEvent``
+            # on the SPEC-020 approval bridge (the pre-v0.62.1 defect this closes).
+            # ALLOWing it lets agentscope emit ``RequireExternalExecutionEvent``,
+            # which the kernel bridges to the read-only ``clarification`` park the
+            # OWNER answers in-line (OQ-5), never the approver bridge.
+            #
+            # Admission is bound to a closed name allowlist PLUS a
+            # registration-origin check, never to the self-declared attributes
+            # alone (the v0.62.1 L3 access-control finding): ``name in
+            # READ_ONLY_EXTERNAL_BUILTIN_NAMES`` ties it to the kernel-defined
+            # builtin, and ``not gateway_tool_name`` proves the resolved tool came
+            # from the kernel's own builtin registration rather than gateway
+            # discovery (every gateway tool carries its dotted name there). The
+            # ``is_external_tool`` / ``is_read_only`` attributes remain as
+            # defense-in-depth — a mutating external tool still ASKs. So a
+            # model-selected or discovered external tool that merely declares
+            # ``is_read_only=True`` cannot ride this branch past the SPEC-020 gate.
+            return PermissionDecision(
+                behavior=PermissionBehavior.ALLOW,
+                message=(
+                    f"{name} is a read-only external builtin (SPEC-080); "
+                    "admitted for in-line clarification, never the approval "
+                    "bridge."
+                ),
             )
         if (
             tool is not None

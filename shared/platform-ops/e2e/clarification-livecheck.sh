@@ -28,8 +28,14 @@
 #                      ask a clarifying question, assert the stream PARKS on a
 #                      clarification_request (no message_end, no
 #                      confirmation_request), answer it in-line as the owner over
-#                      the answer route, and assert the SAME-turn resume carries
-#                      clarification_result(status=answered) then message_end.
+#                      the answer route, and assert the SAME-turn resume carried
+#                      clarification_result(status=answered) and completed the ONE
+#                      turn (it never re-parked, never errored). The wire terminal
+#                      is mode-dependent — target authorization ON maps agentscope's
+#                      reply_end to message_end; OFF (the dev default) coerces it to
+#                      message_delta and the turn settles on stream close — so a
+#                      message_end frame is accepted when present but never required;
+#                      completion is proven by the chat_completed audit (point 1).
 #                      Then prove the ceiling: the turn was audited as
 #                      chat_completed (point 1 — the closed event type, no new
 #                      event_type), the durable card is park_kind=clarification /
@@ -156,7 +162,12 @@ def main():
     require(gateway_code == "401",
             "platform-gateway POST /api/v1/chat answered %s, expected 401 "
             "(404 = the chat entry proxy is not deployed)" % gateway_code)
-    answer_probe = {"clarification_id": "cl-probe", "answers": []}
+    # The probe body must be schema-VALID so the request reaches the in-handler
+    # auth gate (401) rather than tripping body validation first: an empty
+    # ``answers`` list fails ClarificationAnswerRequest's min_length=1 (422),
+    # which would mask the deployment/auth signal this pre-flight is asserting.
+    answer_probe = {"clarification_id": "cl-probe",
+                    "answers": [{"question": "q", "selected": ["x"]}]}
     answer_code = probe_route(
         gateway_deploy, "POST",
         "/api/v1/sessions/probe/clarification/answer", answer_probe)
@@ -198,6 +209,12 @@ def main():
 
     # ONE identity parks and answers (the owner answers in-line, OQ-5).
     owner = mint(OWNER_USER, [OWNER_ROLE], [OWNER_ROLE + "s"])
+    # The audit-ceiling reads (points 1 and 3) need audit:read, which the OWNER
+    # (operator) deliberately lacks — an operator querying audit is 403 by design
+    # (deny-by-default). Mint a separate least-privileged auditor identity purely
+    # to READ the trail and prove the ceiling; the owner still parks and answers
+    # in-line. Token mints are non-billable (identity broker, no model call).
+    auditor = mint("luban-auditor", ["auditor"], ["ops-auditors"])
 
     def sse_frames(body):
         frames = []
@@ -214,7 +231,7 @@ def main():
     def audit_events(session_id, event_type):
         url = gateway + "/api/v1/audit/events?" + urlencode(
             {"session_id": session_id, "event_type": event_type, "limit": 50})
-        status, body = http("GET", url, auth=owner)
+        status, body = http("GET", url, auth=auditor)
         require(status == 200, "audit query answered HTTP %s" % status)
         return json.loads(body).get("events", [])
 
@@ -229,7 +246,7 @@ def main():
             if cursor:
                 params["cursor"] = cursor
             url = gateway + "/api/v1/audit/events?" + urlencode(params)
-            status, body = http("GET", url, auth=owner)
+            status, body = http("GET", url, auth=auditor)
             require(status == 200, "audit query answered HTTP %s" % status)
             page = json.loads(body)
             found.extend(e for e in page.get("events", [])
@@ -244,6 +261,7 @@ def main():
     require(status == 200, "session create answered HTTP %s" % status)
     session = json.loads(body).get("session_id", "")
     require(session, "session create returned no session_id")
+    turn_proven = False
     try:
         # (2a) The ONE gated, billable turn: prompt the agent to ask a clarifying
         #      question. The stream must PARK on a clarification_request and end
@@ -295,12 +313,36 @@ def main():
         require(results[0].get("status") == "answered",
                 "clarification_result status %r is not 'answered'"
                 % results[0].get("status"))
-        # SAME-turn resume: the reply continues to a message_end on the one turn.
-        require(any(f.get("type") == "message_end" for f in resumed),
-                "the resumed stream carried no message_end — the same turn did not "
+        # SAME-turn resume (R-2): the answer re-drove the ONE parked turn to
+        # completion rather than parking a fresh question. The wire terminal is
+        # deployment-mode dependent and must NOT be hard-required: with target
+        # authorization ON the kernel maps agentscope's reply_end to a wire
+        # message_end, but with it OFF (the dev default) reply_end is not a v2
+        # stream type, so _normalize_stream_event coerces it to message_delta and
+        # the turn settles when the SSE stream closes after its last delta — the
+        # portal's own "natural stream end completes the turn even when no
+        # terminal frame arrives" contract (useChatStream.ts settle()). So accept
+        # a terminal frame when present, and instead REQUIRE the invariants that
+        # actually prove the same turn resumed and completed: it never re-parked
+        # (no second clarification/confirmation) and never errored. Completion is
+        # then proven authoritatively by the chat_completed audit event at POINT 1
+        # below — the closed-enum attribution the four-point gate is built on, and
+        # a strictly stronger signal than a narrative terminal frame.
+        require(not any(f.get("type") in ("clarification_request",
+                                          "confirmation_request")
+                        for f in resumed),
+                "the resumed turn re-parked instead of completing the SAME turn "
+                "(R-2 resume-by-injection)")
+        require(not any(f.get("type") == "error" for f in resumed),
+                "the resumed turn carried an error frame — the same turn did not "
                 "complete after the answer (R-2 resume-by-injection)")
+        terminal = any(f.get("type") in ("message_end", "reply_end")
+                       for f in resumed)
         print("RESUME_PROOF: session=%s clarification_id=%s status=answered "
-              "message_end=true" % (session, clarification_id))
+              "repark=false error=false terminal_frame=%s (completion proven by "
+              "the point-1 chat_completed audit)"
+              % (session, clarification_id,
+                 "present" if terminal else "absent-stream-close"))
 
         # POINT 1 (audit live): the resumed turn completed and was audited as
         # chat_completed — the CLOSED event type (no new event_type is minted,
@@ -343,24 +385,37 @@ def main():
                 "owner/session before cleanup; narrative completion is not proof")
         print("DURABLE_PROOF: session=%s park_kind=clarification status=answered "
               "pending_calls=0" % session)
+        turn_proven = True
     finally:
-        # The clarification is already answered (resolved), so no park blocks the
-        # delete — contrast the confirmation leg, which must deny first. Assert no
-        # mutation surfaced during the run, then delete the throwaway session.
-        for event_type in ("execution_requested", "execution_completed"):
-            require(not session_family_mutations(session, event_type),
-                    "%s found during cleanup; no mutation is authorized" % event_type)
-        cleanup_status, _ = http("DELETE", gateway + "/api/v1/sessions/" + session,
-                                 auth=owner)
-        require(cleanup_status in (200, 204),
-                "throwaway session cleanup failed (HTTP %s)" % cleanup_status)
-        print("CLEANUP_PROOF: session=%s disposed_without_mutation=true deleted=true"
-              % session)
+        # Best-effort teardown. The clarification is already answered (resolved),
+        # so no park blocks the delete — contrast the confirmation leg, which must
+        # deny first. But if a turn assertion above already failed the session may
+        # still be parked and the DELETE 409s: never let that cleanup failure MASK
+        # the primary finding — naming the invariant that broke is the whole point
+        # of the live-check. Assert no mutation surfaced, delete, and let a cleanup
+        # failure raise ONLY when the turn itself was already proven.
+        try:
+            for event_type in ("execution_requested", "execution_completed"):
+                require(not session_family_mutations(session, event_type),
+                        "%s found during cleanup; no mutation is authorized"
+                        % event_type)
+            cleanup_status, _ = http(
+                "DELETE", gateway + "/api/v1/sessions/" + session, auth=owner)
+            require(cleanup_status in (200, 204),
+                    "throwaway session cleanup failed (HTTP %s)" % cleanup_status)
+            print("CLEANUP_PROOF: session=%s disposed_without_mutation=true "
+                  "deleted=true" % session)
+        except (RuntimeError, URLError, HTTPError) as cleanup_error:
+            if turn_proven:
+                raise
+            print("CLEANUP_SKIPPED: session=%s left for triage after the primary "
+                  "failure (%s)" % (session, cleanup_error), file=sys.stderr)
 
     print("CLARIFICATION_LIVECHECK_TURN_OK: with AGENT_ASKUSER_ENABLED on, one "
           "authorized %s turn PARKED a read-only clarification (no message_end, no "
           "confirmation_request), the owner answered it in-line over the R-4 route, "
-          "the SAME turn resumed to a message_end, the completion was audited as "
+          "the SAME turn resumed and completed (no re-park, no error), the "
+          "completion was audited as "
           "chat_completed (the closed enum — no new event_type), the durable card "
           "is park_kind=clarification/status=answered with ZERO pending_calls, and "
           "there were ZERO execution_requested/execution_completed/"

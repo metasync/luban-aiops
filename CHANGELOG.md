@@ -11,6 +11,49 @@ portal is enforced by `make validate-version`.
 Versions prior to 0.1.0 were not numbered; Release 0 foundation work and
 Release 1 entries are grouped retrospectively under 0.1.0.
 
+## 0.62.1 — 2026-11-28
+
+A maintenance patch on the SPEC-080 agent-initiated clarification feature: two
+defects surfaced by the v0.62.0 billable live-check follow-up, plus an L3
+deep-review access-control hardening of the product fix. No new surfaces, no
+contract or schema changes, no breaking changes — with `AGENT_ASKUSER_ENABLED`
+off (the default) every deployed path stays byte-identical.
+
+### Fixed
+
+- **Clarification parked as a confirmation.** `GatewayPermissionMiddleware`
+  mis-classified the read-only external `AskUser` builtin, so an agent-initiated
+  clarification parked as a *mutating* confirmation (Approve/Deny + approver
+  routing through the SPEC-031 inbox) instead of a `park_kind="clarification"`
+  the **session owner** answers in-line. The gate now ALLOWs `AskUser` as a
+  read-only external builtin, so the turn parks as a clarification and resumes on
+  the owner's answer via `POST /api/v1/sessions/{id}/clarification/answer`.
+  Regression tests exercise the real permission → event routing.
+- **Live-check resume asserted a wire `message_end` that never arrives.** The
+  clarification live-check's drive leg hard-required a wire `message_end` on the
+  resumed turn, but with target authorization **off** (the dev default)
+  agentscope's `reply_end` is coerced to `message_delta`, so no wire `message_end`
+  is emitted for any turn and the portal settles on stream close (legacy parity).
+  Replaced with a mode-agnostic completion contract: require no re-park and no
+  error frame, accept a terminal frame when present, and rely on the
+  `chat_completed` audit as the authoritative completion signal.
+
+### Security
+
+- **Hardened the clarification ALLOW branch (L3 deep review, CWE-863).** The new
+  read-only-external ALLOW branch is bound to a closed name allowlist
+  (`READ_ONLY_EXTERNAL_BUILTIN_NAMES = {"AskUser"}`) **plus** a registration-origin
+  check (the resolved tool carries no `gateway_tool_name`) — never to the
+  self-declared `is_read_only` / `is_external_tool` attributes alone. A
+  model-selected or gateway-discovered external tool therefore cannot ride the
+  branch past the SPEC-020 approval gate. Two regressions pin that a non-builtin
+  read-only external tool and a gateway tool named `AskUser` both still ASK.
+
+### Changed
+
+- Version lockstep bumped to 0.62.1 (VERSION, pyproject, metadata, `__version__`)
+  and per-product `uv.lock` files refreshed.
+
 ## 0.62.0 — 2026-11-27
 
 A feature release: **agent-initiated clarification** (SPEC-080) — a second,
