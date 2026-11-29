@@ -11,6 +11,21 @@ portal is enforced by `make validate-version`.
 Versions prior to 0.1.0 were not numbered; Release 0 foundation work and
 Release 1 entries are grouped retrospectively under 0.1.0.
 
+## 0.62.2 — 2026-11-29
+
+Portal sidebar repair patch for an antd 6.7.2 cssinjs batch-cleanup defect.
+On any view switch the antd style-cache sweep could evict the Menu css-var
+definition block while the Menu stays mounted, leaving var()-driven row
+metrics invalid: sidebar rows collapsed to line-height 0 and the navigation
+rendered as a squashed icon-only strip until a theme toggle re-injected the
+styles. The portal now remounts the sider Menu on view switch (re-registering
+the evicted block), pins the menu row metrics in global.css with literal
+var() fallbacks as a backstop for the eviction window, and reconciles the
+Sider lg breakpoint from the live window width on resize (Safari can leave
+matchMedia stale across fullscreen transitions, pinning the Sider collapsed
+at full width). No contract, schema, or API changes; regression tests cover
+the remount, the breakpoint reconciliation, and the CSS pins.
+
 ## 0.62.1 — 2026-11-28
 
 A maintenance patch on the SPEC-080 agent-initiated clarification feature: two

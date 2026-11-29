@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuthorizationReturn } from "./sessions/useAuthorizationReturn";
 import {
   Alert,
@@ -84,9 +84,17 @@ function useNarrowViewport(): boolean {
   useEffect(() => {
     const query = window.matchMedia("(max-width: 991px)");
     const update = (event: MediaQueryListEvent) => setNarrow(event.matches);
+    // Safari can leave the MediaQueryList stale across fullscreen
+    // transitions (the Sider then reports "below lg" at full width);
+    // resize events still fire, so reconcile from the live width.
+    const reconcile = () => setNarrow(window.innerWidth < 992);
     setNarrow(query.matches);
     query.addEventListener("change", update);
-    return () => query.removeEventListener("change", update);
+    window.addEventListener("resize", reconcile);
+    return () => {
+      query.removeEventListener("change", update);
+      window.removeEventListener("resize", reconcile);
+    };
   }, []);
   return narrow;
 }
@@ -106,6 +114,23 @@ function SidebarContent({
 }) {
   const { username, roles, session, login, logout, authError } = useAuth();
   const { mode, toggleTheme } = useThemeMode();
+  // antd 6.7.2 cssinjs batch cleanup can evict the Menu css-var definition
+  // block while the Menu stays mounted (any view switch triggers it),
+  // leaving var()-driven row metrics invalid: rows collapse to line-height 0
+  // and the sidebar renders as icon-only garbage. Remounting the Menu on
+  // view switch re-registers its styles; global.css pins the row geometry
+  // as a backstop for the eviction window.
+  const menuShellRef = useRef<HTMLElement | null>(null);
+  const menuHadFocus = useRef(false);
+  useEffect(() => {
+    if (!menuHadFocus.current) return;
+    menuHadFocus.current = false;
+    // The remount drops focus to <body>; hand it back to the selected row
+    // so keyboard navigation continues where the user left it.
+    menuShellRef.current
+      ?.querySelector<HTMLElement>(".ant-menu-item-selected")
+      ?.focus();
+  }, [active]);
   const signedIn = Boolean(username);
   // SPEC-056 R-2/R-6: Studio is the authoring power — visible exactly to the
   // roles that hold session:skill_graduate (the gateway dual-gates opening a
@@ -247,8 +272,23 @@ function SidebarContent({
           </div>
         </div>
       )}
-      <nav className="sidebar-scroll" aria-label="Primary navigation">
+      <nav
+        className="sidebar-scroll"
+        aria-label="Primary navigation"
+        ref={menuShellRef}
+        onFocusCapture={() => {
+          menuHadFocus.current = true;
+        }}
+        onBlurCapture={(event) => {
+          if (
+            !event.currentTarget.contains(event.relatedTarget as Node | null)
+          ) {
+            menuHadFocus.current = false;
+          }
+        }}
+      >
         <Menu
+          key={active}
           mode="inline"
           theme={mode}
           selectedKeys={[active]}
@@ -326,6 +366,18 @@ export default function App() {
   // Desktop sidebar fold state; below the lg breakpoint the Sider
   // auto-collapses (onBreakpoint) and the drawer takes over.
   const [siderCollapsed, setSiderCollapsed] = useState(false);
+  // Breakpoint-reported state, kept apart from siderCollapsed so a manual
+  // desktop fold survives and so resize events can reconcile a stale
+  // matchMedia (Safari fullscreen) without fighting manual folds.
+  const [bpBroken, setBpBroken] = useState(false);
+  useEffect(() => {
+    const reconcile = () => setBpBroken(window.innerWidth < 992);
+    window.addEventListener("resize", reconcile);
+    return () => window.removeEventListener("resize", reconcile);
+  }, []);
+  useEffect(() => {
+    setSiderCollapsed(bpBroken);
+  }, [bpBroken]);
   const narrow = useNarrowViewport();
   const { booting, username, roles } = useAuth();
   // Theme mode (aliased to keep it distinct from the operation/development
@@ -412,7 +464,7 @@ export default function App() {
         trigger={null}
         collapsible
         collapsed={siderCollapsed}
-        onBreakpoint={(broken) => setSiderCollapsed(broken)}
+        onBreakpoint={setBpBroken}
         style={{ borderInlineEnd: "1px solid var(--border)" }}
       >
         <SidebarContent

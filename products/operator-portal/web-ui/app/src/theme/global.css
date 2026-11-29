@@ -172,6 +172,23 @@ body {
   padding-top: 8px;
 }
 
+/* antd 6.7.2 cssinjs batch cleanup can evict the Menu css-var definition
+   block while the Menu stays mounted (any view switch triggers it), so the
+   var()-driven row metrics go invalid and rows collapse to line-height 0
+   (the sidebar renders as icon-only garbage). Pin the critical metrics with
+   literal fallbacks so the sidebar survives the eviction window; the Menu
+   remount on view switch in App.tsx re-registers the full block. */
+.ant-layout-sider .ant-menu-item,
+.ant-drawer .ant-menu-item {
+  height: var(--ant-menu-item-height, 40px) !important;
+  line-height: var(--ant-menu-item-height, 40px) !important;
+}
+
+.ant-layout-sider .ant-menu-item-group-title,
+.ant-drawer .ant-menu-item-group-title {
+  line-height: var(--ant-menu-group-title-line-height, 1.5714) !important;
+}
+
 .view-container {
   height: 100%;
   overflow-y: auto;
