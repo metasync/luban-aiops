@@ -2,7 +2,10 @@
 
 ## Status
 
-- status: `approved`
+- status: `delivered`
+- delivered: **2026-08-24** as **v0.10.0** — multi-model runtime catalog + profile
+  consolidation shipped (CHANGELOG `## 0.10.0`); the specs index already recorded
+  `delivered`, this frontmatter line is reconciled to match.
 - owner: chi
 - created: 2026-08-24
 - release slice: post-0.9.1 train
