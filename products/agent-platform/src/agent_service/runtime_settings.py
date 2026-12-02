@@ -390,6 +390,19 @@ class RuntimeSettings:
     # "finish". Composed with the per-turn ``AGENTSCOPE_MAX_ITERS`` it gives a
     # two-level bound (per member turn x total steps).
     orchestration_max_steps: int = 20
+    # Multi-step remediation-plan bounds (SPEC-081 R-1/R-9). ``max_steps`` caps
+    # the number of individually-gated proposals one synthesized plan may carry
+    # before the kernel opens a stage-splitting clarification (R-9); it defaults
+    # to 3 with a hard ceiling of 5, validated at startup (the SPEC-064
+    # precedent) so a cap-violating value fails rather than silently licensing an
+    # over-long plan. ``freeform_enabled`` gates the second tier of the R-1
+    # source hierarchy — agent-composed free-form steps under the guardrail
+    # package — and defaults **off** in the base overlay (on in dev-k8s for
+    # validation, the SPEC-072 flag-transparency posture); with it off only
+    # runbook-declared stageable-profile templates compose, so the unscoped
+    # single-proposal remediation path stays byte-identical.
+    remediation_plan_max_steps: int = 3
+    remediation_plan_freeform_enabled: bool = False
 
     @staticmethod
     def default_provider_options(provider: RuntimeProvider) -> RuntimeProviderOptions:
@@ -544,6 +557,15 @@ class RuntimeSettings:
         # (or zero-step) read-only fan-out.
         if self.orchestration_max_steps < 1:
             raise ValueError("AGENT_ORCHESTRATION_MAX_STEPS must be >= 1.")
+        # Multi-step remediation-plan bound validation (SPEC-081 R-1/R-9): the
+        # step cap is bounded ``1..5`` at startup (the SPEC-064 precedent) so a
+        # value above the hard ceiling fails rather than silently licensing an
+        # over-long plan, and a non-positive value fails rather than collapsing
+        # the plan to nothing.
+        if not 1 <= self.remediation_plan_max_steps <= 5:
+            raise ValueError(
+                "AGENT_REMEDIATION_PLAN_MAX_STEPS must be between 1 and 5."
+            )
         try:
             from zoneinfo import ZoneInfo
 
@@ -764,6 +786,12 @@ class RuntimeSettings:
             ),
             orchestration_max_steps=int(
                 os.getenv("AGENT_ORCHESTRATION_MAX_STEPS", "20")
+            ),
+            remediation_plan_max_steps=int(
+                os.getenv("AGENT_REMEDIATION_PLAN_MAX_STEPS", "3")
+            ),
+            remediation_plan_freeform_enabled=(
+                _optional_bool("AGENT_REMEDIATION_PLAN_FREEFORM_ENABLED") or False
             ),
         )
 

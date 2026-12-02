@@ -46,6 +46,7 @@ loop's ``read_only=True`` admission (R-8 point 3 / OQ-4).
 from __future__ import annotations
 
 import logging
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -572,4 +573,248 @@ async def run_conversational_remediation(
     return ConversationalRemediationResult(
         diagnosis=diagnosis,
         staging_reply=staging_reply,
+    )
+
+
+# ---------------------------------------------------------------------------
+# SPEC-081 R-1: the bounded multi-step remediation plan.
+#
+# R1 (SPEC-078) stages exactly ONE proposal per remediation-intent turn. R-1
+# generalizes that single proposal into an ORDERED PLAN of N individually-gated
+# proposals, synthesized from a two-tier source hierarchy:
+#
+#   tier 1 (preferred) — the runbook-declared stageable profile bound to the
+#     diagnosed state. In v1 a profile declares a single ``remediation_shape``,
+#     so the declared tier yields a one-step plan that is indistinguishable from
+#     the R1 single-proposal path (the executor staging turn still proposes the
+#     concrete mutating call, exactly as before). New declared multi-step
+#     templates accumulate only through the R-10 graduation flow.
+#   tier 2 (fallback) — agent-composed FREE-FORM steps, admitted ONLY when no
+#     declared template fits AND ``AGENT_REMEDIATION_PLAN_FREEFORM_ENABLED`` is
+#     on, each under the guardrail package below.
+#
+# This module owns the plan ARTIFACT (the pure synthesis + guardrails); the
+# just-in-time step LOOP that parks step 1 and re-stages step k+1 after each
+# approved execution + re-diagnosis is R-2/R-3 (Stage 3), and the kernel-side
+# plan-state REGISTRY that survives the park/resume cycle lands there beside the
+# SPEC-080 park slot. Nothing here dispatches: a plan is a proposal artifact and
+# the ADR-0017 Decision-2 ceiling (every mutation human-approved) holds per step.
+# ---------------------------------------------------------------------------
+
+#: The closed R-1 step-source vocabulary (the two-tier hierarchy).
+DECLARED_STEP_SOURCE = "declared"
+FREEFORM_STEP_SOURCE = "freeform"
+
+# Free-form guardrail (R-1): a free-form step is a SINGLE existing policy-
+# admitted tool call with a BOUNDED argument schema — never a shell/script blob
+# and never an opaque-expression action the gateway cannot inspect. Any argument
+# key on this list betrays a script/opaque action, so the step is refused
+# fail-closed rather than widened into an arbitrary-code execution path.
+_FREEFORM_FORBIDDEN_ARG_KEYS = frozenset(
+    {
+        "script",
+        "shell",
+        "command",
+        "cmd",
+        "bash",
+        "sh",
+        "eval",
+        "expression",
+        "expr",
+        "code",
+        "source",
+        "body",
+    }
+)
+
+
+class FreeFormStepRejected(ValueError):
+    """A candidate free-form step violated the R-1 guardrail package.
+
+    Fail-closed: the step — and therefore the plan that would carry it — is
+    refused rather than widened. The message is a stable code so tests match it
+    without asserting on prose (the ``AgentRoleAxisDenial`` precedent).
+    """
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class RemediationStep:
+    """One individually-gated proposal in a multi-step plan (SPEC-081 R-1/R-3).
+
+    ``step_index`` is the 1-based ordinal (the ``i`` in ``Step i of N``, R-4).
+    ``source`` is the closed tier vocabulary: a ``declared`` step comes from the
+    runbook-declared stageable profile and lets the executor staging turn propose
+    the concrete mutating call (so ``tool_name`` is ``None`` until staged —
+    exactly the R1 path); a ``freeform`` step names the single policy-admitted
+    ``tool_name`` and its bounded ``arguments`` up front so the guardrail package
+    can vet it before it ever reaches a park. ``expected_postcondition`` is the
+    declared post-condition the R-2 re-diagnosis confirms before step k+1 stages.
+
+    A step is a PROPOSAL only: it carries no dispatch handle and no authority.
+    """
+
+    step_index: int
+    intent: str
+    expected_postcondition: str
+    source: str
+    tool_name: str | None = None
+    arguments: dict | None = None
+
+
+@dataclass(frozen=True)
+class RemediationPlan:
+    """An ordered plan of N individually-gated proposals (SPEC-081 R-1).
+
+    ``plan_id`` is the correlation id that rides the additive R-4 confirmation
+    fields and the R-7 audit detail so the ordered chain is reconstructable;
+    ``summary`` is the one-line arc rendered beside ``Step i of N`` (R-8).
+    ``source`` is ``declared`` when every step came from tier 1, ``freeform``
+    when every step came from tier 2. ``stage`` is the R-9 stage ordinal (an
+    over-cap plan splits into stages, each a forced re-plan point); it is 1 for
+    an unsplit plan. The plan is an immutable proposal artifact — a parked or
+    approved step is NEVER edited in place (the SPEC-037/038/063 single-use claim
+    fences stay immutable); a divergence produces a NEW plan id (R-2).
+    """
+
+    plan_id: str
+    summary: str
+    steps: tuple[RemediationStep, ...]
+    source: str
+    stage: int = 1
+
+    @property
+    def step_count(self) -> int:
+        """The ``N`` in ``Step i of N`` (R-4 ``step_count``)."""
+        return len(self.steps)
+
+
+def _new_plan_id() -> str:
+    """Mint an opaque plan correlation id (display/correlation only, R-4)."""
+    return f"plan-{uuid.uuid4().hex[:12]}"
+
+
+def _validate_freeform_step(
+    *,
+    tool_name: object,
+    arguments: object,
+    expected_postcondition: object,
+    admitted_tools: frozenset[str],
+    freeform_enabled: bool,
+    diagnosis_complete: bool,
+) -> None:
+    """Enforce the R-1 free-form guardrail package on one candidate step.
+
+    Raises :class:`FreeFormStepRejected` (fail-closed, stable code) unless every
+    guardrail holds:
+
+    * free-form composition is enabled (``AGENT_REMEDIATION_PLAN_FREEFORM_ENABLED``);
+    * the diagnosis is COMPLETE (a budget-limited/partial SPEC-076 diagnosis never
+      licenses an invented mutating step);
+    * the tool is on the deny-by-default policy-admitted allowlist;
+    * a non-empty expected post-condition is declared (R-2 re-diagnosis needs it);
+    * the bounded argument schema names no script/opaque-expression key.
+    """
+    if not freeform_enabled:
+        raise FreeFormStepRejected("freeform_disabled")
+    if not diagnosis_complete:
+        raise FreeFormStepRejected("diagnosis_incomplete")
+    if not isinstance(tool_name, str) or tool_name not in admitted_tools:
+        raise FreeFormStepRejected("tool_not_admitted")
+    if (
+        not isinstance(expected_postcondition, str)
+        or not expected_postcondition.strip()
+    ):
+        raise FreeFormStepRejected("missing_postcondition")
+    if arguments is not None:
+        if not isinstance(arguments, dict):
+            raise FreeFormStepRejected("unbounded_arguments")
+        for key in arguments:
+            if str(key).lower() in _FREEFORM_FORBIDDEN_ARG_KEYS:
+                raise FreeFormStepRejected("opaque_or_script_argument")
+
+
+def synthesize_remediation_plan(
+    *,
+    profile: DiagnosisProfile,
+    diagnosis: DiagnosisResult,
+    admitted_tools: frozenset[str],
+    freeform_enabled: bool,
+    freeform_candidates: Sequence[dict] = (),
+    plan_id: str | None = None,
+) -> RemediationPlan | None:
+    """Synthesize the ordered plan for a remediation-intent turn (SPEC-081 R-1).
+
+    Reads the two-tier source hierarchy and returns an immutable proposal
+    artifact — never a dispatch. Tier 1 is preferred: when the profile declares a
+    ``remediation_shape`` the plan is the single declared step (the executor
+    staging turn proposes the concrete call, so the plan is indistinguishable
+    from the R1 single-proposal path). Only when no declared template fits does
+    tier 2 admit agent-composed free-form candidates, each vetted by
+    :func:`_validate_freeform_step` under the guardrail package; a candidate that
+    violates a guardrail raises :class:`FreeFormStepRejected` (fail-closed — the
+    whole plan is refused rather than silently dropping the bad step, so a
+    partially-unguarded plan can never park).
+
+    Returns ``None`` when there is nothing to stage: no declared shape AND
+    (free-form disabled OR no candidates). Over-cap splitting (R-9) is a separate
+    concern applied to the returned plan's step count by the Stage-4 loop; this
+    function never truncates a validated plan.
+    """
+    resolved_plan_id = plan_id or _new_plan_id()
+
+    # Tier 1 — the runbook-declared stageable profile (preferred).
+    if profile.remediation_shape is not None:
+        step = RemediationStep(
+            step_index=1,
+            intent=profile.remediation_shape,
+            # A single-step plan gates no subsequent step, so it declares no
+            # machine-checked post-condition; the executor's proposal + the
+            # distinct-human approval are the gate (exactly R1).
+            expected_postcondition="",
+            source=DECLARED_STEP_SOURCE,
+        )
+        return RemediationPlan(
+            plan_id=resolved_plan_id,
+            summary=f"Remediate via the {profile.name} runbook profile",
+            steps=(step,),
+            source=DECLARED_STEP_SOURCE,
+        )
+
+    # Tier 2 — agent-composed free-form steps under the guardrail package.
+    if not freeform_enabled or not freeform_candidates:
+        return None
+
+    diagnosis_complete = not diagnosis.budget_limited
+    steps: list[RemediationStep] = []
+    for index, candidate in enumerate(freeform_candidates, start=1):
+        tool_name = candidate.get("tool_name")
+        arguments = candidate.get("arguments")
+        expected_postcondition = candidate.get("expected_postcondition")
+        _validate_freeform_step(
+            tool_name=tool_name,
+            arguments=arguments,
+            expected_postcondition=expected_postcondition,
+            admitted_tools=admitted_tools,
+            freeform_enabled=freeform_enabled,
+            diagnosis_complete=diagnosis_complete,
+        )
+        steps.append(
+            RemediationStep(
+                step_index=index,
+                intent=str(candidate.get("intent") or tool_name),
+                expected_postcondition=str(expected_postcondition),
+                source=FREEFORM_STEP_SOURCE,
+                tool_name=str(tool_name),
+                arguments=dict(arguments) if arguments is not None else None,
+            )
+        )
+    return RemediationPlan(
+        plan_id=resolved_plan_id,
+        summary="; ".join(step.intent for step in steps),
+        steps=tuple(steps),
+        source=FREEFORM_STEP_SOURCE,
     )
