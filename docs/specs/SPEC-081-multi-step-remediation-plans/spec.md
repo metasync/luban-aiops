@@ -5,6 +5,14 @@
 - status: `draft`
 - owner: chi
 - created: 2026-11-30
+- revised: **2026-12-02** — operator review of the draft resolved **all six Open Questions** by
+  operator direction (the SPEC-069 precedent: resolved while `draft`, ratified at approval):
+  OQ-1 as the **guardrail package** (runbook-preferred; guarded agent-composed free-form steps;
+  advisory SPEC-080 plan-review dialogue; distinct-human per-step approval) **plus plan-anchored
+  skill-draft graduation in v1 (R-10)**; OQ-2 with a GitOps-pinned step knob, over-cap
+  stage-splitting dialogue, the re-plan-on-divergence loop, and **no hard stage cap in v1**;
+  OQ-3…OQ-6 exactly as recommended. The Open Questions list is now **empty**; `draft → approved`
+  ratification remains the next gate.
 - promoted from: the **named fast-follow** recorded in
   [SPEC-078](../SPEC-078-conversational-agentic-remediation/spec.md) R-6 / Non-Goals ("**R2**
   multi-step remediation plans — a named fast-follow after R1 ships", operator 2026-11-18) and in
@@ -53,8 +61,10 @@ intent with N human gates, instead of N operator-re-initiated chat turns with lo
 
 ## Approach (ratified design basis — SPEC-078 R-6 + spike §3.3)
 
-A remediation-intent turn may synthesize an ordered **plan** (bounded step count, OQ-2) from the
-diagnosed state and the skill-declared stageable profile. **Only step 1 parks.** When a distinct
+A remediation-intent turn may synthesize an ordered **plan** (bounded step count, GitOps-pinned
+knob) from the diagnosed state and the two-tier step-source hierarchy of R-1 — the skill-declared
+stageable profile first, guarded agent-composed free-form steps when no declared template fits.
+**Only step 1 parks.** When a distinct
 human approves step k and the signed worker executes it, the kernel re-runs the delivered SPEC-076
 bounded diagnosis against the **post-execution** state and stages step k+1 as a **fresh,
 individually-gated** proposal — just-in-time, so no approval ever binds to a stale world state.
@@ -68,34 +78,52 @@ type, and the autonomy ceiling stay exactly as delivered.
 
 ## Requirements
 
-### R-1: A bounded plan proposal from a remediation-intent turn
+### R-1: A bounded plan proposal from a remediation-intent turn (runbook-preferred, guarded free-form)
 
 A remediation-intent chat turn (the delivered SPEC-078 entry, unchanged) may synthesize an
-**ordered plan** of 2..N step proposals from the diagnosed state plus the skill-declared stageable
-profile (`remediation_shape`), each step a fully-formed stageable proposal in its own right. The
-plan is a **proposal artifact only**: authoring it dispatches nothing and parks only step 1. A
-single-step diagnosis remains the default; a turn that does not request remediation stays
-byte-identical to today.
+**ordered plan** of 2..N step proposals. Plan steps come from a **two-tier source hierarchy**
+(operator direction 2026-12-02): **runbook-declared step templates first** (the ordered steps of
+the skill-declared stageable profile, `remediation_shape`); only when no suitable declared template
+exists are **agent-composed free-form steps** admitted, and then **only under the guardrail
+package**: every free-form step is a **single existing policy-admitted tool call** (deny-by-default
+allowlist) with a bounded argument schema — no scripts, no opaque-expression actions — **and**
+carries a **declared expected post-condition**, **and** free-form composition runs only on a
+**complete (non-degraded)** SPEC-076 diagnosis (a partial diagnosis may still drive declared steps
+that state their own preconditions). Free-form composition is additionally gated by the
+GitOps-pinned knob `AGENT_REMEDIATION_PLAN_FREEFORM_ENABLED` (default off in the base overlay,
+enabled in dev-k8s for validation; SPEC-072 flag transparency). Before step 1 parks, the composed
+plan is presented in an **advisory** SPEC-080 clarification turn (revise / reorder / abort
+dialogue); a clarification answer **never** authorizes dispatch — per-step approval remains the
+SPEC-020/030/031 confirmation by a **distinct human** (R-3). The plan is a **proposal artifact
+only**: authoring it dispatches nothing and parks only step 1. A turn that does not request
+remediation stays byte-identical to today.
 
 - **Acceptance:** a plan-bearing remediation turn streams one diagnosis narrative and parks
   **exactly one** confirmation card (step 1) carrying additive plan context (step 1 of N + plan
   summary); the remaining steps exist only as kernel-side plan state (assertable in tests), never
-  as parked cards; a non-remediation turn and a single-proposal remediation turn are
-  byte-identical to the delivered v0.62.x behavior; the route dispatches nothing.
+  as parked cards; a free-form step naming a non-admitted tool, lacking a declared post-condition,
+  or composed on a degraded diagnosis fails closed with **zero** parks; with the free-form knob off
+  only declared-template plans compose; a clarification answer alone parks and dispatches nothing;
+  a non-remediation turn and a single-proposal remediation turn are byte-identical to the delivered
+  v0.62.x behavior; the route dispatches nothing.
 
 ### R-2: Just-in-time per-step staging with post-execution re-diagnosis
 
 Step k+1 is staged **only** after step k's approved execution completes **and** a fresh SPEC-076
-bounded diagnosis against the post-execution state confirms the plan's declared expected
+bounded diagnosis against the **post-execution** state confirms the plan's declared expected
 post-condition for step k. If the re-diagnosis disagrees (state drifted, step had no effect, new
-fault), the plan **fails closed**: no further step stages, and the chat narrates the divergence.
-No step is ever pre-parked, and no approval obtained for step k authorizes any other step.
+fault), **nothing further stages** (fail-closed intact) and the turn offers a **re-plan
+clarification** carrying the divergence evidence (operator direction 2026-12-02 — the operator's
+exec→check→validate→revise loop); an accepted revision produces a **new stage/plan id** with fresh
+per-step gates — a parked or approved step is **never** edited in place (immutable single-use claim
+fences). No step is ever pre-parked, and no approval obtained for step k authorizes any other step.
 
 - **Acceptance:** scenario test — a two-step plan: approve+execute step 1 (mocked worker receipt)
   → re-diagnosis runs → step 2 parks as a **new** confirmation id with its own gate; a poisoned
-  post-condition (re-diagnosis reports the expected state absent) parks **nothing** and narrates
-  the fail-closed divergence; at no point do two plan-step cards park simultaneously (the SPEC-080
-  one-park-per-session guard extends to plan steps).
+  post-condition (re-diagnosis reports the expected state absent) parks **nothing** until a re-plan
+  clarification is accepted, then stages under a **new** plan id with the old parked slot untouched;
+  at no point do two plan-step cards park simultaneously (the SPEC-080 one-park-per-session guard
+  extends to plan steps).
 
 ### R-3: N individually-gated proposals — never a composite approval
 
@@ -167,15 +195,52 @@ renders exactly as today. No new portal view, route, or permission.
   field-less card is DOM-identical to v0.62.x; the `policy:read`-free inbox path and role gates
   unchanged; portal suite + typecheck/build green.
 
-### R-9: Evidence — four-point gate, scenario suite, gated live-check, docs
+### R-9: Over-cap stage splitting with cumulative-context review (no hard stage cap in v1)
 
-Record the SPEC-018 four-point-gate mapping for the plan path. Add the R-1…R-8 scenario tests.
+When a synthesized plan exceeds `AGENT_REMEDIATION_PLAN_MAX_STEPS`, the kernel does **not** fail
+closed: it opens a **stage-splitting clarification** in which the operator reviews stage 1 (≤ cap)
+while the remainder is narrated, and each **stage boundary is a forced re-plan point** against a
+fresh SPEC-076 diagnosis (operator direction 2026-12-02). Every stage review presents the
+**cumulative executed-step summary** so no stage is approved without the whole arc in view; there
+is **no hard stage cap in v1** — each boundary already forces re-diagnosis, fresh human review, and
+an abort opportunity — and the stage count rides in audit (R-7) for later tuning.
+
+- **Acceptance:** scenario test — a seven-step synthesis with the knob at 3 splits into stage 1 of
+  3 via clarification whose payload includes the cumulative summary and the narrated remainder;
+  completing stage 1 re-plans stage 2 against a fresh diagnosis with a new stage id; aborting at any
+  boundary ends the plan (R-6); a stage review payload without the cumulative summary fails the test.
+
+### R-10: Plan-anchored skill-draft graduation (free-form today, declared tomorrow)
+
+A completed or aborted plan can be converted by its session owner into a **skill draft** through the
+delivered SPEC-044/045/057 draft→preview→publish flow verbatim (the SPEC-045 incident-anchored
+pattern, re-anchored on the plan): the draft input is the serialized plan (ordered steps with tool
+names, bounded arguments, declared post-conditions, and per-step outcomes), the preview offers the
+existing rendered/raw toggle + Download .md / Discard, and publishing yields a runbook-declared
+template that OQ-1's hierarchy prefers on the next occurrence. Adds **one** new policy action
+(`remediation:skill_draft`, dual-gated with the session-owner posture per the SPEC-045 precedent)
+and **one additive** audit `event_type` value (`remediation_skill_draft_generated`) with the parity
+guards updated; no other audit, contract, or portal-view surface changes.
+
+- **Acceptance:** scenario + rendered-DOM tests — a completed two-step plan exposes "Save as skill
+  draft" to the session owner only; the draft preview shows the ordered steps with post-conditions
+  and outcomes; Discard leaves no artifact; publish produces a skill whose declared steps reproduce
+  the plan's tool sequence; a non-owner gets the structural denial (403 audited); the additive
+  event value passes the emitter-parity and contract-parity suites; `validate-policy` green with the
+  new action in the bundle vocabulary.
+
+### R-11: Evidence — four-point gate, scenario suite, gated live-check, docs
+
+Record the SPEC-018 four-point-gate mapping for the plan path. Add the R-1…R-10 scenario tests
+(including the free-form guardrail fail-closed cases and the skill-draft graduation flow).
 Extend the gated `conversational-remediation-livecheck.sh` (mocked leg collected by `make test`)
 to drive one authorized two-step plan and assert: step 1 parks with **zero** dispatch, and after a
 mocked step-1 receipt the re-diagnosis runs and step 2 parks with **zero** further dispatch and
 **no** auto-approval on either gate. Reconcile living docs on delivery: the authorization matrix
 (plan steps reuse `remediate:stage`), the configuration reference (the new step-count knob), the
-delivery roadmap (R2 promoted/delivered), the spec index, and `CHANGELOG.md`.
+delivery roadmap (R2 promoted/delivered), the spec index, and `CHANGELOG.md`. The configuration
+reference gains both knobs (`AGENT_REMEDIATION_PLAN_MAX_STEPS`,
+`AGENT_REMEDIATION_PLAN_FREEFORM_ENABLED`).
 
 - **Acceptance:** scenario tests green; the gated live-check asserts park → zero dispatch →
   re-diagnose → park → zero dispatch → no auto-approval; root `make verify` green across every
@@ -189,53 +254,73 @@ delivery roadmap (R2 promoted/delivered), the spec index, and `CHANGELOG.md`.
   revisit trigger (production-proven bounded diagnosis + a new trust-model ADR); unmet, unopened.
 - **Unattended machine-trigger ingestion** (`FU-076`) — plans remain **human-requested**.
 - **The phase-6 v2 multi-agent wire contract** — additive confirmation fields only (R-4).
-- **Operator plan editing / reordering / step insertion** — v1 steps are accept-or-abort only;
-  editing is a named candidate for a later increment if operator need appears.
+- **In-place operator editing of parked or approved plan steps** — conversational revision
+  (advisory clarification, R-1/R-2/R-9) always produces **new** proposals with fresh gates; parked
+  and approved steps are immutable (single-use claim fences). A richer plan-editing UX is a named
+  candidate for a later increment if operator need appears.
 - **Cross-session or cross-operator plans** — a plan lives on one owning chat session.
-- **New mutation-path machinery** — no new gate, worker, claim type, dispatch path, portal view,
-  or policy action; `remediate:stage` is reused per step.
-- **New runbooks or widening `remediation_shape`** — plans compose the **declared** stageable
-  profiles only; diagnosis-only profiles stay diagnosis-only and fail closed.
+- **New mutation-path machinery** — no new gate, worker, claim type, dispatch path, or portal
+  view; `remediate:stage` is reused per step. The **only** additions are the R-10 graduation
+  surface: one policy action (`remediation:skill_draft`, gating a draft, never a mutation) and one
+  additive audit `event_type` value.
+- **Hand-authoring new runbooks or widening `remediation_shape` in this spec** — beyond the
+  guarded free-form steps of R-1, plans compose the **declared** stageable profiles; new declared
+  templates accumulate only through the R-10 graduation flow (draft → preview → publish). A
+  diagnosis-only profile never gains a mutating step and still fails closed.
 - **Adopting any agentscope orchestration surface** (`TeamPipeline`/`GoalPipeline`/`A2AAgent`) —
   kept out by ADR-0017 Decision 5; the plan loop is platform-owned.
 
 ## Impact
 
-- products touched: `products/agent-platform` (plan synthesis + just-in-time staging in the
-  conversational remediation flow), `products/operator-portal` (inbox/card step line, R-8),
-  `products/platform-gateway` (pass-through of the additive confirmation fields only).
+- products touched: `products/agent-platform` (plan synthesis + guardrail enforcement +
+  just-in-time staging + stage splitting + re-plan dialogue + plan-anchored draft assembly),
+  `products/operator-portal` (inbox/card step line R-8, stage-review cumulative summary, the
+  "Save as skill draft" entry + preview reuse R-10), `products/platform-gateway` (pass-through of
+  the additive confirmation fields only), policy bundle (the one new action).
 - contracts touched: the SPEC-031 confirmation frame family (additive optional fields, one
-  schema-version bump); `agent-stream-event` / `execution-request` **byte-unchanged**.
-- identity / policy / audit / execution safety impact: no new authority, policy action, event
-  type, or dispatch path; the Decision-2 ceiling and self-approval block apply per step; audit
-  gains additive correlation detail only.
+  schema-version bump); **one additive** audit `event_type` value (R-10) with parity guards;
+  `agent-stream-event` / `execution-request` **byte-unchanged**.
+- identity / policy / audit / execution safety impact: no new authority or dispatch path; the
+  Decision-2 ceiling and self-approval block apply per step; the advisory clarification never
+  authorizes dispatch; audit gains additive correlation detail plus the one draft event value.
 - living state docs to update on delivery: authorization matrix, configuration reference,
   delivery roadmap, spec index, `CHANGELOG.md`, dated release note.
 
-## Open Questions
+## Resolved Open Questions (operator direction 2026-12-02)
 
-> Unresolved points that block `approved`; each carries a recommendation for operator ratification.
+> All six draft Open Questions were resolved in the operator's draft review on 2026-12-02 (the
+> SPEC-069 precedent: resolved while `draft`, ratified at approval). The open list is **empty**;
+> `draft → approved` ratification is the next gate.
 
-- **OQ-1 — Plan source:** runbook-declared step templates (the skill's declared stageable profile
-  enumerating its ordered steps) vs agent-composed free-form step sequences?
-  *Recommended:* **runbook-declared only** — the agent may select and bound-argument-fill declared
-  steps but never invent a mutating step; free-form composition is a trust-model question that
-  belongs beside R3, not R2.
-- **OQ-2 — Step-count bound:** knob name, default, and cap for N?
-  *Recommended:* `AGENT_REMEDIATION_PLAN_MAX_STEPS`, default **3**, hard cap **5**, with a startup
-  guard rejecting cap-violating configuration (the SPEC-064 guard precedent).
-- **OQ-3 — Staging timing:** pre-park all N steps up front vs just-in-time per step (R-2)?
-  *Recommended:* **just-in-time with post-execution re-diagnosis** — an approval must bind to the
-  world state the approver saw; pre-parked steps would approve stale state.
-- **OQ-4 — Contract surface:** where plan context rides (additive confirmation-frame fields vs a
-  new frame vs audit-only)? *Recommended:* **additive optional confirmation-frame fields** (R-4) —
-  the inbox needs it at render time; audit-only would leave the card context-less and a new frame
-  would reopen the phase-6 question.
-- **OQ-5 — Abort semantics:** card dismiss, explicit chat abort, or both?
-  *Recommended:* **both**, plus TTL expiry reusing the delivered park-expiry path (R-6); all three
-  audit through existing event types.
-- **OQ-6 — Target version:** v0.63.0? *Recommended:* **v0.63.0** (MINOR over v0.62.2), pinned on
-  approval per the release-train pattern.
+- **OQ-1 — Plan source: RESOLVED — two-tier hierarchy with the guardrail package (R-1) plus
+  plan-anchored skill-draft graduation in v1 (R-10).** Runbook-declared step templates are
+  preferred whenever a suitable one exists; when none does, **agent-composed free-form steps** are
+  admitted only under guardrails: each free-form step is a **single existing policy-admitted tool
+  call** with a bounded argument schema (no scripts, no opaque-expression actions), carries a
+  **declared expected post-condition** verified by the R-2 re-diagnosis, and composes only on a
+  **complete (non-degraded)** SPEC-076 diagnosis — additionally gated by the GitOps-pinned
+  `AGENT_REMEDIATION_PLAN_FREEFORM_ENABLED` knob. The composed plan is reviewed through an
+  **advisory** SPEC-080 clarification turn; the clarification is read-only and **never authorizes
+  dispatch** — per-step approval by a **distinct human** (SPEC-020/030/031) remains the sole gate.
+  Completed/aborted plans graduate into **skill drafts** via the delivered SPEC-044/045/057 flow
+  ("free-form today, declared tomorrow"), accumulating runbook knowledge over time.
+- **OQ-2 — Step-count bound: RESOLVED — `AGENT_REMEDIATION_PLAN_MAX_STEPS`, default 3, hard cap 5,
+  GitOps-pinned** with a startup guard rejecting cap-violating configuration (the SPEC-064 guard
+  precedent), overlay-rendered, and documented in the configuration reference. An over-cap synthesis
+  does **not** fail closed: it opens a **stage-splitting clarification** (R-9) with cumulative
+  executed-step context, each stage boundary is a forced re-plan point against a fresh diagnosis,
+  and **no hard stage cap** ships in v1 (stage count rides in audit for later tuning). Divergence
+  at a re-diagnosis offers a re-plan clarification producing a **new** plan id — the operator's
+  exec→check→validate→revise→repeat loop (R-2).
+- **OQ-3 — Staging timing: RESOLVED as recommended — just-in-time with post-execution
+  re-diagnosis** (R-2); an approval binds only to the world state the approver saw.
+- **OQ-4 — Contract surface: RESOLVED as recommended — additive optional confirmation-frame
+  fields** (`plan_id`/`step_index`/`step_count`/`plan_summary`, R-4); `agent-stream-event` /
+  `execution-request` byte-unchanged.
+- **OQ-5 — Abort semantics: RESOLVED as recommended — card dismiss + explicit chat abort + TTL
+  expiry** reusing the delivered park-expiry path (R-6); all audit through existing event types.
+- **OQ-6 — Target version: RESOLVED as recommended — v0.63.0** (MINOR over v0.62.2), pinned only
+  on approval per the release-train pattern.
 
 ## Changelog
 
@@ -243,3 +328,11 @@ delivery roadmap (R2 promoted/delivered), the spec index, and `CHANGELOG.md`.
   shipped as v0.60.0 and field-soaked through v0.62.2). Assessment/draft only: no implementation,
   no contract change, no version bump, no deployment; `plan.md` / `tasks.md` authored only on
   `draft → approved` ratification.
+- 2026-12-02: **revised draft** — operator review resolved **all six Open Questions** (recorded
+  above): R-1 rewritten to the two-tier plan-source hierarchy with the free-form guardrail package
+  + `AGENT_REMEDIATION_PLAN_FREEFORM_ENABLED` knob; R-2 extended with re-plan-on-divergence (new
+  plan id, immutable claim fences); R-9 added (over-cap stage splitting, cumulative-context review,
+  no hard stage cap in v1); R-10 added (plan-anchored skill-draft graduation — one new policy
+  action `remediation:skill_draft` + one additive audit `event_type` value); evidence requirement
+  renumbered R-11; Non-Goals and Impact reconciled. Still `draft`; revision is doc-only — no
+  implementation, no contract change, no version bump; commit local, push remains a separate gate.
