@@ -45,6 +45,7 @@ from collections.abc import AsyncIterator
 
 from agent_service.runtime_settings import RuntimeSettings
 from agent_service.services.agent_role import current_agent_role_value
+from agent_service.services.plan_context import current_plan_step
 from agent_service.services.confirmation_records import (
     CONFIRMATION_RECORD_STORE,
     make_record as make_confirmation_record,
@@ -194,6 +195,18 @@ class ConfirmationCoordinator:
         # Live on the SPEC-076 executor staging path (staged_by_role="executor");
         # ``None`` on the unscoped single-agent path, so that park is byte-identical.
         pending.staged_by_role = current_agent_role_value()
+        # SPEC-081 R-4: capture the multi-step-plan step correlation from the
+        # process-local PLAN_STEP contextvar (set by the executor staging turn
+        # that parks this step), so the live frame below and the durable record
+        # are fed the identical 'Step i of N' context from one value. None on
+        # the unscoped single-agent path and on a single-proposal remediation,
+        # which then emit no plan fields and render exactly as v0.62.x.
+        plan_step = current_plan_step()
+        if plan_step is not None:
+            pending.plan_id = plan_step.plan_id
+            pending.step_index = plan_step.step_index
+            pending.step_count = plan_step.step_count
+            pending.plan_summary = plan_step.plan_summary
         pending.email_recipient_allowlist = self.settings.email_recipient_allowlist
         # SPEC-062 R-3 reveal-on-commit: attach this stream's held portal_copy
         # deliveries so they ride the park across resume and are released only
@@ -242,6 +255,14 @@ class ConfirmationCoordinator:
                     # shows the message the operator saw.
                     approval_kind=approval_kind,
                     message=message,
+                    # SPEC-081 R-4: persist the plan correlation from the same
+                    # values the live frame below carries, so the approver inbox
+                    # and the re-loaded owner transcript replay 'Step i of N'
+                    # identically (the flow_summary/approval_kind precedent).
+                    plan_id=pending.plan_id,
+                    step_index=pending.step_index,
+                    step_count=pending.step_count,
+                    plan_summary=pending.plan_summary,
                 )
             )
         except Exception as exc:
@@ -275,6 +296,14 @@ class ConfirmationCoordinator:
         # is present iff approval_kind == "flow".
         if flow_summary is not None:
             frame["flow_summary"] = flow_summary
+        # SPEC-081 R-4: the plan-step correlation rides the live frame only when
+        # a plan step parked; a single-proposal / non-remediation card emits no
+        # plan fields and renders exactly as v14.
+        if pending.plan_id is not None:
+            frame["plan_id"] = pending.plan_id
+            frame["step_index"] = pending.step_index
+            frame["step_count"] = pending.step_count
+            frame["plan_summary"] = pending.plan_summary
         return frame
 
     def _build_clarification_frame(

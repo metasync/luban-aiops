@@ -48,6 +48,10 @@ def _record(
     message: str | None = None,
     park_kind: str = "confirmation",
     questions: list | None = None,
+    plan_id: str | None = None,
+    step_index: int | None = None,
+    step_count: int | None = None,
+    plan_summary: str | None = None,
 ) -> dict:
     record = make_record(
         confirm_id,
@@ -61,6 +65,10 @@ def _record(
         message=message,
         park_kind=park_kind,
         questions=questions,
+        plan_id=plan_id,
+        step_index=step_index,
+        step_count=step_count,
+        plan_summary=plan_summary,
     )
     if parked_at is not None:
         record["parked_at"] = _iso(parked_at)
@@ -183,6 +191,39 @@ class TestInMemoryStore:
         assert reloaded["park_kind"] == "clarification"
         assert reloaded["questions"] == questions
         assert reloaded["status"] == "pending"
+
+    def test_save_and_load_round_trips_plan_step(self) -> None:
+        """SPEC-081 R-4: a parked remediation-plan step round-trips its
+        additive plan correlation (plan_id, step_index, step_count,
+        plan_summary) through the durable store, so the re-loaded owner
+        transcript and the approver inbox render the identical 'Step i of
+        N — <summary>' line; a non-plan card round-trips all four as None
+        (the deployed single-proposal path stays byte-identical)."""
+        store = InMemoryConfirmationRecordStore()
+        store.save_parked(
+            _record(
+                "cf-step",
+                plan_id="plan-1",
+                step_index=2,
+                step_count=3,
+                plan_summary="Restore checkout availability",
+            )
+        )
+        store.save_parked(_record("cf-plain"))
+        by_id = {row["confirm_id"]: row for row in store.load_for_session("ses-1")}
+        assert by_id["cf-step"]["plan_id"] == "plan-1"
+        assert by_id["cf-step"]["step_index"] == 2
+        assert by_id["cf-step"]["step_count"] == 3
+        assert by_id["cf-step"]["plan_summary"] == "Restore checkout availability"
+        # A card with no plan correlation carries all four as None.
+        assert by_id["cf-plain"]["plan_id"] is None
+        assert by_id["cf-plain"]["step_index"] is None
+        assert by_id["cf-plain"]["step_count"] is None
+        assert by_id["cf-plain"]["plan_summary"] is None
+        # Simulated re-login: the owner's session view still holds the step.
+        reloaded = store.load_record("ses-1", "cf-step")
+        assert reloaded["plan_id"] == "plan-1"
+        assert reloaded["step_index"] == 2
 
     def test_clarification_never_enters_approver_inbox(self) -> None:
         """SPEC-080 R-1: a clarification has no approver, so it is excluded
@@ -521,6 +562,10 @@ class TestPostgresStore:
             "Submit the password reset for the user.",
             "confirmation",
             None,
+            None,
+            None,
+            None,
+            None,
         )
         store = PostgresConfirmationRecordStore(
             db_url="postgresql://fake", connect=_fake_connect(calls, rows=[row])
@@ -541,6 +586,12 @@ class TestPostgresStore:
         # clarification questions.
         assert record["park_kind"] == "confirmation"
         assert record["questions"] is None
+        # SPEC-081 R-4: a browser-flow card carries no remediation-plan
+        # correlation, so all four additive columns map to None.
+        assert record["plan_id"] is None
+        assert record["step_index"] is None
+        assert record["step_count"] is None
+        assert record["plan_summary"] is None
 
     def test_load_record_maps_legacy_row_without_turn_index(self) -> None:
         """SPEC-033 R-1 / SPEC-051 R-6 / SPEC-054 R-1/R-4: rows parked before
@@ -566,6 +617,10 @@ class TestPostgresStore:
             None,
             None,
             None,
+            None,
+            None,
+            None,
+            None,
         )
         store = PostgresConfirmationRecordStore(
             db_url="postgresql://fake", connect=_fake_connect(calls, rows=[row])
@@ -582,6 +637,52 @@ class TestPostgresStore:
         # existed) defaults to a confirmation, never None.
         assert record["park_kind"] == "confirmation"
         assert record["questions"] is None
+        # SPEC-081 R-4: a row written before the plan columns existed maps all
+        # four additive plan fields to None, rendering exactly as v0.62.x.
+        assert record["plan_id"] is None
+        assert record["step_index"] is None
+        assert record["step_count"] is None
+        assert record["plan_summary"] is None
+
+    def test_load_record_maps_plan_step_columns(self) -> None:
+        """SPEC-081 R-4: a parked remediation-plan step row maps its four
+        additive plan-correlation columns, so the re-loaded card and the
+        approver inbox render 'Step i of N — <summary>' from the durable
+        record identically to the live agent-stream-event v15 frame."""
+        calls: list[dict] = []
+        row = (
+            "cf-step",
+            "ses-1",
+            "alice",
+            [{"tool_name": "k8s.restart_service"}],
+            "tools:mutate",
+            "pending",
+            datetime(2026, 8, 25, 10, 0, 0, tzinfo=timezone.utc),
+            None,
+            None,
+            None,
+            4,
+            None,
+            "action",
+            "Restart the checkout service.",
+            "confirmation",
+            None,
+            "plan-1",
+            2,
+            3,
+            "Restore checkout availability",
+        )
+        store = PostgresConfirmationRecordStore(
+            db_url="postgresql://fake", connect=_fake_connect(calls, rows=[row])
+        )
+        record = store.load_record("ses-1", "cf-step")
+        assert record["plan_id"] == "plan-1"
+        assert record["step_index"] == 2
+        assert record["step_count"] == 3
+        assert record["plan_summary"] == "Restore checkout availability"
+        # The plan correlation rides alongside the existing card projection.
+        assert record["approval_kind"] == "action"
+        assert record["park_kind"] == "confirmation"
 
     def test_load_record_returns_none_without_row(self) -> None:
         calls: list[dict] = []

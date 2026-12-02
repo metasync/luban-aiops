@@ -123,6 +123,20 @@ class PendingConfirmation:
     # byte-identical. A mutating tool is only reachable from an ``executor``
     # toolkit (R-2), so a non-``None`` value is always ``"executor"`` in practice.
     staged_by_role: str | None = field(default=None, repr=False)
+    # SPEC-081 R-4: the multi-step remediation-plan correlation for a parked
+    # plan step, captured at park time from the process-local PLAN_STEP
+    # contextvar (the ``staged_by_role`` provenance pattern). Rides BOTH the
+    # live ``agent-stream-event`` v15 frame and the durable ``agent-session``
+    # card so the operator card and the approver inbox render the identical
+    # ``Step i of N — <summary>`` line. Display/correlation-only: never a
+    # security input, never part of ``args_digest``, never on the signed
+    # execution envelope, and never a wire request field. All ``None`` on the
+    # unscoped single-agent path and on a single-proposal remediation, so those
+    # parks stay byte-identical to v0.62.x.
+    plan_id: str | None = None
+    step_index: int | None = None
+    step_count: int | None = None
+    plan_summary: str | None = None
     # SPEC-062 R-3 reveal-on-commit: portal_copy secret deliveries generated in
     # the turn that parked this card, held opaquely as ``{delivery_id, channel,
     # expires_at}`` dicts (never the plaintext) so they ride the park across

@@ -66,6 +66,10 @@ def make_record(
     message: str | None = None,
     park_kind: str = "confirmation",
     questions: list[dict[str, Any]] | None = None,
+    plan_id: str | None = None,
+    step_index: int | None = None,
+    step_count: int | None = None,
+    plan_summary: str | None = None,
 ) -> dict[str, Any]:
     """Shape the parked record written before the request frame flows."""
     return {
@@ -98,6 +102,17 @@ def make_record(
         # existing rows default to "confirmation" via the column DEFAULT.
         "park_kind": park_kind,
         "questions": list(questions) if questions else None,
+        # SPEC-081 R-4: the multi-step remediation-plan correlation captured at
+        # park time so the approver inbox and the re-loaded owner transcript
+        # render 'Step i of N — <summary>' identically to the live
+        # agent-stream-event v15 frame (the flow_summary/approval_kind
+        # precedent). All None for a single-proposal remediation, any
+        # non-remediation confirmation, and records parked before the columns
+        # existed. Display/correlation only — never a security input.
+        "plan_id": plan_id,
+        "step_index": step_index,
+        "step_count": step_count,
+        "plan_summary": plan_summary,
         "status": "pending",
         "parked_at": _utc_now_iso(),
         "decider_user_id": None,
@@ -348,16 +363,40 @@ ALTER TABLE confirmation_records
     ADD COLUMN IF NOT EXISTS questions JSONB
 """
 
+# SPEC-081 R-4: clusters whose table predates the multi-step-plan correlation
+# columns migrate in place at startup; pre-spec rows stay NULL and render
+# exactly as v0.62.x (no 'Step i of N' line — never a broken or empty artifact).
+_ADD_PLAN_ID_COLUMN = """
+ALTER TABLE confirmation_records
+    ADD COLUMN IF NOT EXISTS plan_id TEXT
+"""
+
+_ADD_STEP_INDEX_COLUMN = """
+ALTER TABLE confirmation_records
+    ADD COLUMN IF NOT EXISTS step_index INTEGER
+"""
+
+_ADD_STEP_COUNT_COLUMN = """
+ALTER TABLE confirmation_records
+    ADD COLUMN IF NOT EXISTS step_count INTEGER
+"""
+
+_ADD_PLAN_SUMMARY_COLUMN = """
+ALTER TABLE confirmation_records
+    ADD COLUMN IF NOT EXISTS plan_summary TEXT
+"""
+
 _INSERT_PARKED = """
 INSERT INTO confirmation_records (
     confirm_id, session_id, owner_user_id, pending_calls, action,
     status, parked_at, turn_index, flow_summary, approval_kind, message,
-    park_kind, questions
+    park_kind, questions, plan_id, step_index, step_count, plan_summary
 )
 VALUES (
     %(confirm_id)s, %(session_id)s, %(owner_user_id)s, %(pending_calls)s,
     %(action)s, 'pending', now(), %(turn_index)s, %(flow_summary)s,
-    %(approval_kind)s, %(message)s, %(park_kind)s, %(questions)s
+    %(approval_kind)s, %(message)s, %(park_kind)s, %(questions)s,
+    %(plan_id)s, %(step_index)s, %(step_count)s, %(plan_summary)s
 )
 ON CONFLICT (confirm_id) DO NOTHING
 """
@@ -389,7 +428,8 @@ UPDATE confirmation_records
 _LOAD_FOR_SESSION = """
 SELECT confirm_id, session_id, owner_user_id, pending_calls, action,
        status, parked_at, decider_user_id, decision, decided_at,
-       turn_index, flow_summary, approval_kind, message, park_kind, questions
+       turn_index, flow_summary, approval_kind, message, park_kind, questions,
+       plan_id, step_index, step_count, plan_summary
   FROM confirmation_records
  WHERE session_id = %(session_id)s
  ORDER BY parked_at ASC
@@ -398,7 +438,8 @@ SELECT confirm_id, session_id, owner_user_id, pending_calls, action,
 _LOAD_RECORD = """
 SELECT confirm_id, session_id, owner_user_id, pending_calls, action,
        status, parked_at, decider_user_id, decision, decided_at,
-       turn_index, flow_summary, approval_kind, message, park_kind, questions
+       turn_index, flow_summary, approval_kind, message, park_kind, questions,
+       plan_id, step_index, step_count, plan_summary
   FROM confirmation_records
  WHERE session_id = %(session_id)s
    AND confirm_id = %(confirm_id)s
@@ -407,7 +448,8 @@ SELECT confirm_id, session_id, owner_user_id, pending_calls, action,
 _LOAD_PENDING_FOR_SESSION = """
 SELECT confirm_id, session_id, owner_user_id, pending_calls, action,
        status, parked_at, decider_user_id, decision, decided_at,
-       turn_index, flow_summary, approval_kind, message, park_kind, questions
+       turn_index, flow_summary, approval_kind, message, park_kind, questions,
+       plan_id, step_index, step_count, plan_summary
   FROM confirmation_records
  WHERE session_id = %(session_id)s
    AND status = 'pending'
@@ -422,7 +464,8 @@ SELECT confirm_id, session_id, owner_user_id, pending_calls, action,
 _LOAD_INBOX_PENDING = """
 SELECT confirm_id, session_id, owner_user_id, pending_calls, action,
        status, parked_at, decider_user_id, decision, decided_at,
-       turn_index, flow_summary, approval_kind, message, park_kind, questions
+       turn_index, flow_summary, approval_kind, message, park_kind, questions,
+       plan_id, step_index, step_count, plan_summary
   FROM confirmation_records
  WHERE status = 'pending'
    AND park_kind = 'confirmation'
@@ -433,7 +476,8 @@ SELECT confirm_id, session_id, owner_user_id, pending_calls, action,
 _LOAD_INBOX_HISTORY = """
 SELECT confirm_id, session_id, owner_user_id, pending_calls, action,
        status, parked_at, decider_user_id, decision, decided_at,
-       turn_index, flow_summary, approval_kind, message, park_kind, questions
+       turn_index, flow_summary, approval_kind, message, park_kind, questions,
+       plan_id, step_index, step_count, plan_summary
   FROM confirmation_records
  WHERE status <> 'pending'
    AND park_kind = 'confirmation'
@@ -504,6 +548,10 @@ def _row_to_record(row: Any) -> dict[str, Any]:
         message,
         park_kind,
         questions,
+        plan_id,
+        step_index,
+        step_count,
+        plan_summary,
     ) = row
     return {
         "confirm_id": confirm_id,
@@ -525,6 +573,13 @@ def _row_to_record(row: Any) -> dict[str, Any]:
         # consumers never see None.
         "park_kind": park_kind or "confirmation",
         "questions": questions,
+        # SPEC-081 R-4: the additive plan correlation; NULL for a
+        # single-proposal / non-remediation card and for rows written before
+        # the columns existed, which render exactly as v0.62.x.
+        "plan_id": plan_id,
+        "step_index": step_index,
+        "step_count": step_count,
+        "plan_summary": plan_summary,
     }
 
 
@@ -586,6 +641,10 @@ class PostgresConfirmationRecordStore:
                 cur.execute(_ADD_MESSAGE_COLUMN)
                 cur.execute(_ADD_PARK_KIND_COLUMN)
                 cur.execute(_ADD_QUESTIONS_COLUMN)
+                cur.execute(_ADD_PLAN_ID_COLUMN)
+                cur.execute(_ADD_STEP_INDEX_COLUMN)
+                cur.execute(_ADD_STEP_COUNT_COLUMN)
+                cur.execute(_ADD_PLAN_SUMMARY_COLUMN)
                 cur.execute(
                     _CLOSE_STALE_PENDING,
                     {"stale_after_seconds": max(stale_after_seconds, 0)},
@@ -628,6 +687,13 @@ class PostgresConfirmationRecordStore:
                             if record.get("questions") is not None
                             else None
                         ),
+                        # SPEC-081 R-4: the plan correlation rides as plain
+                        # TEXT/INTEGER columns; None maps to SQL NULL, so a
+                        # record parked before the columns existed stays valid.
+                        "plan_id": record.get("plan_id"),
+                        "step_index": record.get("step_index"),
+                        "step_count": record.get("step_count"),
+                        "plan_summary": record.get("plan_summary"),
                     },
                 )
                 cur.execute(
