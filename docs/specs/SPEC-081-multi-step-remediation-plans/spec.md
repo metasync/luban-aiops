@@ -2,7 +2,7 @@
 
 ## Status
 
-- status: `draft`
+- status: `approved`
 - owner: chi
 - created: 2026-11-30
 - revised: **2026-12-02** — operator review of the draft resolved **all six Open Questions** by
@@ -11,8 +11,12 @@
   advisory SPEC-080 plan-review dialogue; distinct-human per-step approval) **plus plan-anchored
   skill-draft graduation in v1 (R-10)**; OQ-2 with a GitOps-pinned step knob, over-cap
   stage-splitting dialogue, the re-plan-on-divergence loop, and **no hard stage cap in v1**;
-  OQ-3…OQ-6 exactly as recommended. The Open Questions list is now **empty**; `draft → approved`
-  ratification remains the next gate.
+  OQ-3…OQ-6 exactly as recommended. The Open Questions list is now **empty**.
+- approved: **2026-12-02** — the operator ratified the revised draft (`draft → approved`), so the
+  binding [plan](plan.md) / [tasks](tasks.md) are now authored per the
+  SPEC-066/069/076/077/078/080 pattern. Approval authorizes implementation to *begin* — **not** to
+  merge, commit/push, deploy, or version-bump (each a separate gate). Target version **v0.63.0**
+  (a MINOR bump over v0.62.2) is **pinned on this approval**.
 - promoted from: the **named fast-follow** recorded in
   [SPEC-078](../SPEC-078-conversational-agentic-remediation/spec.md) R-6 / Non-Goals ("**R2**
   multi-step remediation plans — a named fast-follow after R1 ships", operator 2026-11-18) and in
@@ -24,7 +28,7 @@
 - release slice: the **multi-agent / bounded-autonomy program** — the increment after
   [SPEC-078](../SPEC-078-conversational-agentic-remediation/spec.md) (R1). Proposed target version
   **v0.63.0** (a MINOR bump over v0.62.2 — a new operator-facing capability), per the
-  SPEC-070…078 release-train pattern; **pinned only on approval**, not by this draft.
+  SPEC-070…078 release-train pattern; **pinned on approval 2026-12-02**.
 - related ADRs: [ADR-0017](../../adr/0017-bounded-read-only-multi-agent-orchestration.md)
   (**Decision 2** ceiling "every mutation is human-approved" — **unchanged**; **Decision 4**
   role-scoped agents on the same delegated token; **Decision 5** no agentscope orchestration
@@ -336,3 +340,7 @@ reference gains both knobs (`AGENT_REMEDIATION_PLAN_MAX_STEPS`,
   action `remediation:skill_draft` + one additive audit `event_type` value); evidence requirement
   renumbered R-11; Non-Goals and Impact reconciled. Still `draft`; revision is doc-only — no
   implementation, no contract change, no version bump; commit local, push remains a separate gate.
+- 2026-12-02: **approved** (`draft → approved`) — the operator ratified the revised draft; the
+  binding [plan](plan.md) / [tasks](tasks.md) are authored and target version **v0.63.0** is pinned
+  on approval. Approval authorizes implementation to *begin* only — merge, commit/push, deploy, and
+  the version bump remain separate gates.
