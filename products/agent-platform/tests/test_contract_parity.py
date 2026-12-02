@@ -74,11 +74,16 @@ _FROZEN_SCHEMAS = (
 # silently. SPEC-080 re-pinned ``agent-stream-event.schema.json`` on 2026-11-25
 # when it added the additive v14 ``clarification_request`` /
 # ``clarification_result`` frames (a read-only park-resume, no multi-agent
-# vocabulary); ``execution-request.schema.json`` is untouched, so the phase-5
+# vocabulary); SPEC-081 R-4 re-pinned it again on 2026-12-02 when it added the
+# additive v15 ``plan_id`` / ``step_index`` / ``step_count`` / ``plan_summary``
+# confirmation-card fields (display/correlation-only, no new frame type and no
+# multi-agent vocabulary — the R-4 amendment records why the card's live
+# projection must bump rather than ride a byte-frozen frame).
+# ``execution-request.schema.json`` is untouched across both, so the phase-5
 # mutation-path freeze still holds byte-for-byte.
 _FROZEN_SCHEMA_SHA256 = {
     "agent-stream-event.schema.json": (
-        "3e0beb7aa67dcce2003ebaaf3f9311d45ec2591b5d22374d5224969bf0dd0425"
+        "252cc9f868b8c5faf1c413224fc08aac10cf154a0ec5688f883de9c2830f7a55"
     ),
     "execution-request.schema.json": (
         "c31b5ba0e7e3491fc0b7a3fa7816024528c75f06d8a452baca36d5f374369c8d"

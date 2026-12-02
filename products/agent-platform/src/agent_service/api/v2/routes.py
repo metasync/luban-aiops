@@ -1265,6 +1265,28 @@ def _normalize_stream_event(
             if raw.get("approval_kind") in ("flow", "action")
             else None
         ),
+        # SPEC-081 R-4: the multi-step remediation-plan correlation rides the
+        # confirmation_request frame so the live chat card renders ``Step i of
+        # N — <summary>`` exactly as the durable inbox record will; coerced to
+        # the contract types or None (an absent/legacy plan renders a v14 card).
+        plan_id=raw.get("plan_id") if isinstance(raw.get("plan_id"), str) else None,
+        step_index=(
+            raw.get("step_index")
+            if isinstance(raw.get("step_index"), int)
+            and not isinstance(raw.get("step_index"), bool)
+            else None
+        ),
+        step_count=(
+            raw.get("step_count")
+            if isinstance(raw.get("step_count"), int)
+            and not isinstance(raw.get("step_count"), bool)
+            else None
+        ),
+        plan_summary=(
+            raw.get("plan_summary")
+            if isinstance(raw.get("plan_summary"), str)
+            else None
+        ),
         tool_name=raw.get("tool_name") if isinstance(raw.get("tool_name"), str) else None,
         call_id=raw.get("call_id") if isinstance(raw.get("call_id"), str) else None,
         parameters=(

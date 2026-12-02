@@ -602,10 +602,11 @@ class TestAttribution:
 class TestContractBoundary:
     def test_schema_is_unchanged_and_carries_the_model_field(self):
         # SPEC-071 adds no schema version and no routing event type; the routed
-        # id rides the existing SPEC-024 ``model`` field. (test_contract_adapter
-        # holds the full v14 byte-stability guard; this pins the SPEC-071 view.)
+        # id rides the existing SPEC-024 ``model`` field. (test_contract_parity
+        # holds the full byte-stability guard, re-pinned at v15 for SPEC-081 R-4;
+        # this pins the SPEC-071 view — no routing vocabulary entered the frame.)
         schema = load_schema("agent-stream-event.schema.json")
-        assert schema["title"] == "Agent Stream Event (v14)"
+        assert schema["title"] == "Agent Stream Event (v15)"
         assert "model" in schema["properties"]
         assert not any("rout" in t for t in schema["properties"]["type"]["enum"])
 

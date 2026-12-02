@@ -346,7 +346,21 @@ class AgentClarificationAnswerRequest(BaseModel):
 
 
 class AgentStreamEvent(BaseModel):
-    """SSE frame payload conforming to agent-stream-event.schema.json (v14).
+    """SSE frame payload conforming to agent-stream-event.schema.json (v15).
+
+    v15 adds the optional ``plan_id`` / ``step_index`` / ``step_count`` /
+    ``plan_summary`` on confirmation_request frames (SPEC-081 R-4) so a
+    multi-step remediation plan's parked step renders ``Step i of N — <summary>``
+    identically on the live chat card and the durable approver-inbox record (the
+    matching fields are added to ``ConfirmationRecordModel`` and to
+    agent-session.schema.json's ``confirmations[]`` card, following the
+    ``flow_summary`` / ``approval_kind`` precedent). All four are additive and
+    display/correlation-only — never a security input, never part of
+    ``args_digest``, and never on the signed execution envelope, so
+    execution-request.schema.json stays byte-unchanged and ``agent_role`` stays
+    off every wire field (SPEC-073 R-3). A card without plan fields (a
+    single-proposal remediation or any non-remediation confirmation) serializes
+    exactly as v14.
 
     v12 adds secret-delivery metadata; v13 adds authorization-required metadata,
     a separate signal with no confirmation or execution authority. v14 adds the
@@ -423,6 +437,20 @@ class AgentStreamEvent(BaseModel):
     # durable record's flow_summary so the live operator card renders the same
     # workflow framing as the approver inbox; absent for non-browser cards.
     flow_summary: dict[str, Any] | None = None
+    # SPEC-081 R-4: additive multi-step remediation-plan correlation on a
+    # confirmation_request frame — the plan id, this step's 1-based ordinal
+    # (the ``i`` in ``Step i of N``), the plan's step count (the ``N``, restated
+    # per stage when an over-cap plan is split, R-9), and a one-line human
+    # summary rendered beside the ordinal (R-8). Present only on a plan-step
+    # card; None for a single-proposal remediation or any non-remediation
+    # confirmation, which render exactly as v14. Display/correlation only —
+    # never a security input, never part of ``args_digest``, and never on the
+    # signed execution envelope. Kept in lockstep with the schema by the
+    # ``model_fields == schema.properties`` contract-parity drift guard.
+    plan_id: str | None = None
+    step_index: int | None = Field(default=None, ge=1)
+    step_count: int | None = Field(default=None, ge=1)
+    plan_summary: str | None = None
     tool_name: str | None = None
     call_id: str | None = None
     parameters: dict[str, Any] | None = None
@@ -649,6 +677,18 @@ class ConfirmationRecordModel(BaseModel):
     # re-login re-renders the owner-answerable card from the durable record.
     # Null for a confirmation park and for records that predate the column.
     questions: list[dict[str, Any]] | None = None
+    # SPEC-081 R-4: additive multi-step remediation-plan correlation persisted
+    # with the parked step, so the approver inbox and the re-loaded owner
+    # transcript render ``Step i of N — <summary>`` identically to the live
+    # agent-stream-event v15 frame (the flow_summary / approval_kind precedent).
+    # ``step_count`` is restated per stage when an over-cap plan is split (R-9).
+    # Null for a single-proposal remediation, any non-remediation confirmation,
+    # and records parked before the column existed. Display/correlation only —
+    # never a security input and never on the signed execution envelope.
+    plan_id: str | None = None
+    step_index: int | None = Field(default=None, ge=1)
+    step_count: int | None = Field(default=None, ge=1)
+    plan_summary: str | None = None
     # SPEC-080 R-1: ``answered`` is the clarification resolution (the wire
     # ``clarification_result`` status) — a read-only park carries no security
     # decision, so it resolves to ``answered``, never ``approved``/``denied``.

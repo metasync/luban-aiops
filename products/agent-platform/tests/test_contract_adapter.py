@@ -341,12 +341,12 @@ def test_chat_response_does_not_leak_framework_types() -> None:
 # --- Stream event adapter (SPEC-011 R-1 evidence frames) ---
 
 
-def test_stream_frame_v14_contract_and_consumer_parity() -> None:
+def test_stream_frame_v15_contract_and_consumer_parity() -> None:
     from agent_service.schemas.v2 import AgentStreamEvent
     from agent_service.api.v2.routes import _STREAM_EVENT_TYPES
 
     schema = load_schema("agent-stream-event.schema.json")
-    assert schema["title"] == "Agent Stream Event (v14)"
+    assert schema["title"] == "Agent Stream Event (v15)"
     assert set(schema["properties"]["type"]["enum"]) == _STREAM_EVENT_TYPES
     assert set(AgentStreamEvent.model_fields["type"].annotation.__args__) == _STREAM_EVENT_TYPES
     assert set(AgentStreamEvent.model_fields) == set(schema["properties"])
@@ -363,6 +363,55 @@ def test_stream_frame_v14_contract_and_consumer_parity() -> None:
     legacy = _normalize_stream_event({"type": "message_end"}, "ses-1", "req-1")
     assert "auth_challenge_id" not in legacy.model_dump(exclude_none=True)
     assert "target" not in legacy.model_dump(exclude_none=True)
+
+
+def test_confirmation_request_frame_carries_spec081_plan_fields() -> None:
+    """SPEC-081 R-4: the additive multi-step-plan correlation rides the
+    confirmation_request frame end to end. The four fields survive the
+    ``_normalize_stream_event`` whitelist (they would be silently dropped
+    otherwise — the SPEC-054 ``message``-field lesson), validate against the v15
+    contract, and a card without them still normalizes exactly as v14. They are
+    display/correlation-only: a smuggled non-contract type is coerced to None
+    rather than passed through."""
+    schema = load_schema("agent-stream-event.schema.json")
+    plan_raw = {
+        "type": "confirmation_request",
+        "confirm_id": "cf-plan",
+        "pending_calls": [{"call_id": "c1", "tool_name": "k8s.delete_pod"}],
+        "approval_kind": "action",
+        "plan_id": "plan-7",
+        "step_index": 2,
+        "step_count": 3,
+        "plan_summary": "Drain, restart, then verify the checkout pod",
+    }
+    dumped = _normalize_stream_event(plan_raw, "ses-1", "req-1").model_dump(
+        mode="json", exclude_none=True
+    )
+    jsonschema.validate(dumped, schema, format_checker=jsonschema.FormatChecker())
+    assert dumped["plan_id"] == "plan-7"
+    assert dumped["step_index"] == 2
+    assert dumped["step_count"] == 3
+    assert dumped["plan_summary"] == "Drain, restart, then verify the checkout pod"
+
+    # A single-proposal / non-remediation card carries none and validates as v14.
+    bare = _normalize_stream_event(
+        {"type": "confirmation_request", "confirm_id": "cf-1",
+         "pending_calls": [{"call_id": "c1", "tool_name": "k8s.delete_pod"}]},
+        "ses-1", "req-1",
+    ).model_dump(mode="json", exclude_none=True)
+    jsonschema.validate(bare, schema, format_checker=jsonschema.FormatChecker())
+    for field in ("plan_id", "step_index", "step_count", "plan_summary"):
+        assert field not in bare
+
+    # Wrong-typed plan fields are coerced to None, never smuggled onto the wire.
+    dirty = _normalize_stream_event(
+        {"type": "confirmation_request", "confirm_id": "cf-2",
+         "pending_calls": [], "plan_id": 42, "step_index": "two",
+         "step_count": True, "plan_summary": {"no": "pe"}},
+        "ses-1", "req-1",
+    ).model_dump(mode="json", exclude_none=True)
+    for field in ("plan_id", "step_index", "step_count", "plan_summary"):
+        assert field not in dirty
 
 
 def test_clarification_frames_v14_contract_and_projection_parity() -> None:
@@ -759,6 +808,51 @@ def test_answered_clarification_record_conforms_to_session_contract() -> None:
     assert dumped["questions"][0]["header"] == "Environment"
     assert dumped["questions"][0]["multi_select"] is False
     assert dumped["questions"][0]["options"][1]["label"] == "production"
+
+
+def test_plan_step_confirmation_record_conforms_to_session_contract() -> None:
+    """SPEC-081 R-4: a parked multi-step-plan step must serialize its additive
+    ``plan_id`` / ``step_index`` / ``step_count`` / ``plan_summary`` through the
+    durable card model and validate against the session-detail contract's
+    confirmation item, so the approver inbox and the re-loaded owner transcript
+    render ``Step i of N`` identically to the live agent-stream-event v15 frame.
+    Locks the model<->schema parity for the plan vocabulary (the flow_summary /
+    approval_kind precedent); a card without the fields still validates, since
+    they are optional and null-tolerant."""
+    from agent_service.schemas.v2 import ConfirmationRecordModel
+
+    item_schema = load_schema("agent-session.schema.json")["properties"][
+        "confirmations"
+    ]["items"]
+    card = ConfirmationRecordModel(
+        confirm_id="cf-plan-2",
+        session_id="ses-1",
+        owner_user_id="alice",
+        pending_calls=[{"call_id": "c1", "tool_name": "k8s.delete_pod"}],
+        approval_kind="action",
+        plan_id="plan-7",
+        step_index=2,
+        step_count=3,
+        plan_summary="Drain, restart, then verify the checkout pod",
+    )
+    dumped = json.loads(card.model_dump_json())
+    jsonschema.validate(dumped, item_schema)
+    assert dumped["plan_id"] == "plan-7"
+    assert dumped["step_index"] == 2
+    assert dumped["step_count"] == 3
+    assert dumped["plan_summary"] == "Drain, restart, then verify the checkout pod"
+
+    # A single-proposal / pre-column card carries nulls and still validates.
+    bare = ConfirmationRecordModel(
+        confirm_id="cf-legacy",
+        session_id="ses-1",
+        owner_user_id="alice",
+        pending_calls=[{"call_id": "c1", "tool_name": "k8s.delete_pod"}],
+    )
+    bare_dumped = json.loads(bare.model_dump_json())
+    jsonschema.validate(bare_dumped, item_schema)
+    assert bare_dumped["plan_id"] is None
+    assert bare_dumped["step_index"] is None
 
 
 def test_confirmation_record_park_kind_defaults_to_confirmation() -> None:
