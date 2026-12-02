@@ -16,8 +16,10 @@
 > an automatic multi-dispatch, never a transaction); the
 > [ADR-0017](../../adr/0017-bounded-read-only-multi-agent-orchestration.md) **Decision-2** ceiling
 > ("every mutation is human-approved") is **unchanged** per step; role stays **off every wire field**
-> (SPEC-073 R-3); `agent-stream-event.schema.json` / `execution-request.schema.json` stay
-> **byte-unchanged**; and the **unscoped single-agent chat path stays byte-identical**. **No new ADR.**
+> (SPEC-073 R-3); `execution-request.schema.json` stays **byte-unchanged** while the confirmation
+> card's two projection schemas take **additive** bumps (`agent-stream-event` v14 → v15 + the
+> `agent-session` durable card, the `flow_summary`/`approval_kind` precedent); and the **unscoped
+> single-agent chat path stays byte-identical**. **No new ADR.**
 
 ## Approach
 
@@ -114,21 +116,28 @@ advisory/re-plan/stage-splitting clarifications reuse the delivered **read-only*
   no authority); transactional rollback across steps (no distributed-transaction machinery exists and
   none is introduced).
 
-### R-4: Additive plan-correlation contract increment (existing frames otherwise byte-unchanged)
+### R-4: Additive plan-correlation contract increment (additive stream + durable-card bumps; `execution-request` byte-unchanged)
 
-- **affected files:** [`chat-confirm.schema.json`](../../../shared/shared-contracts/schemas/chat-confirm.schema.json)
-  (the SPEC-031 confirmation frame family — additive optional `plan_id`, `step_index`, `step_count`,
-  `plan_summary` + a schema-version bump); `products/agent-platform/src/agent_service/schemas/v2.py`
-  and the platform-gateway passthrough model (lockstep, closed-enum-plus-`Literal` discipline); the
-  contract-parity suite. `agent-stream-event.schema.json` and `execution-request.schema.json` stay
-  **byte-unchanged** (byte-freeze assertions).
-- **chosen approach:** plan context rides **additive optional** fields on the existing confirmation
-  frame only (backward-compatible: a v0.62.x-shaped card still validates; older clients ignore
-  unknown fields). `agent_role` stays **off every wire field** (SPEC-073 R-3); the phase-6 v2
-  multi-agent contract remains **not a prerequisite**.
+- **affected files:** [`agent-stream-event.schema.json`](../../../shared/shared-contracts/schemas/agent-stream-event.schema.json)
+  (**additive v14 → v15** — optional `plan_id`, `step_index`, `step_count`, `plan_summary` on the
+  `confirmation_request` frame); [`agent-session.schema.json`](../../../shared/shared-contracts/schemas/agent-session.schema.json)
+  (**additive** durable `confirmations[]` card fields — the `flow_summary`/`approval_kind` precedent);
+  `products/agent-platform/src/agent_service/schemas/v2.py` and the platform-gateway passthrough model
+  (lockstep, closed-enum-plus-`Literal` discipline); the contract-parity suite.
+  `execution-request.schema.json` stays **byte-unchanged** (byte-freeze assertion). **Grounding
+  correction (2026-12-02):** `chat-confirm.schema.json` is the *confirm request body*, not the card
+  frame — the card lives in the two schemas above, so both bump additively; R-8 (inbox **and** live
+  chat card) requires the live-frame bump, which the original draft's "agent-stream-event
+  byte-unchanged" wording precluded.
+- **chosen approach:** plan context rides **additive optional** fields on the confirmation card's two
+  projections (backward-compatible: a v0.62.x-shaped card/frame still validates; older clients ignore
+  unknown fields), so the live card and the durable inbox/re-login card render identically (the
+  SPEC-054 `message`-field lesson). `agent_role` stays **off every wire field** (SPEC-073 R-3); the
+  phase-6 v2 multi-agent contract remains **not a prerequisite**.
 - **alternatives rejected:** a new plan frame (reopens the phase-6 multi-agent contract question);
   audit-only correlation (leaves the inbox card context-less at render time — the OQ-4 recommendation,
-  ratified).
+  ratified); durable-record-only (preserves the byte-freeze but breaks R-8's live-card requirement and
+  diverges from the flow_summary precedent).
 
 ### R-5: Per-step role axis and policy gate (the live `FU-076-c` mechanism, per step)
 
@@ -247,9 +256,10 @@ advisory/re-plan/stage-splitting clarifications reuse the delivered **read-only*
 
 ## Sequencing And Dependencies
 
-1. **Stage 1 — correlation contract (R-4)** — additive optional plan fields on `chat-confirm` +
-   agent-platform/gateway model lockstep + byte-freeze guards on `agent-stream-event` /
-   `execution-request`. Depends on nothing; the safe foundation.
+1. **Stage 1 — correlation contract (R-4)** — additive optional plan fields on the confirmation
+   card's two projections (`agent-stream-event` v14 → v15 + the `agent-session` durable card) +
+   agent-platform/gateway model lockstep + a byte-freeze guard on `execution-request`. Depends on
+   nothing; the safe foundation.
 2. **Stage 2 — plan state + synthesis (R-1)** — the `RemediationPlan` kernel state, the two-tier
    source hierarchy, the free-form guardrail package, and both knobs (`..._MAX_STEPS`,
    `..._FREEFORM_ENABLED`). Depends on Stage 1 (the plan-id shape aligns with the contract).
@@ -283,10 +293,11 @@ advisory/re-plan/stage-splitting clarifications reuse the delivered **read-only*
   summary present (a payload without it fails); graduation exposes "Save as skill draft" to the owner
   only (a non-owner gets the audited 403), Discard leaves no artifact, and publish reproduces the
   plan's tool sequence.
-- **contract tests:** `chat-confirm` additive fields pinned **optional** (a v0.62.x-shaped card still
-  validates); `agent-stream-event` / `execution-request` **byte-unchanged** (byte-freeze); the audit
-  `event_type` enum grows by exactly the **one** additive value (R-10) with the emitter-parity +
-  contract-parity suites green; packaged-consumer parity green; no `agent_role` on any wire field.
+- **contract tests:** the `agent-stream-event` v15 + `agent-session` durable-card plan fields pinned
+  **optional** (a v0.62.x-shaped card/frame still validates); `execution-request` **byte-unchanged**
+  (byte-freeze); the audit `event_type` enum grows by exactly the **one** additive value (R-10) with
+  the emitter-parity + contract-parity suites green; packaged-consumer parity green; no `agent_role`
+  on any wire field.
 - **policy tests:** `validate-policy` + `validate-policy-scenarios` green with the new
   `remediation:skill_draft` action in the bundle vocabulary; the per-step `agent_roles_any` rule
   enforced at each staging seam; the four bundle replicas stay byte-identical; the self-approval block
@@ -318,7 +329,8 @@ advisory/re-plan/stage-splitting clarifications reuse the delivered **read-only*
 - **backward compatibility:** the additive confirmation fields are optional, so a deployment that
   never synthesizes a plan behaves exactly as v0.62.x — the unscoped single-agent chat path and the
   single-proposal remediation path are **byte-identical**; `/api/v2/diagnose` + `/api/v2/remediate`
-  are unchanged; `agent-stream-event` / `execution-request` are byte-unchanged.
+  are unchanged; the `agent-stream-event` v15 / `agent-session` bumps are additive (older clients
+  ignore the optional plan fields); `execution-request` is byte-unchanged.
 - **rollback approach:** both knobs off (`..._FREEFORM_ENABLED=false` collapses free-form composition;
   a plan that never exceeds one step is indistinguishable from the R1 single-proposal path). Because
   the entire mutation path is reused, rollback returns the platform to the v0.62.x posture with no

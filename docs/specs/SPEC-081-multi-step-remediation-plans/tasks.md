@@ -11,16 +11,20 @@ Task states: `[ ]` pending, `[x]` done. Keep tasks small and tied to requirement
 
 ## R-4: Additive plan-correlation contract increment (contract first)
 
-- [ ] Add additive optional `plan_id`, `step_index`, `step_count`, `plan_summary` to the confirmation
-  frame family + a schema-version bump; `additionalProperties` posture holds; no existing field
-  changes (`shared/shared-contracts/schemas/chat-confirm.schema.json`)
+- [ ] Add additive optional `plan_id`, `step_index`, `step_count`, `plan_summary` to the live
+  `confirmation_request` frame + bump the title **v14 → v15**; `additionalProperties: false` holds;
+  no existing field changes (`shared/shared-contracts/schemas/agent-stream-event.schema.json`)
+- [ ] Add the same additive optional fields to the durable `confirmations[]` card (the
+  `flow_summary`/`approval_kind` precedent)
+  (`shared/shared-contracts/schemas/agent-session.schema.json`)
 - [ ] Mirror the additive fields in the agent-platform pydantic models (closed `Literal` discipline
   where an enum applies) (`products/agent-platform/src/agent_service/schemas/v2.py`)
 - [ ] Mirror the platform-gateway passthrough model (`products/platform-gateway/src/platform_gateway/`)
-- [ ] Byte-freeze guards assert `agent-stream-event.schema.json` + `execution-request.schema.json`
-  are **unchanged**; no `agent_role` on any wire field (the packaged contract-parity suite)
-- [ ] Contract-parity test pins the additive confirmation fields as **optional** — a v0.62.x-shaped
-  card still validates (`products/agent-platform/tests/`)
+- [ ] Byte-freeze guard asserts `execution-request.schema.json` is **unchanged**; a contract-parity
+  test binds the gateway model to the v15 schema; no `agent_role` on any wire field (the packaged
+  contract-parity suite)
+- [ ] Contract-parity test pins the additive plan fields as **optional** — a v0.62.x-shaped
+  card/frame still validates (`products/agent-platform/tests/`)
 
 ## R-1: Plan state + synthesis (runbook-preferred, guarded free-form)
 

@@ -142,18 +142,23 @@ batch card, **no** automatic multi-dispatch, and **no** transactional rollback a
   approver on any step; aborting after step 1 executes leaves step 1's receipt durable and no
   step-2 dispatch ever emitted (`execution_requested` count == 1).
 
-### R-4: Additive plan-correlation contract increment (existing frames otherwise byte-unchanged)
+### R-4: Additive plan-correlation contract increment (additive stream + durable-card bumps; `execution-request` byte-unchanged)
 
 Plan context rides **additive optional** fields (`plan_id`, `step_index`, `step_count`,
-`plan_summary`) on the existing confirmation frame only (an additive schema-version bump in the
-SPEC-031 frame family, backward-compatible: older clients ignore unknown fields).
-`agent-stream-event.schema.json` and `execution-request.schema.json` stay **byte-unchanged**;
-`agent_role` stays **off every wire field** (SPEC-073 R-3); the phase-6 v2 multi-agent contract
-remains **not a prerequisite**.
+`plan_summary`) on the existing confirmation card, backward-compatible (older clients ignore unknown
+fields). **Grounding correction (2026-12-02, approved):** the confirmation card has **no** standalone
+"SPEC-031 frame-family" schema — it is projected on **two** lockstep schemas, so both take an
+**additive** bump following the `flow_summary`/`approval_kind` precedent: `agent-stream-event.schema.json`
+**v14 → v15** (the live `confirmation_request` frame the chat card renders) and `agent-session.schema.json`
+(the durable `confirmations[]` card the approver inbox and re-login transcript render from).
+`execution-request.schema.json` stays **byte-unchanged** (plan correlation rides audit detail, not the
+signed envelope); `agent_role` stays **off every wire field** (SPEC-073 R-3); the phase-6 v2
+multi-agent contract remains **not a prerequisite**.
 
-- **Acceptance:** byte-freeze assertions on `agent-stream-event` / `execution-request`; a
-  contract-parity test pins the additive confirmation fields as optional (a v0.62.x-shaped card
-  still validates); packaged-consumer parity tests green; no `agent_role` on any wire field.
+- **Acceptance:** byte-freeze assertion on `execution-request` (unchanged); additive-version
+  assertions pin `agent-stream-event` v15 + the `agent-session` durable-card fields as **optional**
+  (a v0.62.x-shaped card/frame still validates); a contract-parity test binds the gateway model to
+  the v15 schema; packaged-consumer parity tests green; no `agent_role` on any wire field.
 
 ### R-5: Per-step role axis and policy gate (the live `FU-076-c` mechanism, per step)
 
@@ -281,9 +286,9 @@ reference gains both knobs (`AGENT_REMEDIATION_PLAN_MAX_STEPS`,
   `products/operator-portal` (inbox/card step line R-8, stage-review cumulative summary, the
   "Save as skill draft" entry + preview reuse R-10), `products/platform-gateway` (pass-through of
   the additive confirmation fields only), policy bundle (the one new action).
-- contracts touched: the SPEC-031 confirmation frame family (additive optional fields, one
-  schema-version bump); **one additive** audit `event_type` value (R-10) with parity guards;
-  `agent-stream-event` / `execution-request` **byte-unchanged**.
+- contracts touched: the confirmation card's two projection schemas — `agent-stream-event` (additive
+  v14 → v15) and `agent-session` (additive durable-card fields); **one additive** audit `event_type`
+  value (R-10) with parity guards; `execution-request` **byte-unchanged**.
 - identity / policy / audit / execution safety impact: no new authority or dispatch path; the
   Decision-2 ceiling and self-approval block apply per step; the advisory clarification never
   authorizes dispatch; audit gains additive correlation detail plus the one draft event value.
@@ -318,8 +323,9 @@ reference gains both knobs (`AGENT_REMEDIATION_PLAN_MAX_STEPS`,
   exec→check→validate→revise→repeat loop (R-2).
 - **OQ-3 — Staging timing: RESOLVED as recommended — just-in-time with post-execution
   re-diagnosis** (R-2); an approval binds only to the world state the approver saw.
-- **OQ-4 — Contract surface: RESOLVED as recommended — additive optional confirmation-frame
-  fields** (`plan_id`/`step_index`/`step_count`/`plan_summary`, R-4); `agent-stream-event` /
+- **OQ-4 — Contract surface: RESOLVED as recommended — additive optional confirmation-card
+  fields** (`plan_id`/`step_index`/`step_count`/`plan_summary`, R-4), carried on both projection
+  schemas (additive `agent-stream-event` v14 → v15 + the `agent-session` durable card);
   `execution-request` byte-unchanged.
 - **OQ-5 — Abort semantics: RESOLVED as recommended — card dismiss + explicit chat abort + TTL
   expiry** reusing the delivered park-expiry path (R-6); all audit through existing event types.
@@ -344,3 +350,10 @@ reference gains both knobs (`AGENT_REMEDIATION_PLAN_MAX_STEPS`,
   binding [plan](plan.md) / [tasks](tasks.md) are authored and target version **v0.63.0** is pinned
   on approval. Approval authorizes implementation to *begin* only — merge, commit/push, deploy, and
   the version bump remain separate gates.
+- 2026-12-02: **R-4 grounding correction (post-approval, operator-authorized)** — implementation
+  grounding found the confirmation card has no standalone "SPEC-031 frame-family" schema: it is
+  projected on `agent-stream-event.schema.json` (live frame) **and** `agent-session.schema.json`
+  (durable card). R-8 (inbox **and** live chat card) therefore requires an **additive** bump of both
+  (`agent-stream-event` v14 → v15 + the durable card), so the earlier "`agent-stream-event`
+  byte-unchanged" claim was corrected; `execution-request` remains byte-unchanged and `agent_role`
+  stays off the wire. R-4/Impact/OQ-4, the plan, the tasks, and the index row were reconciled.
