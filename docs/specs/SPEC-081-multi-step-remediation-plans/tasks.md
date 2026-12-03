@@ -11,33 +11,33 @@ Task states: `[ ]` pending, `[x]` done. Keep tasks small and tied to requirement
 
 ## R-4: Additive plan-correlation contract increment (contract first)
 
-- [ ] Add additive optional `plan_id`, `step_index`, `step_count`, `plan_summary` to the live
+- [x] Add additive optional `plan_id`, `step_index`, `step_count`, `plan_summary` to the live
   `confirmation_request` frame + bump the title **v14 → v15**; `additionalProperties: false` holds;
   no existing field changes (`shared/shared-contracts/schemas/agent-stream-event.schema.json`)
-- [ ] Add the same additive optional fields to the durable `confirmations[]` card (the
+- [x] Add the same additive optional fields to the durable `confirmations[]` card (the
   `flow_summary`/`approval_kind` precedent)
   (`shared/shared-contracts/schemas/agent-session.schema.json`)
-- [ ] Mirror the additive fields in the agent-platform pydantic models (closed `Literal` discipline
+- [x] Mirror the additive fields in the agent-platform pydantic models (closed `Literal` discipline
   where an enum applies) (`products/agent-platform/src/agent_service/schemas/v2.py`)
-- [ ] Mirror the platform-gateway passthrough model (`products/platform-gateway/src/platform_gateway/`)
-- [ ] Byte-freeze guard asserts `execution-request.schema.json` is **unchanged**; a contract-parity
+- [x] Mirror the platform-gateway passthrough model (`products/platform-gateway/src/platform_gateway/`)
+- [x] Byte-freeze guard asserts `execution-request.schema.json` is **unchanged**; a contract-parity
   test binds the gateway model to the v15 schema; no `agent_role` on any wire field (the packaged
   contract-parity suite)
-- [ ] Contract-parity test pins the additive plan fields as **optional** — a v0.62.x-shaped
+- [x] Contract-parity test pins the additive plan fields as **optional** — a v0.62.x-shaped
   card/frame still validates (`products/agent-platform/tests/`)
 
 ## R-1: Plan state + synthesis (guarded free-form for stageable profiles, declared single-step fallback)
 
-- [ ] Add the kernel-side `RemediationPlan` / step models (**internal**, not wire frames) and a plan
+- [x] Add the kernel-side `RemediationPlan` / step models (**internal**, not wire frames) and a plan
   state holder beside the SPEC-080 `park_kind` slot
   (`products/agent-platform/src/agent_service/services/orchestration.py`,
   `products/agent-platform/src/agent_service/services/hitl_confirmations.py`)
-- [ ] Implement the **source hierarchy** (grounding correction 2026-12-03): admit agent-composed
+- [x] Implement the **source hierarchy** (grounding correction 2026-12-03): admit agent-composed
   free-form steps for a **stageable** profile — they **supersede** the single declared step; fall
   back to the single runbook-declared step (tier 3) when no free-form plan composes; a
   diagnosis-only profile (`remediation_shape is None`) fails closed and never gains a mutating step
   (`services/orchestration.py`)
-- [ ] Enforce the **free-form guardrail package**: each free-form step is a single policy-admitted
+- [x] Enforce the **free-form guardrail package**: each free-form step is a single policy-admitted
   tool call with a bounded argument schema (no scripts / opaque-expression actions), carries a
   declared expected post-condition, and composes only on a **complete (non-degraded)** SPEC-076
   diagnosis — fail closed otherwise with **zero** parks (`services/orchestration.py`)
@@ -47,7 +47,7 @@ Task states: `[ ]` pending, `[x]` done. Keep tasks small and tied to requirement
   (`products/agent-platform/src/agent_service/` config/settings, `shared/platform-ops/gitops/dev-k8s/`)
 - [ ] Present the composed plan in an **advisory** SPEC-080 clarification (revise / reorder / abort)
   before step 1 parks; park **only** step 1 (`services/kernel_confirmations.py`)
-- [ ] Unit: exactly one card parks (step 1) with plan context; the rest stay kernel-side; free-form
+- [x] Unit: exactly one card parks (step 1) with plan context; the rest stay kernel-side; free-form
   fail-closed cases (non-admitted tool / missing post-condition / degraded diagnosis); free-form
   supersedes the declared step for a stageable profile; knob-off ⇒ declared single-step fallback
   only (never multi-step); diagnosis-only ⇒ nothing composes; a non-remediation turn + a

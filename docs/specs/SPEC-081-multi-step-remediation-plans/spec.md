@@ -111,7 +111,11 @@ and candidates present (Non-Goal). Before step 1 parks, the composed plan is pre
 and parks only step 1. The free-form candidates are elicited in a **separate read-only `executor`
 planning turn** that emits the ordered steps as kernel-validated structured output (the SPEC-017 R-2
 `response_schema` seam) — it composes a proposal and can never park or dispatch, and each candidate
-is still vetted by the guardrail package (operator-ratified 2026-12-03). A turn that does not request
+is still vetted by the guardrail package (operator-ratified 2026-12-03). The deny-by-default
+`admitted_tools` allowlist each candidate is vetted against is **derived from the discovered gateway
+mutating subset** (`risk_level != "read"`) for the current token — the real deny-by-default edge, so
+it needs no separate config and cannot drift, and it fails closed to empty when no gateway is
+configured or discovery fails (operator-ratified 2026-12-03, Option 1). A turn that does not request
 remediation stays byte-identical to today.
 
 - **Acceptance:** a plan-bearing remediation turn streams one diagnosis narrative and parks
@@ -396,3 +400,16 @@ reference gains both knobs (`AGENT_REMEDIATION_PLAN_MAX_STEPS`,
   no new tool or wire frame, carrying no mutation authority (`read_only=True`, so it can never park
   or dispatch), and staying knob-gated (default off). The plan (R-1 affected files + chosen approach)
   was reconciled.
+- 2026-12-03: **R-1 plan wiring + admitted-tool source landed (Stage 3c, post-approval)** —
+  `run_conversational_remediation` now composes the plan end to end: it reads the free-form knob from
+  `kernel.settings`, resolves `admitted_tools`, elicits candidates, synthesizes the plan, registers a
+  MULTI-step plan in `PLAN_REGISTRY` (R-2), and threads `Step 1 of N` to the step-1 park via
+  `plan_step_scope` (R-4) — byte-identical when the knob is off (no discovery, no planning turn, a
+  tier-3 single step, nothing registered). Operator-ratified **Option 1** for `admitted_tools`: the
+  **discovered gateway mutating subset** (`risk_level != "read"`, the complement of `_filter_read_only`)
+  for the token, derived in `_resolve_admitted_tools(...)` — the real deny-by-default edge (the gateway
+  `evaluate()` still re-checks each tool per step at dispatch, R-5), needing no separate config and
+  unable to drift; it fails closed to empty when no gateway is configured, nothing is discovered, or
+  discovery fails. A free-form step 1 shapes the staging prompt so the parked card matches the
+  registered plan's step 1; a declared step leaves the R1 prompt byte-identical. The plan (R-1
+  affected files + chosen approach) was reconciled.

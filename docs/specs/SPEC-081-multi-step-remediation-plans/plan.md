@@ -63,7 +63,10 @@ advisory/re-plan/stage-splitting clarifications reuse the delivered **read-only*
   `services/hitl_confirmations.py`; `products/agent-platform/src/agent_service/schemas/v2.py` (the
   internal plan/step models — **not** wire frames); `services/kernel_confirmations.py`
   (`ConfirmationCoordinator` — park only step 1); runtime settings for
-  `AGENT_REMEDIATION_PLAN_FREEFORM_ENABLED` + `AGENT_REMEDIATION_PLAN_MAX_STEPS`.
+  `AGENT_REMEDIATION_PLAN_FREEFORM_ENABLED` + `AGENT_REMEDIATION_PLAN_MAX_STEPS`;
+  `services/plan_context.py` (the R-4 `plan_step_scope` threaded to the step-1 park); and, in
+  `orchestration.py`, the `_resolve_admitted_tools(...)` derivation plus the `stage_remediation(...,
+  step=)` extension that shapes the step-1 prompt for a free-form step.
 - **chosen approach:** the synthesis reads the **source hierarchy** (**grounding correction
   2026-12-03, operator-approved**): a runbook-declared **MULTI-step** template would be tier 1, but
   none exists in v1 (`remediation_shape` is a single string; widening it is a Non-Goal and the R-10
@@ -91,6 +94,19 @@ advisory/re-plan/stage-splitting clarifications reuse the delivered **read-only*
   `::orch::planning` sub-session. It binds `executor` for provenance yet runs `read_only=True` (it
   can never park or dispatch), and a missing/malformed payload yields no candidates (the tier-3
   declared step stands); the guardrail package remains the fail-closed authority on each candidate.
+  **Plan wiring + admitted-tool source (Stage 3c, operator-ratified 2026-12-03, Option 1):**
+  `run_conversational_remediation` reads the knob from `kernel.settings`; when on it resolves
+  `admitted_tools`, composes candidates, synthesizes the plan, registers a MULTI-step plan in
+  `PLAN_REGISTRY` (R-2), and threads `Step 1 of N` to the step-1 park via `plan_step_scope` (R-4) —
+  byte-identical when the knob is off (no discovery, no planning turn, a tier-3 single step, nothing
+  registered). `admitted_tools` is the **discovered gateway mutating subset** (`risk_level != "read"`,
+  the complement of the kernel's `_filter_read_only`) for the current token, derived in
+  `_resolve_admitted_tools(...)`: the real deny-by-default edge (the gateway `evaluate()` still
+  re-checks each tool per step at dispatch, R-5), so it needs no separate config and cannot drift, and
+  it fails closed to an empty set when no gateway is configured, nothing is discovered, or discovery
+  fails. A free-form step 1 (which already names its single admitted tool + bounded arguments) shapes
+  the staging prompt so the parked card matches the registered plan's step 1; a declared step leaves
+  the R1 prompt byte-identical.
 - **alternatives rejected:** runbook-declared-only (my original OQ-1 recommendation) — rejected
   because only two stageable profiles exist today and each declares a single-string
   `remediation_shape`, making a declared-first precedence near-inert (it could never synthesize a
