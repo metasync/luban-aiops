@@ -1,9 +1,11 @@
 """SPEC-081 R-1 tests: the multi-step remediation-plan synthesis + guardrails.
 
-These prove the two-tier source hierarchy (runbook-declared preferred, guarded
-free-form fallback), the free-form guardrail package (fail-closed on a
-non-admitted tool, a missing post-condition, a script/opaque argument, or an
-incomplete diagnosis), and the two GitOps-pinned knobs
+These prove the source hierarchy (a runbook-declared MULTI-step template would
+be tier 1 but none exists in v1, so agent-composed free-form steps are the v1
+multi-step source and SUPERSEDE the single declared step for a stageable
+profile, which is the tier-3 fallback), the free-form guardrail package
+(fail-closed on a non-admitted tool, a missing post-condition, a script/opaque
+argument, or an incomplete diagnosis), and the two GitOps-pinned knobs
 (``AGENT_REMEDIATION_PLAN_MAX_STEPS`` / ``..._FREEFORM_ENABLED``). The synthesis
 is a pure proposal artifact: nothing here dispatches, and a plan that never
 exceeds one step is indistinguishable from the R1 single-proposal path.
@@ -80,17 +82,25 @@ class TestDeclaredTier:
         assert plan.steps[0].step_index == 1
         assert plan.plan_id.startswith("plan-")
 
-    def test_declared_tier_ignores_freeform_candidates(self) -> None:
-        # Tier 1 wins: a declared shape never mixes with free-form steps.
+    def test_freeform_supersedes_the_declared_single_step(self) -> None:
+        # Grounding correction (operator-ratified): a single declared shape is
+        # not a suitable multi-step template, so when the knob is on and the
+        # agent composes candidates for a STAGEABLE profile, the free-form plan
+        # SUPERSEDES the declared step (the declared step is only the tier-3
+        # fallback when no free-form plan composes).
         plan = synthesize_remediation_plan(
             profile=_profile("restart the checkout deployment"),
             diagnosis=_diagnosis(),
             admitted_tools=_ADMITTED,
             freeform_enabled=True,
-            freeform_candidates=[_candidate()],
+            freeform_candidates=[
+                _candidate("k8s.delete_pod"),
+                _candidate("k8s.restart_deploy"),
+            ],
         )
-        assert plan.source == DECLARED_STEP_SOURCE
-        assert plan.step_count == 1
+        assert plan.source == FREEFORM_STEP_SOURCE
+        assert plan.step_count == 2
+        assert all(s.source == FREEFORM_STEP_SOURCE for s in plan.steps)
 
     def test_explicit_plan_id_is_honored(self) -> None:
         plan = synthesize_remediation_plan(
@@ -126,9 +136,23 @@ class TestFreeFormTier:
         )
         assert plan is None
 
-    def test_valid_candidates_compose_an_ordered_freeform_plan(self) -> None:
+    def test_diagnosis_only_never_gains_a_mutating_step(self) -> None:
+        # Non-Goal: even with the knob on AND agent-composed candidates, a
+        # DIAGNOSIS-ONLY profile (remediation_shape is None) fails closed and
+        # never gains a mutating step — free-form composes only for a stageable
+        # profile.
         plan = synthesize_remediation_plan(
             profile=_profile(None),
+            diagnosis=_diagnosis(),
+            admitted_tools=_ADMITTED,
+            freeform_enabled=True,
+            freeform_candidates=[_candidate("k8s.delete_pod")],
+        )
+        assert plan is None
+
+    def test_valid_candidates_compose_an_ordered_freeform_plan(self) -> None:
+        plan = synthesize_remediation_plan(
+            profile=_profile("restart the checkout deployment"),
             diagnosis=_diagnosis(),
             admitted_tools=_ADMITTED,
             freeform_enabled=True,
@@ -152,7 +176,7 @@ class TestFreeFormTier:
         # step refuses the entire plan rather than being silently dropped.
         with pytest.raises(FreeFormStepRejected) as exc:
             synthesize_remediation_plan(
-                profile=_profile(None),
+                profile=_profile("restart the checkout deployment"),
                 diagnosis=_diagnosis(),
                 admitted_tools=_ADMITTED,
                 freeform_enabled=True,
@@ -171,7 +195,7 @@ class TestFreeFormGuardrails:
     def test_non_admitted_tool_is_refused(self) -> None:
         with pytest.raises(FreeFormStepRejected) as exc:
             synthesize_remediation_plan(
-                profile=_profile(None),
+                profile=_profile("restart the checkout deployment"),
                 diagnosis=_diagnosis(),
                 admitted_tools=_ADMITTED,
                 freeform_enabled=True,
@@ -183,7 +207,7 @@ class TestFreeFormGuardrails:
         for key in ("script", "command", "expr", "code"):
             with pytest.raises(FreeFormStepRejected) as exc:
                 synthesize_remediation_plan(
-                    profile=_profile(None),
+                    profile=_profile("restart the checkout deployment"),
                     diagnosis=_diagnosis(),
                     admitted_tools=_ADMITTED,
                     freeform_enabled=True,
@@ -198,7 +222,7 @@ class TestFreeFormGuardrails:
         # mutating step.
         with pytest.raises(FreeFormStepRejected) as exc:
             synthesize_remediation_plan(
-                profile=_profile(None),
+                profile=_profile("restart the checkout deployment"),
                 diagnosis=_diagnosis(budget_limited=True),
                 admitted_tools=_ADMITTED,
                 freeform_enabled=True,
@@ -209,7 +233,7 @@ class TestFreeFormGuardrails:
     def test_unbounded_arguments_are_refused(self) -> None:
         with pytest.raises(FreeFormStepRejected) as exc:
             synthesize_remediation_plan(
-                profile=_profile(None),
+                profile=_profile("restart the checkout deployment"),
                 diagnosis=_diagnosis(),
                 admitted_tools=_ADMITTED,
                 freeform_enabled=True,

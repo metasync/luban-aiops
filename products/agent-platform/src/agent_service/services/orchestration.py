@@ -583,15 +583,23 @@ async def run_conversational_remediation(
 # generalizes that single proposal into an ORDERED PLAN of N individually-gated
 # proposals, synthesized from a two-tier source hierarchy:
 #
-#   tier 1 (preferred) — the runbook-declared stageable profile bound to the
-#     diagnosed state. In v1 a profile declares a single ``remediation_shape``,
-#     so the declared tier yields a one-step plan that is indistinguishable from
-#     the R1 single-proposal path (the executor staging turn still proposes the
-#     concrete mutating call, exactly as before). New declared multi-step
-#     templates accumulate only through the R-10 graduation flow.
-#   tier 2 (fallback) — agent-composed FREE-FORM steps, admitted ONLY when no
-#     declared template fits AND ``AGENT_REMEDIATION_PLAN_FREEFORM_ENABLED`` is
-#     on, each under the guardrail package below.
+#   tier 1 (preferred) — a runbook-declared MULTI-step template bound to the
+#     diagnosed state. In v1 NO profile declares ordered steps (a profile
+#     declares a single ``remediation_shape`` string and widening it is a
+#     Non-Goal), so this tier is empty today; it is the R-10 graduation target
+#     where accumulated runbooks will declare ordered steps and be preferred.
+#   tier 2 (the v1 multi-step source) — agent-composed FREE-FORM steps, admitted
+#     for a STAGEABLE profile when ``AGENT_REMEDIATION_PLAN_FREEFORM_ENABLED`` is
+#     on and candidates compose on a COMPLETE diagnosis, each under the guardrail
+#     package below. Grounding correction (2026-12-03, operator-ratified): a
+#     single declared ``remediation_shape`` is not a "suitable template" for a
+#     multi-step remediation (OQ-1 — only two single-step stageable profiles
+#     exist, which would make R2 near-inert), so the composed free-form plan
+#     SUPERSEDES the single declared step. A diagnosis-only profile never gains a
+#     mutating step (Non-Goal) and composes nothing.
+#   tier 3 (fallback) — the single runbook-declared step, when no free-form plan
+#     composes (knob off / no candidates). Byte-identical to the R1
+#     single-proposal path (the executor staging turn proposes the concrete call).
 #
 # This module owns the plan ARTIFACT (the pure synthesis + guardrails); the
 # just-in-time step LOOP that parks step 1 and re-stages step k+1 after each
@@ -748,26 +756,79 @@ def synthesize_remediation_plan(
 ) -> RemediationPlan | None:
     """Synthesize the ordered plan for a remediation-intent turn (SPEC-081 R-1).
 
-    Reads the two-tier source hierarchy and returns an immutable proposal
-    artifact — never a dispatch. Tier 1 is preferred: when the profile declares a
-    ``remediation_shape`` the plan is the single declared step (the executor
-    staging turn proposes the concrete call, so the plan is indistinguishable
-    from the R1 single-proposal path). Only when no declared template fits does
-    tier 2 admit agent-composed free-form candidates, each vetted by
-    :func:`_validate_freeform_step` under the guardrail package; a candidate that
-    violates a guardrail raises :class:`FreeFormStepRejected` (fail-closed — the
-    whole plan is refused rather than silently dropping the bad step, so a
-    partially-unguarded plan can never park).
+    Reads the source hierarchy and returns an immutable proposal artifact —
+    never a dispatch. Precedence (grounding correction 2026-12-03, operator-
+    ratified): a runbook-declared MULTI-step template would be preferred (tier
+    1) but none exists in v1 (``remediation_shape`` is a single string and
+    widening it is a Non-Goal — this is the R-10 graduation target); so the v1
+    multi-step source is agent-composed FREE-FORM steps (tier 2), admitted for a
+    STAGEABLE profile when ``freeform_enabled`` and candidates compose on a
+    COMPLETE diagnosis, superseding the single declared step. Each candidate is
+    vetted by :func:`_validate_freeform_step` under the guardrail package; a
+    candidate that violates a guardrail raises :class:`FreeFormStepRejected`
+    (fail-closed — the whole plan is refused rather than silently dropping the
+    bad step or falling back to the declared step, so a partially-unguarded plan
+    can never park). When no free-form plan composes, the single runbook-declared
+    step is the fallback (tier 3) — byte-identical to the R1 single-proposal
+    path. A DIAGNOSIS-ONLY profile (``remediation_shape is None``) never gains a
+    mutating step (Non-Goal) and returns ``None``.
 
-    Returns ``None`` when there is nothing to stage: no declared shape AND
-    (free-form disabled OR no candidates). Over-cap splitting (R-9) is a separate
-    concern applied to the returned plan's step count by the Stage-4 loop; this
-    function never truncates a validated plan.
+    Over-cap splitting (R-9) is a separate concern applied to the returned plan's
+    step count by the Stage-4 loop; this function never truncates a validated
+    plan.
     """
     resolved_plan_id = plan_id or _new_plan_id()
 
-    # Tier 1 — the runbook-declared stageable profile (preferred).
-    if profile.remediation_shape is not None:
+    # A diagnosis-only profile (no declared remediation_shape) NEVER gains a
+    # mutating step and fails closed (Non-Goal) — free-form composition is
+    # admitted only for a STAGEABLE profile, so this guard short-circuits before
+    # any free-form candidate is vetted.
+    stageable = profile.remediation_shape is not None
+
+    # Tier 2 — agent-composed free-form steps (the v1 multi-step source). A
+    # single declared shape is not a "suitable template" for a multi-step
+    # remediation (OQ-1 grounding correction), so when the knob is on and the
+    # agent composes candidates on a COMPLETE diagnosis for a STAGEABLE profile,
+    # the free-form plan SUPERSEDES the single declared step. A guardrail
+    # violation raises FreeFormStepRejected (fail closed, zero parks) — never a
+    # silent fallback to the declared step.
+    if stageable and freeform_enabled and freeform_candidates:
+        diagnosis_complete = not diagnosis.budget_limited
+        steps: list[RemediationStep] = []
+        for index, candidate in enumerate(freeform_candidates, start=1):
+            tool_name = candidate.get("tool_name")
+            arguments = candidate.get("arguments")
+            expected_postcondition = candidate.get("expected_postcondition")
+            _validate_freeform_step(
+                tool_name=tool_name,
+                arguments=arguments,
+                expected_postcondition=expected_postcondition,
+                admitted_tools=admitted_tools,
+                freeform_enabled=freeform_enabled,
+                diagnosis_complete=diagnosis_complete,
+            )
+            steps.append(
+                RemediationStep(
+                    step_index=index,
+                    intent=str(candidate.get("intent") or tool_name),
+                    expected_postcondition=str(expected_postcondition),
+                    source=FREEFORM_STEP_SOURCE,
+                    tool_name=str(tool_name),
+                    arguments=dict(arguments) if arguments is not None else None,
+                )
+            )
+        return RemediationPlan(
+            plan_id=resolved_plan_id,
+            summary="; ".join(step.intent for step in steps),
+            steps=tuple(steps),
+            source=FREEFORM_STEP_SOURCE,
+        )
+
+    # Tier 3 (fallback) — the single runbook-declared step, when no free-form
+    # plan composes (knob off, no candidates). For a stageable profile this is
+    # byte-identical to the R1 single-proposal path; the executor staging turn
+    # proposes the concrete call, so the declared step names no tool up front.
+    if stageable:
         step = RemediationStep(
             step_index=1,
             intent=profile.remediation_shape,
@@ -784,37 +845,6 @@ def synthesize_remediation_plan(
             source=DECLARED_STEP_SOURCE,
         )
 
-    # Tier 2 — agent-composed free-form steps under the guardrail package.
-    if not freeform_enabled or not freeform_candidates:
-        return None
-
-    diagnosis_complete = not diagnosis.budget_limited
-    steps: list[RemediationStep] = []
-    for index, candidate in enumerate(freeform_candidates, start=1):
-        tool_name = candidate.get("tool_name")
-        arguments = candidate.get("arguments")
-        expected_postcondition = candidate.get("expected_postcondition")
-        _validate_freeform_step(
-            tool_name=tool_name,
-            arguments=arguments,
-            expected_postcondition=expected_postcondition,
-            admitted_tools=admitted_tools,
-            freeform_enabled=freeform_enabled,
-            diagnosis_complete=diagnosis_complete,
-        )
-        steps.append(
-            RemediationStep(
-                step_index=index,
-                intent=str(candidate.get("intent") or tool_name),
-                expected_postcondition=str(expected_postcondition),
-                source=FREEFORM_STEP_SOURCE,
-                tool_name=str(tool_name),
-                arguments=dict(arguments) if arguments is not None else None,
-            )
-        )
-    return RemediationPlan(
-        plan_id=resolved_plan_id,
-        summary="; ".join(step.intent for step in steps),
-        steps=tuple(steps),
-        source=FREEFORM_STEP_SOURCE,
-    )
+    # A diagnosis-only profile has nothing to stage (Non-Goal: it never gains a
+    # mutating step).
+    return None
