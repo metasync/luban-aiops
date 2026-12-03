@@ -35,6 +35,7 @@ from agent_service.services.execution_signing import (
 )
 from agent_service.services.hitl_confirmations import (
     CONFIRMATION_REGISTRY,
+    PLAN_REGISTRY,
     ConfirmationExpired,
     ConfirmationNotFound,
     ConfirmationRegistry,
@@ -1683,6 +1684,69 @@ def test_expire_confirmation_persists_expired_record(monkeypatch):
     assert record["status"] == "expired"
     assert record["decider_user_id"] is None
     assert record["decision"] is None
+
+
+def test_expire_confirmation_clears_multi_step_plan_cursor(monkeypatch):
+    """SPEC-081 R-6: TTL expiry aborts a multi-step plan identically to a deny.
+
+    The parked step's durable trail already resolves to ``expired`` (above);
+    the expiry hook must ALSO drop the in-memory plan cursor so no later turn
+    can chain another step off the orphaned plan (a fresh turn re-plans under a
+    new plan id). Fail-safe durability: the cleared cursor leaves the persisted
+    ``plan_id``/``step_index`` correlation on the record untouched.
+    """
+    kernel = _configured_kernel()
+    agent = FakeAgent(events=[])
+    _patch_agent(monkeypatch, kernel, agent)
+    pending = CONFIRMATION_REGISTRY.register("s1", "alice", "reply-1", [TOOL_CALL], 600)
+    CONFIRMATION_RECORD_STORE.save_parked(
+        make_record(
+            pending.confirm_id, "s1", "alice",
+            [{"call_id": "call-1", "tool_name": "k8s.restart_service"}], "tools:mutate",
+            plan_id="plan-exp", step_index=1, step_count=2,
+            plan_summary="restart then delete",
+        )
+    )
+    # A live multi-step plan cursor parked on this very confirmation.
+    PLAN_REGISTRY.start(
+        "s1", plan=SimpleNamespace(plan_id="plan-exp"), profile=None,
+        goal="fix checkout", parked_step_index=1,
+    )
+    PLAN_REGISTRY.set_parked_step("s1", 1, confirm_id=pending.confirm_id)
+    pending.created_at = time.monotonic() - 601
+
+    asyncio.run(kernel.expire_confirmation("s1", pending.confirm_id))
+
+    # The in-memory cursor is gone; the durable trail survives with correlation.
+    assert PLAN_REGISTRY.get("s1") is None
+    record = CONFIRMATION_RECORD_STORE.load_record("s1", pending.confirm_id)
+    assert record["status"] == "expired"
+    assert record["plan_id"] == "plan-exp"
+    assert record["step_index"] == 1
+    PLAN_REGISTRY.clear("s1")
+
+
+def test_expire_confirmation_plan_clear_survives_interrupt_failure(monkeypatch):
+    """R-6: the plan cursor clears even when the interrupt itself fails.
+
+    The clear rides the same ``finally`` that resolves the entry, so a raising
+    ``reply_stream`` still aborts the plan rather than leaving it resumable.
+    """
+    kernel = _configured_kernel()
+    agent = FakeAgent(raise_on_stream=True)
+    _patch_agent(monkeypatch, kernel, agent)
+    pending = CONFIRMATION_REGISTRY.register("s1", "alice", "reply-1", [TOOL_CALL], 600)
+    PLAN_REGISTRY.start(
+        "s1", plan=SimpleNamespace(plan_id="plan-boom"), profile=None,
+        goal="fix checkout", parked_step_index=1,
+    )
+    PLAN_REGISTRY.set_parked_step("s1", 1, confirm_id=pending.confirm_id)
+
+    asyncio.run(kernel.expire_confirmation("s1", pending.confirm_id))
+
+    assert PLAN_REGISTRY.get("s1") is None
+    assert not CONFIRMATION_REGISTRY.is_parked("s1", 600)
+    PLAN_REGISTRY.clear("s1")
 
 
 def test_resolution_write_failure_never_breaks_resume(monkeypatch):

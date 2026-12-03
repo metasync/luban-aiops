@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -30,7 +31,7 @@ from agent_service.services.confirmation_records import (
     build_confirmation_record_store,
     make_record,
 )
-from agent_service.services.hitl_confirmations import CONFIRMATION_REGISTRY
+from agent_service.services.hitl_confirmations import CONFIRMATION_REGISTRY, PLAN_REGISTRY
 
 
 def _iso(stamp: datetime) -> str:
@@ -1102,3 +1103,29 @@ def test_delete_session_cascades_confirmation_records() -> None:
         item["confirm_id"] != "cf-gone"
         for item in body["confirmations"] + body["history"]
     )
+
+
+def test_delete_session_clears_multi_step_plan_cursor() -> None:
+    """SPEC-081 R-6: a session delete is the operator's chat-abort.
+
+    The route 409s while a step is parked, so this proves the defensive clear:
+    a stale plan cursor left behind by an in-flight turn's tail is dropped, so a
+    recreated session id can never resume an orphaned multi-step plan.
+    """
+    client = _client()
+    session = client.post("/api/v2/sessions", headers={"X-User-ID": "alice"})
+    session_id = session.json()["session_id"]
+    # A dangling plan cursor with NO parked confirmation (delete is not 409'd).
+    PLAN_REGISTRY.start(
+        session_id, plan=SimpleNamespace(plan_id="plan-stale"), profile=None,
+        goal="fix checkout", parked_step_index=1,
+    )
+    PLAN_REGISTRY.set_parked_step(session_id, 1, confirm_id="cf-stale")
+    assert PLAN_REGISTRY.get(session_id) is not None
+
+    deleted = client.delete(
+        f"/api/v2/sessions/{session_id}", headers={"X-User-ID": "alice"}
+    )
+    assert deleted.status_code in (200, 204)
+    assert PLAN_REGISTRY.get(session_id) is None
+    PLAN_REGISTRY.clear(session_id)

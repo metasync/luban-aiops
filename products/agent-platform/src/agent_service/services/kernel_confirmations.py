@@ -62,6 +62,7 @@ from agent_service.services.flow_approvals import (
 )
 from agent_service.services.hitl_confirmations import (
     CONFIRMATION_REGISTRY,
+    PLAN_REGISTRY,
     PendingConfirmation,
     curated_effect_sentence,
     redact_pending_calls,
@@ -1571,6 +1572,12 @@ class ConfirmationCoordinator:
             self._kernel._record_resolution(
                 session_id, confirm_id, "expired", None, None
             )
+            # SPEC-081 R-6: TTL expiry aborts a multi-step plan identically to
+            # an operator deny/dismiss — drop the in-memory plan cursor so no
+            # further step can stage on a later turn (which then starts a fresh
+            # plan id). Fail-safe: the durable trail already recorded this
+            # parked step as expired above; only the live cursor is cleared.
+            PLAN_REGISTRY.clear(session_id)
         LOGGER.info(
             "kernel confirmation expired",
             extra={"session_id": session_id, "confirm_id": confirm_id},

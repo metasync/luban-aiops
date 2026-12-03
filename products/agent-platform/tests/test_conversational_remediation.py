@@ -1079,6 +1079,47 @@ class TestConversationalPlanWiring:
         assert kernel.dispatches == []
         assert PLAN_REGISTRY.get("ses-3c-rogue") is None
 
+    def test_later_turn_after_abort_registers_a_fresh_plan_id(self, monkeypatch):
+        # R-6: every abort (deny / TTL expiry / session delete) converges on
+        # PLAN_REGISTRY.clear, leaving no cursor. A later remediation turn on the
+        # SAME session must then compose and register a brand-new plan id rather
+        # than resume the aborted plan. (The deny-faithful clear itself is
+        # asserted in TestChainNextPlanStep; the expiry/delete hooks are asserted
+        # against the real kernel/route in their own modules.)
+        monkeypatch.setattr(
+            "agent_service.tools.gateway_tools.discover_tools", _fake_discover
+        )
+        profile = get_profile("k8s-pod-degradation")
+        settings = _settings(remediation_plan_freeform_enabled=True)
+        first = PlanningFakeKernel(settings, plan_steps=_CANDIDATES)
+        r1 = _run(
+            run_conversational_remediation(
+                first, profile=profile, goal="pod is crash-looping",
+                session_id="ses-fresh", user_name="alice", bearer_token="tok",
+            )
+        )
+        aborted_plan_id = r1.plan.plan_id
+        assert PLAN_REGISTRY.get("ses-fresh").plan.plan_id == aborted_plan_id
+
+        # Operator aborts → the cursor is dropped.
+        PLAN_REGISTRY.clear("ses-fresh")
+        assert PLAN_REGISTRY.get("ses-fresh") is None
+
+        # A later turn re-plans from scratch under a DIFFERENT plan id.
+        second = PlanningFakeKernel(settings, plan_steps=_CANDIDATES)
+        r2 = _run(
+            run_conversational_remediation(
+                second, profile=profile, goal="pod is crash-looping",
+                session_id="ses-fresh", user_name="alice", bearer_token="tok",
+            )
+        )
+        active = PLAN_REGISTRY.get("ses-fresh")
+        assert active is not None
+        assert active.plan.plan_id == r2.plan.plan_id
+        assert r2.plan.plan_id != aborted_plan_id
+        assert active.parked_step_index == 1
+        assert len(second.staging_calls) == 1
+
 
 class TestResolveAdmittedTools:
     """SPEC-081 R-1 Option 1: admitted_tools is the discovered mutating subset

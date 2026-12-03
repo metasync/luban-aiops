@@ -31,15 +31,28 @@ wiring-focused net that guards the relocation itself.
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import asyncio
+
 from agentscope.message import ToolCallBlock
 
 from agent_service.runtime_kernel import AgentKernel
 from agent_service.runtime_settings import RuntimeSettings
 from agent_service.services.execution_protocol import ProtocolError
+from agent_service.services.execution_records import EXECUTION_RECORD_STORE
 from agent_service.services.execution_recovery import ExecutionRecovery
 from agent_service.services.execution_run_guard import RunGuard
 from agent_service.services.execution_signing import REASON_SIGNING_UNAVAILABLE
-from agent_service.services.hitl_confirmations import CONFIRMATION_REGISTRY
+from agent_service.services.hitl_confirmations import (
+    CONFIRMATION_REGISTRY,
+    PLAN_REGISTRY,
+)
+from agent_service.services.orchestration import chain_next_plan_step
+from agent_service.services.runbooks import get_profile
+from test_conversational_remediation import (
+    ChainingFakeKernel,
+    _two_step_plan,
+    _settings as _conv_settings,
+)
 
 FLOW_SIGNING_KEY = "test-flow-execution-key"
 
@@ -255,6 +268,82 @@ def test_prepare_executions_routes_emit_and_persist_back_through_kernel(monkeypa
     assert len(persisted) == 1
     assert persisted[0]["call_id"] == "call-1"
     assert [call[0] for call in emitted] == ["execution_requested"]
+
+
+def test_abort_after_step_one_keeps_one_execution_requested_and_durable_receipt(
+    monkeypatch,
+):
+    """SPEC-081 R-6 (the abort-side of the R-3 composite-approval guard).
+
+    A two-step plan whose step 1 is approved and signed dispatches EXACTLY once.
+    Chaining step 2 only PARKS a new card (the chain never dispatches), and an
+    operator abort at step 2 clears the plan cursor so step 2 is never approved
+    and never signed. Across the whole lifecycle ``execution_requested`` fires
+    once and step 1's receipt stays durable — no composite approval, no auto
+    multi-dispatch, no second signed request leaking out of the abort.
+    """
+    kernel = _kernel()
+    audits = _capture_audits(monkeypatch)
+    session = "ses-abort-step1"
+
+    # Step 1 parks as a real signable mutating confirmation, correlated to a
+    # two-step plan cursor parked on step 1 (R-2/R-4).
+    step1 = _register(
+        session,
+        ToolCallBlock(
+            id="call-1", name="k8s.restart_deploy", input='{"namespace": "ops"}'
+        ),
+    )
+    PLAN_REGISTRY.start(
+        session, plan=_two_step_plan(), profile=get_profile("k8s-pod-degradation"),
+        goal="fix checkout", parked_step_index=1,
+    )
+    PLAN_REGISTRY.set_parked_step(session, 1, confirm_id=step1.confirm_id)
+
+    # Approve + sign step 1 -> exactly one execution_requested + one durable
+    # execution receipt (the real signed single-dispatch worker seam).
+    requests, rejection = kernel._prepare_executions(
+        step1, "bob-approver", True, "req-1", session
+    )
+    assert rejection is None
+    assert set(requests) == {"call-1"}
+    assert [event["event_type"] for event in audits] == ["execution_requested"]
+    assert len(EXECUTION_RECORD_STORE.load_for_session(session)) == 1
+
+    # The confirm resume path chains step 2 after step 1 executes: it PARKS a new
+    # card and dispatches nothing (dispatch only flows through the signed worker
+    # above on an explicit approval).
+    chain_kernel = ChainingFakeKernel(_conv_settings(), postcondition_met=True)
+    staged = asyncio.run(
+        chain_next_plan_step(
+            chain_kernel, session_id=session, user_name="alice", bearer_token="tok",
+            model_id=None, executed_confirm_id=step1.confirm_id, decision="approve",
+        )
+    )
+    assert staged.kind == "staged"
+    assert chain_kernel.dispatches == []
+    # Staging step 2 emitted no execution event and wrote no receipt.
+    assert [event["event_type"] for event in audits] == ["execution_requested"]
+    assert len(EXECUTION_RECORD_STORE.load_for_session(session)) == 1
+
+    # Operator aborts at step 2 (deny) -> the plan clears, nothing further stages
+    # or dispatches, and the signed seam is never re-entered.
+    step2_confirm_id = staged.frame["confirm_id"]
+    abort = asyncio.run(
+        chain_next_plan_step(
+            chain_kernel, session_id=session, user_name="alice", bearer_token="tok",
+            model_id=None, executed_confirm_id=step2_confirm_id, decision="deny",
+        )
+    )
+    assert abort.kind == "none"
+    assert chain_kernel.dispatches == []
+    assert PLAN_REGISTRY.get(session) is None
+
+    # R-6 abort-side guard: step 1's receipt is durable and execution_requested
+    # fired EXACTLY once across the whole two-step-then-abort lifecycle.
+    assert [event["event_type"] for event in audits] == ["execution_requested"]
+    assert len(EXECUTION_RECORD_STORE.load_for_session(session)) == 1
+    PLAN_REGISTRY.clear(session)
 
 
 # --- flow-unlock signing site (_sign_flow_execution) ---

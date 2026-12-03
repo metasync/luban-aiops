@@ -1928,6 +1928,13 @@ async def delete_session_route(
     if not delete_session(session.session_id, user_id):
         raise HTTPException(status_code=404, detail="session not found")
     get_runtime_kernel().forget_session(session.session_id)
+    # SPEC-081 R-6: a session delete is the operator's chat-abort. The parked
+    # check above already 409s while a step awaits approval, so this only clears
+    # a stale plan cursor left behind by an in-flight turn's tail — defensive,
+    # so a recreated session id can never resume an orphaned multi-step plan.
+    from agent_service.services.hitl_confirmations import PLAN_REGISTRY
+
+    PLAN_REGISTRY.clear(session.session_id)
     return {"session_id": session.session_id, "deleted": True}
 
 
