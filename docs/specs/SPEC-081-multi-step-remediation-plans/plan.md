@@ -215,6 +215,17 @@ advisory/re-plan/stage-splitting clarifications reuse the delivered **read-only*
   count.
 - **alternatives rejected:** one role-axis check for the whole plan (would let step k inherit step
   1's authorization); threading the role to the gateway `evaluate()` (breaks SPEC-073 R-3).
+- **landed (Stage 3e, 2026-12-03 — guard-test increment, no new mutation-path code):** the axis re-runs
+  **per step** because both the step-1 composition seam (`run_conversational_remediation`) and the
+  step-k+1 chain seam (`chain_next_plan_step`) stage through the single `stage_remediation` seam (binds
+  `EXECUTOR`, calls `_enforce_staging_role_axis()` before any park). `TestPerStepRoleAxisOnPlanPath`
+  drives the full two-step free-form lifecycle and asserts the **role-axis evaluation count equals the
+  staged-step count** (2 == 2), each step stages its **own** tool name (so the unchanged gateway
+  `remediate:stage` evaluation re-runs per step on the step's own tool), and no `agent_role` crosses the
+  wire; a scenario denies the axis at step-2 staging and proves it **fails closed at step 2, step 1
+  unaffected** (the denial propagates and parks nothing — a fail-closed backstop that aborts loudly
+  rather than widening, mirroring the single-step posture); a source-level guard pins both seams to
+  `stage_remediation`. `validate-policy` + `validate-policy-scenarios` green (bundle byte-unchanged).
 
 ### R-6: Plan abort and expiry (no partial auto-continuation)
 

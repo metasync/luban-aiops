@@ -454,3 +454,19 @@ reference gains both knobs (`AGENT_REMEDIATION_PLAN_MAX_STEPS`,
   plan, diverged-never-chains guard, bridging-off fallback, `build_replan_clarification_frame` ×2,
   `_replan_choice` ×5, and two TestClient answer-route e2e: re-plan→new plan id step-1 card, stop→clears);
   full agent-platform suite 2056 passed, 32 subtests.
+- 2026-12-03: **R-5 per-step role axis + policy gate landed (Stage 3e, guard-test increment)** —
+  the delivered SPEC-078 in-process SPEC-074 `agent_roles_any` axis and the **unchanged** gateway
+  deny-by-default `remediate:stage` evaluation were confirmed to re-run **per step** on the plan path
+  with **no new mutation-path code**: both the step-1 composition seam (`run_conversational_remediation`)
+  and the step-k+1 chain seam (`chain_next_plan_step`) stage through the single `stage_remediation` seam,
+  which binds `EXECUTOR` and calls `_enforce_staging_role_axis()` before any park — so a plan never
+  inherits a prior step's authorization and the role stays process-local (off every wire field, SPEC-073
+  R-3). `TestPerStepRoleAxisOnPlanPath` drives the full two-step free-form lifecycle and asserts the
+  **role-axis evaluation count equals the staged-step count** (2 == 2), that each step stages its **own**
+  tool name (step 1 `k8s.restart_deploy`, step 2 `k8s.delete_pod`) so the gateway re-evaluates per step,
+  and that no `agent_role` crosses the wire on any step; a scenario test denies the axis at step-2 staging
+  and proves it **fails closed at step 2 with step 1 unaffected** (the denial propagates and parks nothing,
+  mirroring the single-step posture — the axis is a fail-closed backstop that aborts loudly rather than
+  widening); a source-level guard pins both seams to `stage_remediation`. `validate-policy` (24 rules) +
+  `validate-policy-scenarios` (163 api + 42 tools scenarios) green with the byte-unchanged bundle. +5
+  tests; full agent-platform suite 2061 passed, 32 subtests.

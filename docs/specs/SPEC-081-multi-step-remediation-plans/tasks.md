@@ -68,9 +68,14 @@ Task states: `[ ]` pending, `[x]` done. Keep tasks small and tied to requirement
 - [ ] Each step rides the existing SPEC-020/030/031 park + SPEC-037/038/063 signed single-dispatch
   worker **individually**; no composite/batch approval, no auto multi-dispatch, no cross-step
   transaction (reuse — no new mutation-path code; add a guard test)
-- [ ] Re-run the in-process SPEC-074 `agent_roles_any` check **and** the unchanged gateway
+- [x] Re-run the in-process SPEC-074 `agent_roles_any` check **and** the unchanged gateway
   `remediate:stage` evaluation **per step** on the step's own tool name (role off the wire)
-  (`services/orchestration.py`, `services/agent_role.py`)
+  (`services/orchestration.py`, `services/agent_role.py`) — **landed (Stage 3e):** mechanism reused
+  verbatim (both the step-1 composition seam and the step-k+1 chain seam stage through
+  `stage_remediation`, which fires the axis before any park); `TestPerStepRoleAxisOnPlanPath` proves the
+  role-axis evaluation count equals the staged-step count, each step stages its own tool name, the role
+  stays off the wire per step, and a step-2 axis denial fails closed with step 1 unaffected;
+  `validate-policy` + `validate-policy-scenarios` green (bundle byte-unchanged)
 - [ ] Abort/expiry: card dismiss, explicit chat abort, and delivered TTL expiry each clear plan
   state and emit no further staging; audit rides **existing** event types; a later remediation turn
   starts a fresh plan id (`services/hitl_confirmations.py`, `api/v2/routes.py`)
