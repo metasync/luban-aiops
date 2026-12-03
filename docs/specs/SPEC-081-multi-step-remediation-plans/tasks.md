@@ -56,7 +56,7 @@ Task states: `[ ]` pending, `[x]` done. Keep tasks small and tied to requirement
 
 ## R-2 / R-3 / R-5 / R-6: The just-in-time step loop
 
-- [ ] Stage step k+1 **only** after step k's approved execution completes **and** a fresh
+- [x] Stage step k+1 **only** after step k's approved execution completes **and** a fresh
   `run_bounded_diagnosis(...)` against the post-execution state confirms step k's declared
   post-condition (`services/orchestration.py`)
 - [ ] On divergence: fail closed (nothing further stages) and open a **re-plan clarification** with

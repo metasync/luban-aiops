@@ -133,6 +133,15 @@ advisory/re-plan/stage-splitting clarifications reuse the delivered **read-only*
   a **new stage/plan id** with fresh per-step gates. A parked or approved step is **never** edited in
   place — the SPEC-037/038/063 single-use claim fences stay immutable. No step is pre-parked; no
   approval for step k authorizes any other step.
+- **landed (Stage 3d core, 2026-12-03):** `chain_next_plan_step(...)` (orchestration) drives the loop
+  from the confirm resume stream — re-diagnose → `verify_step_postcondition` (ONE read-only
+  `orchestrator` turn over `POSTCONDITION_SCHEMA`) → stage step k+1 as a **fresh** park; the confirm
+  endpoint buffers the resume's terminal frame and the new card **replaces** it (the card-as-terminal
+  posture the conversational SSE path and the in-resume re-park already use). `ActivePlan.parked_confirm_id`
+  correlates the executed park, so a non-plan/knob-off/mismatched resume chains nothing; a **denial**
+  aborts the plan (R-6) and the **final** step completes/clears it. Divergence currently **fails closed**
+  (clears the plan, stages nothing, carries the evidence on the outcome); the re-plan **clarification**
+  dialogue + new-plan-id revision is the immediate follow-on increment.
 - **alternatives rejected:** pre-parking all N steps up front (an approval would bind to stale world
   state — the OQ-3 recommendation, ratified); in-place edit of a parked step (breaks the immutable
   single-use claim fence); silent auto-re-plan without a human (violates the Decision-2 ceiling).

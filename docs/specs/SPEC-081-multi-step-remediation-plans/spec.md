@@ -413,3 +413,20 @@ reference gains both knobs (`AGENT_REMEDIATION_PLAN_MAX_STEPS`,
   discovery fails. A free-form step 1 shapes the staging prompt so the parked card matches the
   registered plan's step 1; a declared step leaves the R1 prompt byte-identical. The plan (R-1
   affected files + chosen approach) was reconciled.
+- 2026-12-03: **R-2 just-in-time step loop core landed (Stage 3d core, post-approval)** — the
+  confirm resume stream now chains the plan: after step k's approved execution completes,
+  `chain_next_plan_step(...)` (orchestration) re-runs `run_bounded_diagnosis(...)` against the
+  post-execution state and confirms step k's declared post-condition via `verify_step_postcondition`
+  (ONE read-only `orchestrator` turn over `POSTCONDITION_SCHEMA`, mirroring the R-1 planning turn);
+  only on confirmation does it stage step k+1 as a **fresh** park (new confirm id, `Step k+1 of N`
+  context via `plan_step_scope`). The confirm endpoint's `_events()` buffers the resume's terminal
+  frame and lets step k+1's card **replace** it (the card-as-terminal posture the conversational SSE
+  path and the in-resume re-park already use); a natural in-resume re-park ends without a terminal
+  frame and is never chained over. `ActivePlan.parked_confirm_id` correlates the just-executed park
+  to the plan, so a non-plan confirmation, a knob-off/single-proposal session, or a confirm-id
+  mismatch chains nothing (byte-identical to v0.62.x). A **denial** aborts the plan (R-6, no partial
+  continuation); the **final** step completing clears it. **Divergence fails closed** — nothing
+  further stages, the plan is cleared, and the outcome carries the divergence evidence; the re-plan
+  **clarification** dialogue presenting that evidence (and yielding a new plan id on an accepted
+  revision) is the immediate follow-on increment. +10 tests (`TestVerifyStepPostcondition`,
+  `TestChainNextPlanStep`); full agent-platform suite 2044 passed, 32 subtests.
