@@ -59,10 +59,12 @@ Task states: `[ ]` pending, `[x]` done. Keep tasks small and tied to requirement
 - [x] Stage step k+1 **only** after step k's approved execution completes **and** a fresh
   `run_bounded_diagnosis(...)` against the post-execution state confirms step k's declared
   post-condition (`services/orchestration.py`)
-- [ ] On divergence: fail closed (nothing further stages) and open a **re-plan clarification** with
+- [x] On divergence: fail closed (nothing further stages) and open a **re-plan clarification** with
   the divergence evidence; an accepted revision yields a **new** stage/plan id with fresh gates —
   never edit a parked/approved step in place (single-use claim fences intact)
-  (`services/orchestration.py`, the SPEC-080 resume path)
+  (`services/orchestration.py`, `services/kernel_confirmations.py`, `api/v2/routes.py` — the
+  clarification **answer endpoint** via a dedicated `_replan_events` branch, not `_resume_clarification`;
+  deterministic platform-owned card, live-only — durable re-plan persistence rides the abort/expiry task)
 - [ ] Each step rides the existing SPEC-020/030/031 park + SPEC-037/038/063 signed single-dispatch
   worker **individually**; no composite/batch approval, no auto multi-dispatch, no cross-step
   transaction (reuse — no new mutation-path code; add a guard test)

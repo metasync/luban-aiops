@@ -430,3 +430,27 @@ reference gains both knobs (`AGENT_REMEDIATION_PLAN_MAX_STEPS`,
   **clarification** dialogue presenting that evidence (and yielding a new plan id on an accepted
   revision) is the immediate follow-on increment. +10 tests (`TestVerifyStepPostcondition`,
   `TestChainNextPlanStep`); full agent-platform suite 2044 passed, 32 subtests.
+- 2026-12-03: **R-2 re-plan clarification on divergence landed (Stage 3d follow-on, post-approval)** —
+  divergence is no longer silent. When step k's post-condition is not confirmed, `chain_next_plan_step`
+  now **retains** the plan as *diverged* (`ActivePlan.diverged` / `divergence_evidence` /
+  `replan_confirm_id`; `PlanRegistry.mark_diverged`) and builds a **deterministic, platform-owned**
+  re-plan clarification card (`ConfirmationCoordinator.build_replan_clarification_frame`) that carries
+  the divergence evidence in the question `context` and offers **Re-plan / Stop**; the card replaces the
+  confirm resume's buffered terminal frame (card-as-terminal) and returns `PlanChainOutcome(kind="replan")`.
+  Operator-ratified **Approach A**: the card always builds (never model-dependent), so the fail-closed
+  halt is never gated on a model choosing to call `AskUser` — this deliberately diverges from the earlier
+  "reuse the SPEC-080 clarification *resume* path" wording, because `_resume_clarification` re-drives a
+  genuinely agent-parked `AskUser` turn (an `ExternalExecutionResultEvent` keyed to `reply_id`/`tool_calls`)
+  which a synthetic park cannot satisfy. The card is answered through the **existing** clarification answer
+  endpoint but resumes through a **dedicated** `_replan_events` branch (correlated off `PLAN_REGISTRY`):
+  **Stop** clears plan state and ends with a plain terminal message (R-6, no cross-step rollback); an
+  **accepted revision** recomposes a **new plan id** via `run_conversational_remediation` on the owner's
+  revised direction (fresh diagnosis + fresh per-step gates), superseding the diverged plan — a parked or
+  approved step of the old plan is **never** edited in place (immutable single-use claim fences). With HITL
+  bridging off the card cannot park, so divergence falls back to the plain fail-closed clear
+  (`kind="diverged"`). The re-plan card is **live-only** this increment (no durable record): the in-process
+  `PLAN_REGISTRY` correlation the answer needs does not yet survive a restart, so durable re-plan
+  persistence rides the abort/expiry increment (R-6). +9 tests (divergence→re-plan card + retained diverged
+  plan, diverged-never-chains guard, bridging-off fallback, `build_replan_clarification_frame` ×2,
+  `_replan_choice` ×5, and two TestClient answer-route e2e: re-plan→new plan id step-1 card, stop→clears);
+  full agent-platform suite 2056 passed, 32 subtests.

@@ -124,7 +124,8 @@ advisory/re-plan/stage-splitting clarifications reuse the delivered **read-only*
   `run_bounded_diagnosis(...)` (re-run against post-execution state, **unchanged**);
   `services/kernel_confirmations.py` (stage step k+1 as a fresh park);
   `services/confirmation_records.py` (durable plan state across re-login); the SPEC-080
-  clarification resume path for the re-plan dialogue.
+  clarification **answer endpoint** for the re-plan dialogue (a dedicated resume branch —
+  NOT `_resume_clarification`, which re-drives a genuine agent `AskUser` turn).
 - **chosen approach:** step k+1 stages **only** after step k's approved execution completes **and** a
   fresh SPEC-076 bounded diagnosis against the **post-execution** state confirms step k's declared
   expected post-condition. On divergence (state drifted, no effect, new fault) **nothing further
@@ -139,9 +140,26 @@ advisory/re-plan/stage-splitting clarifications reuse the delivered **read-only*
   endpoint buffers the resume's terminal frame and the new card **replaces** it (the card-as-terminal
   posture the conversational SSE path and the in-resume re-park already use). `ActivePlan.parked_confirm_id`
   correlates the executed park, so a non-plan/knob-off/mismatched resume chains nothing; a **denial**
-  aborts the plan (R-6) and the **final** step completes/clears it. Divergence currently **fails closed**
-  (clears the plan, stages nothing, carries the evidence on the outcome); the re-plan **clarification**
-  dialogue + new-plan-id revision is the immediate follow-on increment.
+  aborts the plan (R-6) and the **final** step completes/clears it. Divergence **fails closed**
+  (nothing further stages) and — per the follow-on below — now surfaces a re-plan card rather than
+  clearing silently.
+- **landed (Stage 3d follow-on, 2026-12-03 — operator-ratified Approach A):** on divergence the plan is
+  **retained as diverged** (`ActivePlan.diverged`/`divergence_evidence`/`replan_confirm_id`,
+  `PlanRegistry.mark_diverged`) and a **deterministic, platform-owned** re-plan clarification card
+  (`ConfirmationCoordinator.build_replan_clarification_frame`) carries the evidence in its question
+  `context` and offers **Re-plan/Stop**, replacing the resume's buffered terminal frame
+  (`PlanChainOutcome(kind="replan")`). It always builds (never model-dependent), so the fail-closed halt
+  is never silent — this is exactly why Approach A diverges from the literal "reuse the SPEC-080 resume
+  path": `_resume_clarification` re-drives a genuinely agent-parked `AskUser` turn (an
+  `ExternalExecutionResultEvent` keyed to `reply_id`/`tool_calls`), which a synthetic park cannot
+  satisfy. The card answers through the **existing** clarification answer endpoint but resumes via a
+  **dedicated** `_replan_events` branch (correlated off `PLAN_REGISTRY`): **Stop** clears state and ends
+  with a plain terminal message; an **accepted revision** recomposes a **new plan id** via
+  `run_conversational_remediation` on the owner's revised direction (fresh diagnosis + fresh per-step
+  gates), superseding the diverged plan — never an in-place edit of a parked/approved step. With HITL
+  bridging off it falls back to the plain fail-closed clear (`kind="diverged"`). Live-only this increment
+  (no durable record): the in-process correlation the answer needs does not yet survive a restart, so
+  durable re-plan persistence rides the abort/expiry increment (R-6).
 - **alternatives rejected:** pre-parking all N steps up front (an approval would bind to stale world
   state — the OQ-3 recommendation, ratified); in-place edit of a parked step (breaks the immutable
   single-use claim fence); silent auto-re-plan without a human (violates the Decision-2 ceiling).
