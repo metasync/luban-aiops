@@ -26,14 +26,16 @@ Task states: `[ ]` pending, `[x]` done. Keep tasks small and tied to requirement
 - [ ] Contract-parity test pins the additive plan fields as **optional** — a v0.62.x-shaped
   card/frame still validates (`products/agent-platform/tests/`)
 
-## R-1: Plan state + synthesis (runbook-preferred, guarded free-form)
+## R-1: Plan state + synthesis (guarded free-form for stageable profiles, declared single-step fallback)
 
 - [ ] Add the kernel-side `RemediationPlan` / step models (**internal**, not wire frames) and a plan
   state holder beside the SPEC-080 `park_kind` slot
   (`products/agent-platform/src/agent_service/services/orchestration.py`,
   `products/agent-platform/src/agent_service/services/hitl_confirmations.py`)
-- [ ] Implement the **two-tier source hierarchy**: bind the skill-declared stageable profile
-  (`remediation_shape`) first; only when no declared template fits, admit free-form steps
+- [ ] Implement the **source hierarchy** (grounding correction 2026-12-03): admit agent-composed
+  free-form steps for a **stageable** profile — they **supersede** the single declared step; fall
+  back to the single runbook-declared step (tier 3) when no free-form plan composes; a
+  diagnosis-only profile (`remediation_shape is None`) fails closed and never gains a mutating step
   (`services/orchestration.py`)
 - [ ] Enforce the **free-form guardrail package**: each free-form step is a single policy-admitted
   tool call with a bounded argument schema (no scripts / opaque-expression actions), carries a
@@ -46,9 +48,11 @@ Task states: `[ ]` pending, `[x]` done. Keep tasks small and tied to requirement
 - [ ] Present the composed plan in an **advisory** SPEC-080 clarification (revise / reorder / abort)
   before step 1 parks; park **only** step 1 (`services/kernel_confirmations.py`)
 - [ ] Unit: exactly one card parks (step 1) with plan context; the rest stay kernel-side; free-form
-  fail-closed cases (non-admitted tool / missing post-condition / degraded diagnosis); knob-off ⇒
-  declared-template-only; a non-remediation turn + a single-proposal turn are byte-identical to
-  v0.62.x (`products/agent-platform/tests/test_orchestration.py`)
+  fail-closed cases (non-admitted tool / missing post-condition / degraded diagnosis); free-form
+  supersedes the declared step for a stageable profile; knob-off ⇒ declared single-step fallback
+  only (never multi-step); diagnosis-only ⇒ nothing composes; a non-remediation turn + a
+  single-proposal turn are byte-identical to v0.62.x
+  (`products/agent-platform/tests/test_remediation_plan.py`)
 
 ## R-2 / R-3 / R-5 / R-6: The just-in-time step loop
 

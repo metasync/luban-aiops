@@ -1,8 +1,8 @@
 # SPEC-081 Plan: Multi-Step Remediation Plans (N individually-gated proposals over the conversational remediation flow)
 
 > **BINDING** — approved 2026-12-02. The operator ratified the revised draft, resolving **all six
-> Open Questions** ([spec.md](spec.md) **Resolved Open Questions**): OQ-1 as the two-tier source
-> hierarchy + free-form guardrail package + plan-anchored skill-draft graduation in v1 (R-10); OQ-2
+> Open Questions** ([spec.md](spec.md) **Resolved Open Questions**): OQ-1 as the source
+> hierarchy (free-form for stageable profiles, declared single-step fallback) + free-form guardrail package + plan-anchored skill-draft graduation in v1 (R-10); OQ-2
 > as the GitOps-pinned step knob + over-cap stage splitting (R-9) + re-plan-on-divergence loop with
 > **no hard stage cap in v1**; OQ-3…OQ-6 exactly as recommended. Approval authorizes implementation
 > to *begin* — **not** to merge, commit/push, deploy, or version-bump (each a separate gate). Target
@@ -30,8 +30,8 @@ steps are staged **one at a time**, each riding the *exact* delivered park → d
 signed-at-most-one-dispatch → re-diagnose machinery. The work groups into stages that mirror the
 requirement clusters:
 
-1. **Plan state + synthesis (R-1)** — a kernel-side plan artifact and the two-tier step-source
-   hierarchy with the free-form guardrail package.
+1. **Plan state + synthesis (R-1)** — a kernel-side plan artifact and the step-source
+   hierarchy (free-form for stageable profiles, declared single-step fallback) with the free-form guardrail package.
 2. **The just-in-time step loop (R-2, R-3, R-5, R-6)** — stage step 1, then on each approved
    execution re-diagnose and stage step k+1; per-step role axis; abort/expiry; never a composite
    approval.
@@ -54,7 +54,7 @@ advisory/re-plan/stage-splitting clarifications reuse the delivered **read-only*
 
 ## Design Per Requirement
 
-### R-1: A bounded plan proposal (runbook-preferred, guarded free-form)
+### R-1: A bounded plan proposal (guarded free-form for stageable profiles, declared single-step fallback)
 
 - **affected files:** `products/agent-platform/src/agent_service/services/orchestration.py` (extend
   `run_conversational_remediation(...)` to synthesize a `RemediationPlan` instead of a single
@@ -63,21 +63,32 @@ advisory/re-plan/stage-splitting clarifications reuse the delivered **read-only*
   internal plan/step models — **not** wire frames); `services/kernel_confirmations.py`
   (`ConfirmationCoordinator` — park only step 1); runtime settings for
   `AGENT_REMEDIATION_PLAN_FREEFORM_ENABLED` + `AGENT_REMEDIATION_PLAN_MAX_STEPS`.
-- **chosen approach:** the synthesis reads the **two-tier source hierarchy**: first the ordered
-  steps of the skill-declared stageable profile (`remediation_shape`) bound to the diagnosed state;
-  only when no declared template fits, admit **agent-composed free-form steps** under the guardrail
-  package — each free-form step is a **single existing policy-admitted tool call** (deny-by-default
-  allowlist) with a bounded argument schema (**no** scripts, **no** opaque-expression actions),
-  carries a **declared expected post-condition**, and composes **only** on a **complete
-  (non-degraded)** SPEC-076 diagnosis. Free-form composition is gated by
+- **chosen approach:** the synthesis reads the **source hierarchy** (**grounding correction
+  2026-12-03, operator-approved**): a runbook-declared **MULTI-step** template would be tier 1, but
+  none exists in v1 (`remediation_shape` is a single string; widening it is a Non-Goal and the R-10
+  graduation target), so the v1 multi-step source is **agent-composed free-form steps** (tier 2),
+  admitted **only** for a **stageable** profile and **only** under the guardrail package — each
+  free-form step is a **single existing policy-admitted tool call** (deny-by-default allowlist) with
+  a bounded argument schema (**no** scripts, **no** opaque-expression actions), carries a **declared
+  expected post-condition**, and composes **only** on a **complete (non-degraded)** SPEC-076
+  diagnosis. When the knob is on and candidates compose for a stageable profile, the free-form plan
+  **supersedes** the single declared step (a single shape is not a suitable multi-step template);
+  the **single runbook-declared step** is the **tier-3 fallback** (byte-identical to the R1
+  single-proposal path) when no free-form plan composes. A **diagnosis-only** profile
+  (`remediation_shape is None`) never gains a mutating step and fails closed even with the knob on
+  and candidates present. Free-form composition is gated by
   `AGENT_REMEDIATION_PLAN_FREEFORM_ENABLED` (default off in the base overlay, on in dev-k8s; the
   SPEC-072 flag-transparency posture). Before step 1 parks, the composed plan is presented in an
   **advisory** SPEC-080 clarification (revise / reorder / abort) that reuses the delivered read-only
   park and **never authorizes dispatch**. The plan is a proposal artifact only: authoring dispatches
   nothing and parks **only** step 1; the remaining steps live as kernel-side plan state.
 - **alternatives rejected:** runbook-declared-only (my original OQ-1 recommendation) — rejected
-  because only two stageable profiles exist today, making R2 near-inert and blocking the operator's
-  knowledge-accumulation goal; unguarded free-form (a mutating step the agent invents) — rejected as
+  because only two stageable profiles exist today and each declares a single-string
+  `remediation_shape`, making a declared-first precedence near-inert (it could never synthesize a
+  multi-step plan in v1) and blocking the operator's knowledge-accumulation goal; a **declared-first
+  precedence that also composed free-form for diagnosis-only profiles** (the pre-correction draft) —
+  rejected as a latent Non-Goal violation (a diagnosis-only profile must never gain a mutating
+  step); unguarded free-form (a mutating step the agent invents) — rejected as
   a trust-model change belonging beside R3, not R2; treating the advisory clarification as the
   approval — rejected: SPEC-080 is read-only and cannot authorize a mutation, so per-step
   distinct-human confirmation (R-3) stays authoritative.
@@ -260,7 +271,7 @@ advisory/re-plan/stage-splitting clarifications reuse the delivered **read-only*
    card's two projections (`agent-stream-event` v14 → v15 + the `agent-session` durable card) +
    agent-platform/gateway model lockstep + a byte-freeze guard on `execution-request`. Depends on
    nothing; the safe foundation.
-2. **Stage 2 — plan state + synthesis (R-1)** — the `RemediationPlan` kernel state, the two-tier
+2. **Stage 2 — plan state + synthesis (R-1)** — the `RemediationPlan` kernel state, the
    source hierarchy, the free-form guardrail package, and both knobs (`..._MAX_STEPS`,
    `..._FREEFORM_ENABLED`). Depends on Stage 1 (the plan-id shape aligns with the contract).
 3. **Stage 3 — the just-in-time step loop (R-2, R-3, R-5, R-6)** — stage step 1 → on approved
@@ -283,7 +294,7 @@ advisory/re-plan/stage-splitting clarifications reuse the delivered **read-only*
 - **unit / scenario tests:** a plan-bearing remediation turn parks **exactly one** card (step 1) with
   additive plan context and keeps the rest as kernel-side state; a free-form step naming a
   non-admitted tool / lacking a post-condition / composed on a degraded diagnosis fails closed with
-  **zero** parks; with the free-form knob off only declared-template plans compose; a two-step plan
+  **zero** parks; with the free-form knob off only the declared single-step fallback composes (never multi-step); a two-step plan
   re-diagnoses after a mocked step-1 receipt and stages step 2 as a **new** confirmation id; a
   poisoned post-condition parks nothing until a re-plan clarification is accepted, then stages under
   a **new** plan id with the old slot untouched; a step naming a tool the bound role may not stage

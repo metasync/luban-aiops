@@ -66,8 +66,9 @@ intent with N human gates, instead of N operator-re-initiated chat turns with lo
 ## Approach (ratified design basis — SPEC-078 R-6 + spike §3.3)
 
 A remediation-intent turn may synthesize an ordered **plan** (bounded step count, GitOps-pinned
-knob) from the diagnosed state and the two-tier step-source hierarchy of R-1 — the skill-declared
-stageable profile first, guarded agent-composed free-form steps when no declared template fits.
+knob) from the diagnosed state and the step-source hierarchy of R-1 — guarded agent-composed
+free-form steps for a **stageable** profile (the v1 multi-step source, superseding the single
+declared step), with the single runbook-declared step as the tier-3 fallback.
 **Only step 1 parks.** When a distinct
 human approves step k and the signed worker executes it, the kernel re-runs the delivered SPEC-076
 bounded diagnosis against the **post-execution** state and stages step k+1 as a **fresh,
@@ -82,34 +83,42 @@ type, and the autonomy ceiling stay exactly as delivered.
 
 ## Requirements
 
-### R-1: A bounded plan proposal from a remediation-intent turn (runbook-preferred, guarded free-form)
+### R-1: A bounded plan proposal from a remediation-intent turn (guarded free-form for stageable profiles, declared single-step fallback)
 
 A remediation-intent chat turn (the delivered SPEC-078 entry, unchanged) may synthesize an
-**ordered plan** of 2..N step proposals. Plan steps come from a **two-tier source hierarchy**
-(operator direction 2026-12-02): **runbook-declared step templates first** (the ordered steps of
-the skill-declared stageable profile, `remediation_shape`); only when no suitable declared template
-exists are **agent-composed free-form steps** admitted, and then **only under the guardrail
-package**: every free-form step is a **single existing policy-admitted tool call** (deny-by-default
-allowlist) with a bounded argument schema — no scripts, no opaque-expression actions — **and**
-carries a **declared expected post-condition**, **and** free-form composition runs only on a
-**complete (non-degraded)** SPEC-076 diagnosis (a partial diagnosis may still drive declared steps
-that state their own preconditions). Free-form composition is additionally gated by the
+**ordered plan** of 2..N step proposals. Plan steps come from a **source hierarchy** (operator
+direction 2026-12-02; **grounding correction 2026-12-03, approved**): a **runbook-declared
+MULTI-step template** would be tier 1, but none exists in v1 — `remediation_shape` is a single
+string and widening it to a declared ordered template is a Non-Goal (this is the R-10 skill-draft
+graduation target). The v1 multi-step source is therefore **agent-composed free-form steps** (tier
+2), admitted **only** for a **stageable** profile (`remediation_shape` present) and **only under the
+guardrail package**: every free-form step is a **single existing policy-admitted tool call**
+(deny-by-default allowlist) with a bounded argument schema — no scripts, no opaque-expression
+actions — **and** carries a **declared expected post-condition**, **and** free-form composition runs
+only on a **complete (non-degraded)** SPEC-076 diagnosis (a partial diagnosis may still drive the
+declared single-step fallback, which states its own preconditions). When the knob is on and
+candidates compose for a stageable profile, the free-form plan **supersedes** the single declared
+step (a single declared shape is not a suitable multi-step template); the **single runbook-declared
+step** is the **tier-3 fallback** — byte-identical to the R1 single-proposal path — when no free-form
+plan composes (knob off, or no candidates). Free-form composition is additionally gated by the
 GitOps-pinned knob `AGENT_REMEDIATION_PLAN_FREEFORM_ENABLED` (default off in the base overlay,
-enabled in dev-k8s for validation; SPEC-072 flag transparency). Before step 1 parks, the composed
-plan is presented in an **advisory** SPEC-080 clarification turn (revise / reorder / abort
-dialogue); a clarification answer **never** authorizes dispatch — per-step approval remains the
-SPEC-020/030/031 confirmation by a **distinct human** (R-3). The plan is a **proposal artifact
-only**: authoring it dispatches nothing and parks only step 1. A turn that does not request
-remediation stays byte-identical to today.
+enabled in dev-k8s for validation; SPEC-072 flag transparency). A **diagnosis-only** profile
+(`remediation_shape is None`) **never** gains a mutating step and fails closed even with the knob on
+and candidates present (Non-Goal). Before step 1 parks, the composed plan is presented in an
+**advisory** SPEC-080 clarification turn (revise / reorder / abort dialogue); a clarification answer
+**never** authorizes dispatch — per-step approval remains the SPEC-020/030/031 confirmation by a
+**distinct human** (R-3). The plan is a **proposal artifact only**: authoring it dispatches nothing
+and parks only step 1. A turn that does not request remediation stays byte-identical to today.
 
 - **Acceptance:** a plan-bearing remediation turn streams one diagnosis narrative and parks
   **exactly one** confirmation card (step 1) carrying additive plan context (step 1 of N + plan
   summary); the remaining steps exist only as kernel-side plan state (assertable in tests), never
   as parked cards; a free-form step naming a non-admitted tool, lacking a declared post-condition,
   or composed on a degraded diagnosis fails closed with **zero** parks; with the free-form knob off
-  only declared-template plans compose; a clarification answer alone parks and dispatches nothing;
-  a non-remediation turn and a single-proposal remediation turn are byte-identical to the delivered
-  v0.62.x behavior; the route dispatches nothing.
+  only the single declared-step fallback composes (never a multi-step plan), and a diagnosis-only
+  profile composes nothing even with the knob on and candidates present; a clarification answer
+  alone parks and dispatches nothing; a non-remediation turn and a single-proposal remediation turn
+  are byte-identical to the delivered v0.62.x behavior; the route dispatches nothing.
 
 ### R-2: Just-in-time per-step staging with post-execution re-diagnosis
 
@@ -272,10 +281,12 @@ reference gains both knobs (`AGENT_REMEDIATION_PLAN_MAX_STEPS`,
   view; `remediate:stage` is reused per step. The **only** additions are the R-10 graduation
   surface: one policy action (`remediation:skill_draft`, gating a draft, never a mutation) and one
   additive audit `event_type` value.
-- **Hand-authoring new runbooks or widening `remediation_shape` in this spec** — beyond the
-  guarded free-form steps of R-1, plans compose the **declared** stageable profiles; new declared
-  templates accumulate only through the R-10 graduation flow (draft → preview → publish). A
-  diagnosis-only profile never gains a mutating step and still fails closed.
+- **Hand-authoring new runbooks or widening `remediation_shape` to a declared MULTI-step template
+  in this spec** — `remediation_shape` stays a single string; the v1 multi-step source is the
+  guarded free-form steps of R-1 (which supersede the single declared step for a stageable
+  profile), and new declared ordered templates accumulate only through the R-10 graduation flow
+  (draft → preview → publish). A diagnosis-only profile never gains a mutating step and still
+  fails closed.
 - **Adopting any agentscope orchestration surface** (`TeamPipeline`/`GoalPipeline`/`A2AAgent`) —
   kept out by ADR-0017 Decision 5; the plan loop is platform-owned.
 
@@ -301,10 +312,13 @@ reference gains both knobs (`AGENT_REMEDIATION_PLAN_MAX_STEPS`,
 > SPEC-069 precedent: resolved while `draft`, ratified at approval). The open list is **empty**;
 > `draft → approved` ratification is the next gate.
 
-- **OQ-1 — Plan source: RESOLVED — two-tier hierarchy with the guardrail package (R-1) plus
-  plan-anchored skill-draft graduation in v1 (R-10).** Runbook-declared step templates are
-  preferred whenever a suitable one exists; when none does, **agent-composed free-form steps** are
-  admitted only under guardrails: each free-form step is a **single existing policy-admitted tool
+- **OQ-1 — Plan source: RESOLVED — source hierarchy with the guardrail package (R-1) plus
+  plan-anchored skill-draft graduation in v1 (R-10).** (**Grounding correction 2026-12-03,
+  approved:** a runbook-declared MULTI-step template would be preferred whenever a suitable one
+  exists, but none ships in v1 — `remediation_shape` is a single string — so the v1 multi-step
+  source is **agent-composed free-form steps**, which **supersede** the single declared step for a
+  stageable profile; the declared single step is the tier-3 fallback.) Free-form steps are admitted
+  only under guardrails: each free-form step is a **single existing policy-admitted tool
   call** with a bounded argument schema (no scripts, no opaque-expression actions), carries a
   **declared expected post-condition** verified by the R-2 re-diagnosis, and composes only on a
   **complete (non-degraded)** SPEC-076 diagnosis — additionally gated by the GitOps-pinned
@@ -357,3 +371,14 @@ reference gains both knobs (`AGENT_REMEDIATION_PLAN_MAX_STEPS`,
   (`agent-stream-event` v14 → v15 + the durable card), so the earlier "`agent-stream-event`
   byte-unchanged" claim was corrected; `execution-request` remains byte-unchanged and `agent_role`
   stays off the wire. R-4/Impact/OQ-4, the plan, the tasks, and the index row were reconciled.
+- 2026-12-03: **R-1 grounding correction (post-approval, operator-authorized)** — implementation
+  grounding found both stageable profiles declare a **single-string** `remediation_shape` and both
+  diagnosis-only profiles (`remediation_shape is None`) fail closed at the entry guard, so the
+  earlier "declared-template first, free-form only when no suitable template exists" precedence
+  could never synthesize a multi-step plan in v1 — and the pre-correction synthesis wrongly composed
+  free-form mutating steps for a **diagnosis-only** profile (a latent Non-Goal violation). Corrected
+  (operator-ratified): free-form composition is admitted only for a **stageable** profile and,
+  when the knob is on with candidates on a complete diagnosis, **supersedes** the single declared
+  step; precedence is declared-MULTI-step (none in v1) > free-form-composed > declared-single-step
+  (tier-3 fallback); a diagnosis-only profile still fails closed with **zero** mutating steps.
+  R-1 heading/body/acceptance, the Non-Goals, and OQ-1 were reconciled.
