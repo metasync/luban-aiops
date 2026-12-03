@@ -470,3 +470,27 @@ reference gains both knobs (`AGENT_REMEDIATION_PLAN_MAX_STEPS`,
   widening); a source-level guard pins both seams to `stage_remediation`. `validate-policy` (24 rules) +
   `validate-policy-scenarios` (163 api + 42 tools scenarios) green with the byte-unchanged bundle. +5
   tests; full agent-platform suite 2061 passed, 32 subtests.
+- 2026-12-03: **R-6 abort/expiry clears plan state landed (Stage 3f, post-approval)** — grounding found
+  the spec's operator affordances ("card dismiss", "explicit chat abort") are **not** distinct surfaces in
+  the delivered code: a parked step card offers only Approve/Deny, there is no chat-abort endpoint (a new
+  turn on a live park 409s), and a session delete 409s while a step is parked. The operator ratified a
+  **reuse-only mapping** — card-dismiss = Deny (already clears the plan in `chain_next_plan_step`),
+  TTL-expiry = `expire_confirmation` (the real gap), chat-abort = session delete (a defensive clear) — with
+  **no new endpoint, decision value, or schema**. `expire_confirmation`'s `finally` (the single choke point
+  for all three expiry callers) now drops the in-memory plan cursor via `PLAN_REGISTRY.clear` beside the
+  existing resolve + `_record_resolution("expired")`, so an expired park aborts the plan identically to a
+  deny and a later turn re-plans under a fresh id; `delete_session_route` clears the cursor defensively
+  after `forget_session` so a recreated session id can never resume an orphaned plan. Durable plan state
+  rides the **existing** SPEC-081 R-4 correlation columns (`plan_id`/`step_index`/`step_count`/
+  `plan_summary`): the operator ratified a **trail-only, fail-safe cursor** — the live `ActivePlan` cursor
+  stays in-memory (a restart drops it; no step auto-dispatches without its own distinct-human gate), and
+  "durable" means the parked step's record resolves to `denied`/`expired` with its plan correlation intact
+  (no new table). Abort audits through the **existing** event types — the closed 23-value `event_type` enum
+  is unchanged (`test_audit_event_type_enum_is_unchanged_at_23` green; deny→`confirmation_decided`,
+  delete→`session_deleted`, expiry→the existing expired record). The abort-side of the R-3
+  composite-approval guard is pinned end to end at the real signed-dispatch seam: a two-step plan whose
+  step 1 is approved and signed emits **exactly one** `execution_requested` with a durable receipt, chaining
+  step 2 only parks (never dispatches), and an abort at step 2 clears the plan so the signed worker is never
+  re-entered (count stays 1). +5 tests (expiry clears the cursor + survives an interrupt failure, session
+  delete clears the cursor, a later turn registers a fresh plan id, and the abort-side dispatch guard); full
+  agent-platform suite 2066 passed, 32 subtests.

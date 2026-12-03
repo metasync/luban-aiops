@@ -76,15 +76,30 @@ Task states: `[ ]` pending, `[x]` done. Keep tasks small and tied to requirement
   role-axis evaluation count equals the staged-step count, each step stages its own tool name, the role
   stays off the wire per step, and a step-2 axis denial fails closed with step 1 unaffected;
   `validate-policy` + `validate-policy-scenarios` green (bundle byte-unchanged)
-- [ ] Abort/expiry: card dismiss, explicit chat abort, and delivered TTL expiry each clear plan
+- [x] Abort/expiry: card dismiss, explicit chat abort, and delivered TTL expiry each clear plan
   state and emit no further staging; audit rides **existing** event types; a later remediation turn
-  starts a fresh plan id (`services/hitl_confirmations.py`, `api/v2/routes.py`)
-- [ ] Persist durable plan state across re-login (`services/confirmation_records.py`)
-- [ ] Unit/scenario: two-step plan re-diagnoses after a mocked step-1 receipt and stages step 2 as a
+  starts a fresh plan id (`services/hitl_confirmations.py`, `api/v2/routes.py`) — **landed (Stage 3f)**
+  under a ratified **reuse-only mapping** (the named affordances are not distinct surfaces): card-dismiss
+  = Deny (already clears in `chain_next_plan_step`, `services/orchestration.py`); TTL-expiry =
+  `expire_confirmation`'s `finally` now calls `PLAN_REGISTRY.clear` (`services/kernel_confirmations.py`,
+  the single choke point for all three expiry callers); chat-abort = `delete_session_route` defensive
+  clear after `forget_session` (`api/v2/routes.py`). No new endpoint/decision/schema; the closed 23-value
+  `event_type` enum is unchanged (`test_audit_event_type_enum_is_unchanged_at_23` green)
+- [x] Persist durable plan state across re-login (`services/confirmation_records.py`) — **landed
+  (Stage 3f)** as a ratified **trail-only, fail-safe cursor**: no new table; durability rides the
+  **existing** R-4 correlation columns (`plan_id`/`step_index`/`step_count`/`plan_summary`), so the parked
+  step's record survives re-login resolved to `denied`/`expired` with its plan correlation intact while
+  the live `ActivePlan` cursor stays in-memory (a restart drops it; no step auto-dispatches without its
+  own distinct-human gate)
+- [x] Unit/scenario: two-step plan re-diagnoses after a mocked step-1 receipt and stages step 2 as a
   **new** confirmation id; poisoned post-condition parks nothing until a re-plan is accepted, then
   stages under a **new** plan id with the old slot untouched; no two step cards park simultaneously;
   step-2 role denial fails closed at step 2 only; abort after step 1 leaves the receipt durable and
-  `execution_requested` count == 1 (`products/agent-platform/tests/`)
+  `execution_requested` count == 1 (`products/agent-platform/tests/`) — the first four clauses landed in
+  Stages 3d/3d-follow-on/3e; the **abort-side guard** landed (Stage 3f) end to end at the real
+  signed-dispatch seam (`test_abort_after_step_one_keeps_one_execution_requested_and_durable_receipt`),
+  plus expiry-clears-cursor (+ interrupt-failure), session-delete-clears-cursor, and fresh-plan-id-on-
+  later-turn tests
 
 ## R-9: Over-cap stage splitting with cumulative-context review
 

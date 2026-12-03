@@ -240,6 +240,22 @@ advisory/re-plan/stage-splitting clarifications reuse the delivered **read-only*
 - **alternatives rejected:** partial auto-continuation of remaining steps after an abort (violates
   the Decision-2 ceiling); a new `plan_aborted` event type (widens the closed enum unnecessarily —
   the existing dismiss/expire audit conveys it).
+- **landed (Stage 3f, post-approval):** grounding found the named affordances are not distinct surfaces
+  — a parked step card offers only Approve/Deny, there is no chat-abort endpoint (a new turn on a live
+  park 409s), and a session delete 409s while parked. Ratified **reuse-only mapping**: card-dismiss =
+  Deny (already clears the plan in `chain_next_plan_step`); TTL-expiry = `expire_confirmation` (the real
+  gap — its `finally` now calls `PLAN_REGISTRY.clear(session_id)` beside the existing resolve +
+  `_record_resolution("expired")`, the single choke point for all three expiry callers);
+  chat-abort = `delete_session_route` (a defensive `PLAN_REGISTRY.clear` after `forget_session`, so a
+  recreated session id never resumes an orphaned plan). No new endpoint/decision/schema. Durable plan
+  state rides the **existing** R-4 correlation columns under a ratified **trail-only, fail-safe cursor**:
+  the live `ActivePlan` stays in-memory (restart drops it; no step auto-dispatches without its own
+  distinct-human gate) and "durable" means the parked step's record resolves to `denied`/`expired` with
+  its `plan_id`/`step_index` intact (no new table). The closed 23-value `event_type` enum is unchanged
+  (`test_audit_event_type_enum_is_unchanged_at_23` green). The abort-side of the R-3 guard is pinned end
+  to end at the real signed-dispatch seam (`_prepare_executions`): step-1 approval emits **exactly one**
+  `execution_requested` + a durable receipt, chaining step 2 only parks, and an abort at step 2 clears the
+  plan so the signed worker is never re-entered (count stays 1). +5 tests; suite 2066 passed, 32 subtests.
 
 ### R-7: Audit reconstructability of the plan chain
 
