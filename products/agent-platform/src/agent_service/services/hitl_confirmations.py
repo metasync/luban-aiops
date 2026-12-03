@@ -17,6 +17,7 @@ import json
 import time
 import uuid
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from agent_service.services.delegated_identity import VerifiedHuman
 from agent_service.services.secret_params import (
@@ -758,3 +759,100 @@ class ConfirmationRegistry:
 # Process-wide singleton shared by the runtime kernel and the v2 routes.
 # Tests may clear it between cases; production code never replaces it.
 CONFIRMATION_REGISTRY = ConfirmationRegistry()
+
+
+if TYPE_CHECKING:  # pragma: no cover - typing only, avoids a runtime cycle
+    from agent_service.services.orchestration import (
+        DiagnosisProfile,
+        RemediationPlan,
+    )
+
+
+@dataclass
+class ActivePlan:
+    """SPEC-081 R-2/R-3/R-6: kernel-side state of one in-flight multi-step plan.
+
+    Holds the immutable :class:`~agent_service.services.orchestration.RemediationPlan`
+    artifact plus the mutable cursor (``parked_step_index``) and the diagnosis
+    context (``profile`` / ``goal``) the just-in-time loop needs to re-diagnose
+    and stage step k+1 after step k's approved execution completes. The plan and
+    profile are stored opaquely (imported only under ``TYPE_CHECKING``) so this
+    module keeps no runtime edge into ``orchestration`` — the same cycle-avoidance
+    that module uses in reverse.
+
+    A plan is single-use per session: the SPEC-080 one-park-per-session guard
+    extends to plan steps, so at most one ``ActivePlan`` exists per session and at
+    most one of its steps is parked at a time (R-2 acceptance: never two plan-step
+    cards simultaneously). In-memory and per-process like the park itself — a
+    restart drops it and the plan simply stops advancing (fail-safe: no step ever
+    auto-dispatches without its own distinct-human gate). Cleared on completion,
+    abort (card dismiss / chat abort), or TTL expiry (R-6); a later
+    remediation-intent turn starts a fresh plan id.
+    """
+
+    session_id: str
+    plan: RemediationPlan
+    profile: DiagnosisProfile
+    goal: str
+    # The 1-based ordinal of the step currently parked awaiting its own gate.
+    parked_step_index: int = 1
+
+
+class PlanRegistry:
+    """Per-process map of session_id -> the in-flight multi-step plan (SPEC-081).
+
+    Beside the SPEC-080 ``ConfirmationRegistry`` park slot: that registry holds
+    the ONE parked card, this holds the plan the card is a step of, so the resume
+    path can stage step k+1 after step k executes. A session holds at most one
+    active plan; ``start`` replaces any stale entry (a fresh remediation-intent
+    turn supersedes an abandoned plan, R-6). Only a MULTI-step plan
+    (``step_count >= 2``) is registered — a single-proposal remediation and the
+    unscoped single-agent path register nothing and stay byte-identical to
+    v0.62.x.
+    """
+
+    def __init__(self) -> None:
+        self._by_session: dict[str, ActivePlan] = {}
+
+    def start(
+        self,
+        session_id: str,
+        *,
+        plan: RemediationPlan,
+        profile: DiagnosisProfile,
+        goal: str,
+        parked_step_index: int = 1,
+    ) -> ActivePlan:
+        """Register the active plan as step ``parked_step_index`` parks."""
+        active = ActivePlan(
+            session_id=session_id,
+            plan=plan,
+            profile=profile,
+            goal=goal,
+            parked_step_index=parked_step_index,
+        )
+        self._by_session[session_id] = active
+        return active
+
+    def get(self, session_id: str) -> ActivePlan | None:
+        """The session's in-flight plan, or ``None`` when no plan is active."""
+        return self._by_session.get(session_id)
+
+    def set_parked_step(self, session_id: str, step_index: int) -> None:
+        """Record that step ``step_index`` is the one now parked (post-advance).
+
+        A no-op when no plan is active (already completed/aborted), so a late
+        advance never resurrects a cleared plan.
+        """
+        active = self._by_session.get(session_id)
+        if active is not None:
+            active.parked_step_index = step_index
+
+    def clear(self, session_id: str) -> None:
+        """Drop the active plan (completion, abort, or expiry — R-6)."""
+        self._by_session.pop(session_id, None)
+
+
+# Process-wide singleton beside CONFIRMATION_REGISTRY; tests may clear it
+# between cases, production code never replaces it.
+PLAN_REGISTRY = PlanRegistry()
