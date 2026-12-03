@@ -848,3 +848,154 @@ def synthesize_remediation_plan(
     # A diagnosis-only profile has nothing to stage (Non-Goal: it never gains a
     # mutating step).
     return None
+
+
+# ---------------------------------------------------------------------------
+# SPEC-081 R-1: the free-form candidate elicitation seam (operator-ratified
+# 2026-12-03 — a READ-ONLY structured planning turn).
+#
+# ``synthesize_remediation_plan`` is a PURE artifact: it vets whatever candidate
+# list it is handed. This seam is how the v1 multi-step source produces that
+# list. R-1 requires the full 2..N plan composed UPFRONT (it is reviewed in an
+# advisory SPEC-080 clarification before step 1 parks), but the delivered
+# staging seam captures only ONE mutating tool call — so the ordered candidates
+# are elicited here in a SEPARATE read-only turn that emits them as
+# kernel-validated structured output (SPEC-017 R-2 ``response_schema``). It
+# binds ``executor`` for provenance yet runs ``read_only=True``: it can compose a
+# proposal but structurally cannot dispatch one, and it never parks (the
+# executor ASK-event path in ``reply_text`` arms only for ``read_only=False``).
+# Every candidate it returns is still vetted downstream by the guardrail package
+# in ``synthesize_remediation_plan`` (fail-closed), so a malformed or empty
+# proposal simply yields no free-form plan and the tier-3 declared step stands.
+# ---------------------------------------------------------------------------
+PLAN_PROPOSAL_SCHEMA: dict = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["steps"],
+    "properties": {
+        "steps": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": [
+                    "tool_name",
+                    "arguments",
+                    "intent",
+                    "expected_postcondition",
+                ],
+                "properties": {
+                    "tool_name": {"type": "string"},
+                    "arguments": {"type": "object"},
+                    "intent": {"type": "string"},
+                    "expected_postcondition": {"type": "string"},
+                },
+            },
+        }
+    },
+}
+
+
+def _plan_proposal_prompt(
+    goal: str,
+    profile: DiagnosisProfile,
+    diagnosis: str,
+    admitted_tools: frozenset[str],
+) -> str:
+    """Compose the read-only ``executor`` turn that *proposes* an ordered plan.
+
+    Frames the remediation strictly as a proposal artifact: the executor emits
+    the ordered candidate steps as structured output and dispatches nothing. Each
+    candidate must be a single policy-admitted tool call with bounded arguments
+    and a declared expected post-condition (the guardrail package re-checks all
+    of it downstream and fails closed), and each step still parks individually
+    for a distinct human — so the prompt never invites a script, an opaque
+    expression, an unbounded argument, or a claim that anything was dispatched.
+    """
+    allowed = ", ".join(sorted(admitted_tools)) or "(none)"
+    return (
+        "You are the executor composing a PROPOSED multi-step remediation plan "
+        "for human approval. You propose; you never dispatch.\n"
+        f"Diagnosis goal: {goal}\n"
+        f"Runbook profile: {profile.name}\n"
+        f"Proposed remediation shape: {profile.remediation_shape}\n"
+        f"Diagnosis:\n{diagnosis}\n"
+        f"Policy-admitted mutating tools you may propose: {allowed}.\n"
+        "Return an ordered list of candidate remediation steps. Each step MUST be "
+        "a SINGLE tool call chosen from the admitted tools above, with a bounded "
+        "arguments object (no scripts, no shell, no opaque-expression or code "
+        "fields), a short human-readable intent, and a declared "
+        "expected_postcondition stating the observable state that confirms the "
+        "step worked. Propose only steps the diagnosis actually supports; if "
+        "evidence or a target is missing, return an empty list rather than "
+        "inventing one. Nothing you return is executed here: each step later "
+        "parks on its own human-approval card, and only a distinct human approver "
+        "(never you, never the original requester) may authorize it."
+    )
+
+
+def _extract_candidates(structured: dict | None) -> list[dict]:
+    """Normalize the planning turn's structured output into candidate dicts.
+
+    Tolerant by design: a missing/invalid payload yields an empty list (no
+    free-form plan composes, so the tier-3 declared step stands) rather than
+    raising — the guardrail package in ``synthesize_remediation_plan`` is the
+    fail-closed authority on each candidate that IS returned.
+    """
+    if not isinstance(structured, dict):
+        return []
+    steps = structured.get("steps")
+    if not isinstance(steps, list):
+        return []
+    candidates: list[dict] = []
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        candidates.append(
+            {
+                "tool_name": step.get("tool_name"),
+                "arguments": step.get("arguments"),
+                "intent": step.get("intent"),
+                "expected_postcondition": step.get("expected_postcondition"),
+            }
+        )
+    return candidates
+
+
+async def compose_remediation_candidates(
+    kernel,
+    *,
+    profile: DiagnosisProfile,
+    goal: str,
+    diagnosis: str,
+    admitted_tools: frozenset[str],
+    session_id: str,
+    user_name: str,
+    bearer_token: str | None,
+    model_id: str | None = None,
+) -> list[dict]:
+    """Elicit the agent-composed free-form candidate steps (SPEC-081 R-1).
+
+    Runs ONE read-only ``executor`` turn over ``{session_id}::orch::planning``
+    that emits the ordered candidate plan as kernel-validated structured output
+    (SPEC-017 R-2). Returns the normalized candidate dicts — possibly empty when
+    the turn produced no usable structured output. This composes a proposal and
+    dispatches nothing: it never parks (read-only), never widens the executor's
+    reach, and every returned candidate is still vetted by the guardrail package
+    before any step can park. The per-step ``agent_roles_any`` axis (R-5) fires
+    at each STAGING seam downstream, not here.
+    """
+    with agent_role_scope(AgentRole.EXECUTOR):
+        reply = await kernel.reply_text(
+            message=_plan_proposal_prompt(goal, profile, diagnosis, admitted_tools),
+            # A read-only composition turn on its own orchestration sub-session,
+            # so it never touches the owning session's park slot or transcript.
+            session_id=f"{session_id}::orch::planning",
+            user_name=user_name,
+            bearer_token=bearer_token,
+            response_schema=PLAN_PROPOSAL_SCHEMA,
+            model_id=model_id,
+            read_only=True,
+        )
+    _content, structured = reply
+    return _extract_candidates(structured)
