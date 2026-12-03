@@ -34,9 +34,12 @@ from agent_service.schemas.v2 import EvidenceTurn
 from agent_service.services.agent_role import AgentRole, current_agent_role_value
 from agent_service.services.audit_emitter import build_audit_event
 from agent_service.services.hitl_confirmations import (
+    CONFIRMATION_REGISTRY,
     PLAN_REGISTRY,
     PendingConfirmation,
 )
+from agent_service.services.runtime_dependencies import get_runtime_kernel
+from agent_service.api.v2.routes import REPLAN_STOP_NARRATIVE, _replan_choice
 from agent_service.services.orchestration import (
     DECLARED_STEP_SOURCE,
     FREEFORM_STEP_SOURCE,
@@ -1144,6 +1147,61 @@ class ChainingFakeKernel:
         self._pc_evidence = postcondition_evidence
         self._pc_valid = postcondition_valid
         self._park_seq = 0
+        self.replan_frames: list[dict] = []
+
+    def build_replan_clarification_frame(
+        self,
+        session_id,
+        user_name,
+        *,
+        step_index,
+        step_intent,
+        expected_postcondition,
+        observed_evidence,
+        turn_index=0,
+        run_id=None,
+    ):
+        """Mirror the real deterministic re-plan card builder (SPEC-081 R-2).
+
+        Returns ``None`` when HITL bridging is off so the fail-closed clear path
+        is exercised; otherwise builds the ``clarification_request`` frame with a
+        UNIQUE clarification_id and records the divergence context for assertions.
+        """
+        if self.settings.hitl_confirm_timeout <= 0:
+            return None
+        self._park_seq += 1
+        clarification_id = f"replan::{session_id}::{self._park_seq}"
+        self.replan_frames.append(
+            {
+                "step_index": step_index,
+                "step_intent": step_intent,
+                "expected": expected_postcondition,
+                "observed": observed_evidence,
+            }
+        )
+        return {
+            "type": "clarification_request",
+            "clarification_id": clarification_id,
+            "questions": [
+                {
+                    "question": (
+                        f"Step {step_index} ({step_intent}) was approved and "
+                        "executed, but a fresh diagnosis did NOT confirm its "
+                        "expected post-condition. How do you want to proceed?"
+                    ),
+                    "header": "Re-plan",
+                    "multi_select": False,
+                    "context": (
+                        f"Expected: {expected_postcondition}\n"
+                        f"Observed: {observed_evidence}"
+                    ),
+                    "options": [
+                        {"label": "Re-plan", "description": "Compose a new plan"},
+                        {"label": "Stop", "description": "End here"},
+                    ],
+                }
+            ],
+        }
 
     async def reply_text(
         self,
@@ -1346,19 +1404,56 @@ class TestChainNextPlanStep:
         assert active.parked_confirm_id == outcome.frame["confirm_id"]
         assert active.parked_confirm_id != "cf1"
 
-    def test_divergence_fails_closed_clears_plan_and_stages_nothing(self):
+    def test_divergence_offers_replan_card_and_retains_diverged_plan(self):
         self._register()
         kernel = ChainingFakeKernel(
             _settings(), postcondition_met=False,
             postcondition_evidence="pod still CrashLoopBackOff",
         )
         outcome = self._chain(kernel)
-        assert outcome.kind == "diverged"
-        # The divergence narrative carries the evidence (audit + the follow-on
-        # re-plan clarification); nothing further stages and the plan is cleared.
+        # R-2: divergence fails closed (nothing stages, nothing dispatches) but
+        # surfaces the DETERMINISTIC re-plan clarification carrying the evidence.
+        assert outcome.kind == "replan"
+        assert outcome.frame["type"] == "clarification_request"
+        question = outcome.frame["questions"][0]
+        assert "CrashLoopBackOff" in question["context"]
+        assert {opt["label"] for opt in question["options"]} == {"Re-plan", "Stop"}
+        assert outcome.frame["clarification_id"]
         assert "CrashLoopBackOff" in outcome.narrative
         assert kernel.staging_calls == []
         assert kernel.dispatches == []
+        # The plan is RETAINED as diverged (never cleared) so an accepted revision
+        # recomposes a NEW plan id from the SAME diagnosis context; the executed
+        # park correlation is dropped so the old plan never chains another step.
+        active = PLAN_REGISTRY.get("ses-chain")
+        assert active is not None
+        assert active.diverged is True
+        assert active.replan_confirm_id == outcome.frame["clarification_id"]
+        assert active.parked_confirm_id is None
+        assert active.goal == "fix checkout"
+        assert "CrashLoopBackOff" in active.divergence_evidence
+
+    def test_diverged_plan_never_chains_another_step(self):
+        self._register()
+        kernel = ChainingFakeKernel(_settings(), postcondition_met=False)
+        assert self._chain(kernel).kind == "replan"
+        # A re-entrant chain on the diverged plan chains nothing (fail-closed):
+        # the old plan is awaiting its re-plan answer, never auto-continuing.
+        assert self._chain(kernel).kind == "none"
+        assert kernel.staging_calls == []
+        assert kernel.dispatches == []
+
+    def test_divergence_without_bridging_fails_closed_and_clears(self):
+        # HITL bridging off: no re-plan card can park, so divergence falls back to
+        # the plain fail-closed clear (nothing to answer; a fresh turn re-plans).
+        self._register()
+        kernel = ChainingFakeKernel(
+            _settings(hitl_confirm_timeout=0), postcondition_met=False
+        )
+        outcome = self._chain(kernel)
+        assert outcome.kind == "diverged"
+        assert outcome.frame is None
+        assert kernel.staging_calls == []
         assert PLAN_REGISTRY.get("ses-chain") is None
 
     def test_final_step_completes_and_clears_plan(self):
@@ -1421,4 +1516,209 @@ class TestChainNextPlanStep:
         outcome = self._chain(kernel)
         assert outcome.kind == "diverged"
         assert PLAN_REGISTRY.get("ses-chain") is None
+
+
+def _replan_conv_result():
+    """A fresh composition result carrying a NEW plan id's step-1 card."""
+    diagnosis = DiagnosisResult(
+        profile="k8s-pod-degradation",
+        goal="re-planned",
+        diagnosis="re-diagnosed::still degraded",
+        member_summaries=(),
+        steps_used=1,
+        budget=20,
+        budget_limited=False,
+    )
+    card = {
+        "type": "confirmation_request",
+        "confirm_id": "cf-new-1",
+        "message": "Approve step 1 of the new plan?",
+        "plan_id": "plan-NEW",
+        "step_index": 1,
+        "step_count": 2,
+        "plan_summary": "re-planned remediation",
+    }
+    return ConversationalRemediationResult(
+        diagnosis=diagnosis,
+        staging_reply=BlockingReply("staged::replan", confirmation_request=card),
+        plan=_two_step_plan("plan-NEW"),
+    )
+
+
+class TestReplanChoice:
+    """SPEC-081 R-2: the re-plan answer maps to a recompose-or-stop decision."""
+
+    def test_replan_label_with_revision(self):
+        choice, revision = _replan_choice(
+            [{"question": "q", "selected": ["Re-plan"], "other": "try canary"}]
+        )
+        assert choice == "re-plan"
+        assert revision == "try canary"
+
+    def test_replan_label_without_revision(self):
+        assert _replan_choice([{"question": "q", "selected": ["Re-plan"]}]) == (
+            "re-plan", None,
+        )
+
+    def test_free_text_only_implies_replan(self):
+        assert _replan_choice([{"question": "q", "selected": [], "other": "do X"}]) == (
+            "re-plan", "do X",
+        )
+
+    def test_stop_aborts(self):
+        assert _replan_choice([{"question": "q", "selected": ["Stop"]}]) == (
+            "stop", None,
+        )
+
+    def test_empty_or_ambiguous_fails_safe_to_stop(self):
+        # Never recompose without a clear Re-plan choice.
+        assert _replan_choice([]) == ("stop", None)
+        assert _replan_choice([{"question": "q", "selected": []}]) == ("stop", None)
+
+
+class TestReplanAnswerRoute:
+    """SPEC-081 R-2: the deterministic re-plan clarification answer path."""
+
+    @pytest.fixture(autouse=True)
+    def _isolate(self):
+        yield
+        PLAN_REGISTRY._by_session.clear()
+        CONFIRMATION_REGISTRY._by_session.clear()
+
+    def _seed_diverged(self, session_id, goal="fix checkout"):
+        profile = get_profile("k8s-pod-degradation")
+        questions = [{
+            "question": "Step 1 (restart checkout) diverged. How do you want to proceed?",
+            "header": "Re-plan",
+            "multi_select": False,
+            "options": [
+                {"label": "Re-plan", "description": "Compose a new plan"},
+                {"label": "Stop", "description": "End here"},
+            ],
+        }]
+        pending = CONFIRMATION_REGISTRY.register(
+            session_id, "alice", "", [], 600,
+            park_kind="clarification", questions=questions,
+        )
+        PLAN_REGISTRY.start(
+            session_id, plan=_two_step_plan(), profile=profile, goal=goal,
+            parked_step_index=1,
+        )
+        PLAN_REGISTRY.mark_diverged(
+            session_id, evidence="pod still CrashLoopBackOff",
+            replan_confirm_id=pending.confirm_id,
+        )
+        return pending, questions
+
+    def test_replan_answer_composes_new_plan_and_parks_step_one(self):
+        client = _client()
+        session_id = _new_session(client)
+        pending, questions = self._seed_diverged(session_id)
+        captured: dict = {}
+
+        async def fake_conv(kernel, **kwargs):
+            captured.update(kwargs)
+            return _replan_conv_result()
+
+        with patch(
+            "agent_service.api.v2.routes.run_conversational_remediation", fake_conv
+        ):
+            response = client.post(
+                f"/api/v2/sessions/{session_id}/clarification/answer",
+                json={
+                    "clarification_id": pending.confirm_id,
+                    "answers": [{
+                        "question": questions[0]["question"],
+                        "selected": ["Re-plan"],
+                        "other": "try a canary restart instead",
+                    }],
+                },
+                headers={"X-User-ID": "alice"},
+            )
+        assert response.status_code == 200, response.text
+        text = response.text
+        # The answer registered, then the NEW plan's step-1 card is terminal.
+        assert '"type":"clarification_result"' in text
+        assert '"status":"answered"' in text
+        assert '"type":"confirmation_request"' in text
+        assert '"plan_id":"plan-NEW"' in text
+        # The owner's revision rode in as the recomposition goal, on the same
+        # stageable profile; a NEW plan id was composed (never an in-place edit).
+        assert captured["goal"] == "try a canary restart instead"
+        assert captured["profile"] is get_profile("k8s-pod-degradation")
+        # The diverged plan was superseded and the re-plan park freed the slot.
+        assert PLAN_REGISTRY.get(session_id) is None
+        assert CONFIRMATION_REGISTRY.peek_parked(session_id) is None
+
+    def test_replan_stop_clears_plan_and_composes_nothing(self):
+        client = _client()
+        session_id = _new_session(client)
+        pending, questions = self._seed_diverged(session_id)
+        called = {"conv": False}
+
+        async def fake_conv(kernel, **kwargs):
+            called["conv"] = True
+            return _replan_conv_result()
+
+        with patch(
+            "agent_service.api.v2.routes.run_conversational_remediation", fake_conv
+        ):
+            response = client.post(
+                f"/api/v2/sessions/{session_id}/clarification/answer",
+                json={
+                    "clarification_id": pending.confirm_id,
+                    "answers": [{
+                        "question": questions[0]["question"],
+                        "selected": ["Stop"],
+                    }],
+                },
+                headers={"X-User-ID": "alice"},
+            )
+        assert response.status_code == 200, response.text
+        assert '"type":"clarification_result"' in response.text
+        assert REPLAN_STOP_NARRATIVE.split(".")[0] in response.text
+        # Abort never recomposes a plan and clears the diverged state (R-2/R-6).
+        assert called["conv"] is False
+        assert PLAN_REGISTRY.get(session_id) is None
+        assert CONFIRMATION_REGISTRY.peek_parked(session_id) is None
+
+    def test_non_replan_clarification_still_resumes_via_kernel(self, monkeypatch):
+        # A genuine agent AskUser clarification (no diverged plan) keeps the
+        # SPEC-080 resume path byte-identical — the re-plan branch never fires.
+        client = _client()
+        session_id = _new_session(client)
+        questions = [{
+            "question": "Which cluster?", "header": "Cluster",
+            "options": [
+                {"label": "prod", "description": "Production"},
+                {"label": "stage", "description": "Staging"},
+            ],
+        }]
+        pending = CONFIRMATION_REGISTRY.register(
+            session_id, "alice", "reply-1", [], 600,
+            park_kind="clarification", questions=questions,
+        )
+        kernel = get_runtime_kernel()
+        resumed: list = []
+
+        async def fake_resume(**kwargs):
+            resumed.append(kwargs)
+            yield {
+                "type": "clarification_result",
+                "clarification_id": pending.confirm_id,
+                "status": "answered",
+                "answers": kwargs["answers"],
+            }
+
+        monkeypatch.setattr(kernel, "resume_clarification", fake_resume)
+        response = client.post(
+            f"/api/v2/sessions/{session_id}/clarification/answer",
+            json={
+                "clarification_id": pending.confirm_id,
+                "answers": [{"question": "Which cluster?", "selected": ["prod"]}],
+            },
+            headers={"X-User-ID": "alice"},
+        )
+        assert response.status_code == 200, response.text
+        assert len(resumed) == 1
 

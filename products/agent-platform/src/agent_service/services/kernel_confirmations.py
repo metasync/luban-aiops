@@ -424,6 +424,90 @@ class ConfirmationCoordinator:
             "questions": questions,
         }
 
+    def build_replan_clarification_frame(
+        self,
+        session_id: str,
+        user_name: str,
+        *,
+        step_index: int,
+        step_intent: str,
+        expected_postcondition: str,
+        observed_evidence: str,
+        turn_index: int = 0,
+        run_id: str | None = None,
+    ) -> dict[str, object] | None:
+        """SPEC-081 R-2: synthesize the deterministic re-plan clarification card.
+
+        The sibling to ``_build_clarification_frame`` for a plan step whose
+        approved execution completed but whose declared post-condition a fresh
+        re-diagnosis did NOT confirm. Unlike the agent-driven ``AskUser`` park,
+        this card is PLATFORM-OWNED and always builds (never model-dependent), so
+        the fail-closed halt is never silent: the divergence evidence rides the
+        question ``context`` and the owner chooses re-plan (compose a NEW plan id
+        with fresh per-step gates) or stop. It registers on the SAME
+        one-per-session clarification slot (``park_kind="clarification"``,
+        owner-answered, read-only — it authorizes and dispatches nothing) and the
+        caller ends the stream on this card (card-as-terminal). ``tool_calls`` is
+        empty: the answer NEVER routes through ``resume_clarification`` (which
+        re-drives a genuinely agent-parked turn) but through the dedicated
+        re-plan handler. Live-only for this increment — no durable record is
+        written, because the in-process ``PLAN_REGISTRY`` correlation the answer
+        needs does not yet survive a restart (durable re-plan persistence rides
+        the abort/expiry increment); with HITL bridging off it returns ``None``
+        exactly like the agent clarification builder.
+        """
+        if self.settings.hitl_confirm_timeout <= 0:
+            return None
+        questions = [
+            {
+                "question": (
+                    f"Step {step_index} ({step_intent}) was approved and executed, "
+                    "but a fresh diagnosis did NOT confirm its expected "
+                    "post-condition. The plan has stopped and no further step will "
+                    "run automatically. How do you want to proceed?"
+                ),
+                "header": "Re-plan"[:CLARIFICATION_HEADER_MAX],
+                "multi_select": False,
+                "context": (
+                    f"Expected: {expected_postcondition}\n"
+                    f"Observed: {observed_evidence}"
+                ),
+                "options": [
+                    {
+                        "label": "Re-plan",
+                        "description": "Compose a new plan from your revised direction",
+                    },
+                    {
+                        "label": "Stop",
+                        "description": "End here and take no further action",
+                    },
+                ],
+            }
+        ]
+        pending = CONFIRMATION_REGISTRY.register(
+            session_id=session_id,
+            user_id=user_name,
+            reply_id="",
+            tool_calls=[],
+            timeout=self.settings.hitl_confirm_timeout,
+            run_id=run_id,
+            park_kind="clarification",
+            questions=questions,
+        )
+        LOGGER.info(
+            "kernel re-plan clarification parked",
+            extra={
+                "session_id": session_id,
+                "clarification_id": pending.confirm_id,
+                "step_index": step_index,
+            },
+        )
+        return {
+            "type": "clarification_request",
+            "clarification_id": pending.confirm_id,
+            "questions": questions,
+        }
+
     @staticmethod
     def _project_ask_user_questions(raw_input: object) -> list[dict[str, object]]:
         """Project an ``AskUser`` call's raw input onto the v14 wire questions.

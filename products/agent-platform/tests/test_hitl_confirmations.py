@@ -1385,6 +1385,43 @@ def test_build_clarification_frame_silent_when_bridging_disabled():
     assert not CONFIRMATION_REGISTRY.is_parked("s1", 600)
 
 
+def test_build_replan_clarification_frame_registers_and_projects_evidence():
+    """SPEC-081 R-2: the deterministic re-plan card is PLATFORM-OWNED (no agent
+    ``AskUser`` event) — it registers a read-only clarification park carrying the
+    divergence evidence in the question context and offers Re-plan/Stop."""
+    kernel = _configured_kernel()
+    frame = kernel.build_replan_clarification_frame(
+        "s1", "alice", step_index=1, step_intent="restart checkout",
+        expected_postcondition="pods Ready",
+        observed_evidence="still CrashLoopBackOff",
+    )
+    assert frame is not None
+    assert frame["type"] == "clarification_request"
+    question = frame["questions"][0]
+    assert question["header"] == "Re-plan"
+    assert "still CrashLoopBackOff" in question["context"]
+    assert "pods Ready" in question["context"]
+    assert {opt["label"] for opt in question["options"]} == {"Re-plan", "Stop"}
+    # Parked on the shared one-per-session clarification slot, read-only: empty
+    # tool_calls, so its answer never re-drives an agent turn.
+    pending = CONFIRMATION_REGISTRY.peek_parked("s1")
+    assert pending is not None
+    assert pending.confirm_id == frame["clarification_id"]
+    assert pending.park_kind == "clarification"
+    assert pending.tool_calls == []
+
+
+def test_build_replan_clarification_frame_silent_when_bridging_disabled():
+    """SPEC-081 R-2: with HITL bridging off the re-plan card cannot park, so the
+    builder returns None and the caller falls back to a plain fail-closed clear."""
+    kernel = _configured_kernel(hitl_confirm_timeout=0)
+    assert kernel.build_replan_clarification_frame(
+        "s1", "alice", step_index=1, step_intent="x",
+        expected_postcondition="y", observed_evidence="z",
+    ) is None
+    assert not CONFIRMATION_REGISTRY.is_parked("s1", 600)
+
+
 def test_resume_clarification_injects_external_execution_result(monkeypatch):
     """SPEC-080 R-2: answering a parked clarification injects an
     ``ExternalExecutionResultEvent`` (one ``ToolResultBlock`` per parked AskUser

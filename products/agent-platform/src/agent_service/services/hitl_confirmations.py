@@ -800,6 +800,19 @@ class ActivePlan:
     # the just-executed park to this plan before chaining step k+1 (R-2). ``None``
     # until the step-1 park records it; a non-plan confirmation never matches.
     parked_confirm_id: str | None = None
+    # SPEC-081 R-2: set when a step's approved execution completed but a fresh
+    # re-diagnosis did NOT confirm its declared post-condition. The plan fails
+    # closed (nothing further stages) but is RETAINED — not cleared — so the
+    # deterministic re-plan clarification can recompose a NEW plan id from this
+    # diagnosis context (``profile`` / ``goal``) when the owner accepts a
+    # revision. A diverged plan never chains another step of the OLD plan.
+    diverged: bool = False
+    # The human-readable divergence evidence carried on the re-plan card.
+    divergence_evidence: str | None = None
+    # The confirm_id of the parked re-plan clarification, so the clarification
+    # answer path can correlate the owner's revision to this diverged plan and
+    # recompose (a genuine agent ``AskUser`` clarification never matches).
+    replan_confirm_id: str | None = None
 
 
 class PlanRegistry:
@@ -856,6 +869,30 @@ class PlanRegistry:
         if active is not None:
             active.parked_step_index = step_index
             active.parked_confirm_id = confirm_id
+
+    def mark_diverged(
+        self,
+        session_id: str,
+        *,
+        evidence: str,
+        replan_confirm_id: str | None,
+    ) -> None:
+        """Transition the active plan to diverged-awaiting-re-plan (R-2).
+
+        Retains ``profile`` / ``goal`` / ``parked_step_index`` so an accepted
+        revision recomposes a NEW plan id from the same diagnosis context, and
+        records the re-plan clarification's ``confirm_id`` so the clarification
+        answer path correlates the owner's revision to THIS plan. The executed
+        step's park is already resolved, so ``parked_confirm_id`` is cleared — a
+        diverged plan never chains another step of the old plan. A no-op when no
+        plan is active.
+        """
+        active = self._by_session.get(session_id)
+        if active is not None:
+            active.diverged = True
+            active.divergence_evidence = evidence
+            active.replan_confirm_id = replan_confirm_id
+            active.parked_confirm_id = None
 
     def clear(self, session_id: str) -> None:
         """Drop the active plan (completion, abort, or expiry — R-6)."""

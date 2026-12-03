@@ -889,6 +889,33 @@ class AgentKernel:
             run_id=run_id,
         )
 
+    def build_replan_clarification_frame(
+        self,
+        session_id: str,
+        user_name: str,
+        *,
+        step_index: int,
+        step_intent: str,
+        expected_postcondition: str,
+        observed_evidence: str,
+        turn_index: int = 0,
+        run_id: str | None = None,
+    ) -> dict[str, object] | None:
+        """SPEC-081 R-2: delegates to ConfirmationCoordinator (the deterministic
+        re-plan clarification park + ``clarification_request`` frame build) after
+        a plan step's post-condition diverged. Public (no leading underscore):
+        reached from the orchestration step loop, not only from TurnStreamer."""
+        return self._confirm.build_replan_clarification_frame(
+            session_id,
+            user_name,
+            step_index=step_index,
+            step_intent=step_intent,
+            expected_postcondition=expected_postcondition,
+            observed_evidence=observed_evidence,
+            turn_index=turn_index,
+            run_id=run_id,
+        )
+
     @staticmethod
     def _extract_browser_element_map(
         evidence_frames: list[dict[str, object]],

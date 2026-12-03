@@ -1272,9 +1272,14 @@ class PlanChainOutcome:
     ``kind`` is one of:
       - ``"staged"``: step k+1 parked; ``frame`` is its confirmation_request card
         (the stream's terminal frame, replacing the buffered message_end).
-      - ``"diverged"``: step k's post-condition was not confirmed; nothing further
-        stages (fail closed) and ``narrative`` carries the divergence evidence for
-        the audit trail and the follow-on re-plan clarification.
+      - ``"diverged"``: step k's post-condition was not confirmed and no re-plan
+        card could park (HITL bridging off); nothing further stages (fail closed),
+        the plan is cleared, and ``narrative`` carries the divergence evidence.
+      - ``"replan"``: step k's post-condition was not confirmed; the plan is
+        RETAINED as diverged and ``frame`` is the deterministic re-plan
+        clarification card (the stream's terminal frame). An accepted revision
+        recomposes a NEW plan id; the caller emits ``frame`` in place of the
+        buffered message_end.
       - ``"complete"``: the final step executed; the plan is finished and cleared.
       - ``"none"``: no correlated active plan step (knob off, single-proposal, a
         non-plan confirmation, or a denial that aborted the plan) — the caller
@@ -1332,6 +1337,10 @@ async def chain_next_plan_step(
 
     active = PLAN_REGISTRY.get(session_id)
     if active is None:
+        return PlanChainOutcome(kind="none")
+    # A diverged plan is awaiting its re-plan clarification answer; it never
+    # chains another step of the OLD plan (R-2 fail-closed).
+    if active.diverged:
         return PlanChainOutcome(kind="none")
     # Correlate: only the plan's own parked step advances the loop. A different
     # confirmation in the session (should not arise under the one-park guard)
@@ -1393,22 +1402,51 @@ async def chain_next_plan_step(
         model_id=model_id,
     )
     if not check.met:
-        # Divergence: fail closed. Nothing further stages; the plan is cleared so
-        # a fresh remediation turn starts a new plan id (R-2/R-6). The re-plan
-        # clarification dialogue carrying this evidence is the follow-on increment.
-        PLAN_REGISTRY.clear(session_id)
+        # Divergence: fail closed (nothing further stages) but RETAIN the plan and
+        # surface the deterministic re-plan clarification carrying this evidence,
+        # so the halt is never silent and the owner can recompose a NEW plan id
+        # (R-2). The card replaces the resume's buffered terminal frame
+        # (card-as-terminal); a parked/approved step is never edited in place.
+        narrative = _divergence_narrative(executed_step, check)
+        frame = kernel.build_replan_clarification_frame(
+            session_id,
+            user_name,
+            step_index=k,
+            step_intent=executed_step.intent,
+            expected_postcondition=executed_step.expected_postcondition,
+            observed_evidence=check.evidence,
+        )
+        if frame is None:
+            # HITL bridging off: no card can park, so fall back to the plain
+            # fail-closed clear — nothing to answer, a fresh turn re-plans.
+            PLAN_REGISTRY.clear(session_id)
+            LOGGER.info(
+                "plan step post-condition not confirmed; failing closed",
+                extra={
+                    "session_id": session_id,
+                    "plan_id": plan.plan_id,
+                    "step_index": k,
+                    "evidence": check.evidence,
+                },
+            )
+            return PlanChainOutcome(kind="diverged", narrative=narrative)
+        PLAN_REGISTRY.mark_diverged(
+            session_id,
+            evidence=narrative,
+            replan_confirm_id=frame.get("clarification_id"),
+        )
         LOGGER.info(
-            "plan step post-condition not confirmed; failing closed",
+            "plan step post-condition not confirmed; failing closed, offering re-plan",
             extra={
                 "session_id": session_id,
                 "plan_id": plan.plan_id,
                 "step_index": k,
                 "evidence": check.evidence,
+                "replan_confirm_id": frame.get("clarification_id"),
             },
         )
         return PlanChainOutcome(
-            kind="diverged",
-            narrative=_divergence_narrative(executed_step, check),
+            kind="replan", frame=frame, narrative=narrative
         )
 
     # Post-condition confirmed: stage step k+1 as a fresh park in this stream.

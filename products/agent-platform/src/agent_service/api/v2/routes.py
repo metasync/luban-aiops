@@ -750,32 +750,14 @@ async def chat_stream(
                 bearer_token=bearer_token,
                 model_id=resolved_model,
             )
-            serving_model = (
-                getattr(result.staging_reply, "effective_model", None)
-                or resolved_model
-            )
-            async for chunk in get_runtime_kernel().fallback_stream(
-                request_id, session.session_id, result.narrative
+            async for frame in _project_remediation_result(
+                get_runtime_kernel(),
+                result,
+                request_id,
+                session.session_id,
+                resolved_model,
             ):
-                # SPEC-024 R-3 / SPEC-071 R-2: attribute the serving model on the
-                # terminal frame, consistent with the unscoped stream_events path
-                # (rides the existing ``model`` field — no schema change).
-                if chunk.get("event") == "message_end":
-                    if result.staging_reply.confirmation_request:
-                        chunk = result.staging_reply.confirmation_request
-                    else:
-                        if result.staging_reply.authorization_required:
-                            challenge = result.staging_reply.authorization_required.model_dump(mode="json")
-                            auth_frame = {"type": "authorization_required",
-                                          "auth_challenge_id": challenge.pop("challenge_id"),
-                                          **challenge}
-                            event = _normalize_stream_event(auth_frame, session.session_id, request_id)
-                            yield f"data: {event.model_dump_json(exclude_none=True)}\n\n"
-                        chunk = {**chunk, "model": serving_model}
-                event = _normalize_stream_event(
-                    chunk, session.session_id, request_id
-                )
-                yield f"data: {event.model_dump_json(exclude_none=True)}\n\n"
+                yield frame
 
         return StreamingResponse(
             _remediation_events(), media_type="text/event-stream"
@@ -895,7 +877,8 @@ async def chat_confirm(
         # park was a plan step whose declared post-condition a fresh re-diagnosis
         # confirms, step k+1's freshly-staged card REPLACES it as the terminal
         # frame (the same card-as-terminal posture as the conversational SSE path
-        # and the in-resume re-park). A non-plan session, a denial, a divergence,
+        # and the in-resume re-park); on divergence the deterministic re-plan
+        # clarification card replaces it instead. A non-plan session, a denial,
         # or the final step yields the buffered frame unchanged (byte-identical
         # to v0.62.x).
         terminal_event: AgentStreamEvent | None = None
@@ -944,7 +927,10 @@ async def chat_confirm(
                 executed_confirm_id=pending.confirm_id,
                 decision=body.decision,
             )
-            if chain.kind == "staged" and chain.frame is not None:
+            # A "staged" outcome carries step k+1's confirmation card; a "replan"
+            # outcome carries the deterministic re-plan clarification card. Either
+            # replaces the buffered terminal frame (card-as-terminal).
+            if chain.frame is not None:
                 event = _normalize_stream_event(
                     chain.frame, session.session_id, request_id
                 )
@@ -1046,6 +1032,76 @@ async def answer_clarification(
         status="answered",
     )
 
+    # SPEC-081 R-2: a re-plan clarification (parked deterministically when a plan
+    # step's post-condition diverged) is answered through this endpoint like any
+    # clarification, but it RESUMES differently: it carries no parked ``AskUser``
+    # tool call, so it never re-drives an agent turn. It recomposes a NEW plan id
+    # from the owner's revision (fresh diagnosis + fresh per-step gates) or stops.
+    # Correlate it to the diverged plan off the in-process PLAN_REGISTRY — a
+    # genuine agent clarification never matches, so it keeps the resume path.
+    from agent_service.services.hitl_confirmations import PLAN_REGISTRY
+
+    diverged_plan = PLAN_REGISTRY.get(session.session_id)
+    is_replan = (
+        diverged_plan is not None
+        and diverged_plan.diverged
+        and diverged_plan.replan_confirm_id == body.clarification_id
+    )
+
+    async def _replan_events(
+        resume_model: str | None,
+    ) -> AsyncIterator[str]:
+        # Mirror the clarification resume's opening frame so the client sees the
+        # answer registered, then free the one-per-session slot BEFORE composing
+        # so the new plan's step-1 park can register (R-2 one-park guard).
+        result_frame = {
+            "type": "clarification_result",
+            "clarification_id": pending.confirm_id,
+            "status": "answered",
+            "answers": answers,
+            "request_id": request_id,
+            "session_id": session.session_id,
+        }
+        event = _normalize_stream_event(
+            result_frame, session.session_id, request_id
+        )
+        yield f"data: {event.model_dump_json(exclude_none=True)}\n\n"
+        registry.resolve(session.session_id, pending.confirm_id)
+        choice, revision = _replan_choice(answers)
+        plan = PLAN_REGISTRY.get(session.session_id)
+        if choice == "stop" or plan is None:
+            # Abort: clear plan state; nothing further stages (R-2/R-6).
+            PLAN_REGISTRY.clear(session.session_id)
+            async for chunk in kernel.fallback_stream(
+                request_id, session.session_id, REPLAN_STOP_NARRATIVE
+            ):
+                stop_event = _normalize_stream_event(
+                    chunk, session.session_id, request_id
+                )
+                yield f"data: {stop_event.model_dump_json(exclude_none=True)}\n\n"
+            return
+        # Accepted revision: recompose a NEW plan id from the owner's revised
+        # direction, superseding the diverged plan. This reuses the fresh-turn
+        # composition verbatim (it arms its own turn context from the bearer
+        # token), registers the new plan, and parks its step 1 as the terminal
+        # card — a parked/approved step of the OLD plan is never edited in place.
+        revised_goal = revision or plan.goal
+        profile = plan.profile
+        PLAN_REGISTRY.clear(session.session_id)
+        result = await run_conversational_remediation(
+            kernel,
+            profile=profile,
+            goal=revised_goal,
+            session_id=session.session_id,
+            user_name=user_id,
+            bearer_token=_bearer_token(authorization),
+            model_id=resume_model,
+        )
+        async for frame in _project_remediation_result(
+            kernel, result, request_id, session.session_id, resume_model
+        ):
+            yield frame
+
     async def _events() -> AsyncIterator[str]:
         # SPEC-071 R-2 / SPEC-024 R-3: the resumed turn reuses the parked turn's
         # routing posture and stays on the model that parked it, exactly as the
@@ -1053,6 +1109,10 @@ async def answer_clarification(
         resume_model, resume_selected_by = _resolve_model(
             None, session.model, kernel.routing_available()
         )
+        if is_replan:
+            async for frame in _replan_events(resume_model):
+                yield frame
+            return
         async for chunk in kernel.resume_clarification(
             session_id=session.session_id,
             pending=pending,
@@ -1355,6 +1415,79 @@ def _normalize_stream_event(
         questions=_coerce_questions(raw.get("questions")),
         answers=_coerce_answers(raw.get("answers")),
     )
+
+
+# SPEC-081 R-2: the terminal narration for an owner who stops a diverged plan
+# instead of accepting a re-plan. No further step stages; an already-executed
+# step's effect remains in place (no cross-step rollback, R-3).
+REPLAN_STOP_NARRATIVE = (
+    "The remediation plan has been stopped. No further step was staged, and any "
+    "already-executed step's effect remains in place. Start a new remediation "
+    "turn to re-plan."
+)
+
+
+async def _project_remediation_result(
+    kernel,
+    result,
+    request_id: str,
+    session_id: str,
+    resolved_model: str | None,
+) -> AsyncIterator[str]:
+    """Project a ``ConversationalRemediationResult`` onto the SSE contract.
+
+    SPEC-078 R-1 / SPEC-081 R-2: the single-voice diagnosis+proposal narrative
+    rides the deterministic ``fallback_stream``, and the parked step card (if any)
+    REPLACES the terminal ``message_end`` (card-as-terminal) so it renders on the
+    owner's session and rides the SPEC-031 approval inbox. Shared by the fresh
+    conversational remediation turn and the re-plan revision answer so both
+    project identically. Never carries a dispatch handle or an ``agent_role``.
+    """
+    # SPEC-024 R-3 / SPEC-071 R-2: attribute the serving model on the terminal
+    # frame, consistent with the unscoped stream_events path (rides the existing
+    # ``model`` field — no schema change).
+    serving_model = (
+        getattr(result.staging_reply, "effective_model", None) or resolved_model
+    )
+    async for chunk in kernel.fallback_stream(
+        request_id, session_id, result.narrative
+    ):
+        if chunk.get("event") == "message_end":
+            if result.staging_reply.confirmation_request:
+                chunk = result.staging_reply.confirmation_request
+            else:
+                if result.staging_reply.authorization_required:
+                    challenge = result.staging_reply.authorization_required.model_dump(mode="json")
+                    auth_frame = {"type": "authorization_required",
+                                  "auth_challenge_id": challenge.pop("challenge_id"),
+                                  **challenge}
+                    event = _normalize_stream_event(auth_frame, session_id, request_id)
+                    yield f"data: {event.model_dump_json(exclude_none=True)}\n\n"
+                chunk = {**chunk, "model": serving_model}
+        event = _normalize_stream_event(chunk, session_id, request_id)
+        yield f"data: {event.model_dump_json(exclude_none=True)}\n\n"
+
+
+def _replan_choice(answers: list[dict]) -> tuple[str, str | None]:
+    """Map a re-plan clarification answer to ``("re-plan"|"stop", revision)``.
+
+    SPEC-081 R-2: the owner picks the ``Re-plan`` option (optionally typing a
+    revised direction in the free-text ``other``) or ``Stop``. Fail-safe: an
+    empty/absent answer, an explicit ``Stop``, or an ambiguous answer aborts —
+    the plan is never recomposed without a clear ``Re-plan`` choice.
+    """
+    if not answers or not isinstance(answers[0], dict):
+        return ("stop", None)
+    first = answers[0]
+    selected = first.get("selected") or []
+    other = first.get("other")
+    revision = other.strip() if isinstance(other, str) and other.strip() else None
+    labels = [str(label).lower() for label in selected]
+    if any("stop" in label for label in labels):
+        return ("stop", None)
+    if any("re-plan" in label for label in labels) or revision is not None:
+        return ("re-plan", revision)
+    return ("stop", None)
 
 
 def _coerce_data_summary(value: object) -> dict[str, object] | None:
