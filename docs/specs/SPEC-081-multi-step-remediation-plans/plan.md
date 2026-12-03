@@ -58,7 +58,8 @@ advisory/re-plan/stage-splitting clarifications reuse the delivered **read-only*
 
 - **affected files:** `products/agent-platform/src/agent_service/services/orchestration.py` (extend
   `run_conversational_remediation(...)` to synthesize a `RemediationPlan` instead of a single
-  proposal); a new kernel-side plan-state holder beside the SPEC-080 `park_kind` slot in
+  proposal, plus the `compose_remediation_candidates(...)` read-only planning seam +
+  `PLAN_PROPOSAL_SCHEMA`); a new kernel-side plan-state holder beside the SPEC-080 `park_kind` slot in
   `services/hitl_confirmations.py`; `products/agent-platform/src/agent_service/schemas/v2.py` (the
   internal plan/step models — **not** wire frames); `services/kernel_confirmations.py`
   (`ConfirmationCoordinator` — park only step 1); runtime settings for
@@ -82,6 +83,14 @@ advisory/re-plan/stage-splitting clarifications reuse the delivered **read-only*
   **advisory** SPEC-080 clarification (revise / reorder / abort) that reuses the delivered read-only
   park and **never authorizes dispatch**. The plan is a proposal artifact only: authoring dispatches
   nothing and parks **only** step 1; the remaining steps live as kernel-side plan state.
+  **Candidate elicitation (operator-ratified 2026-12-03):** because R-1 composes the full 2..N plan
+  **upfront** but the delivered staging seam captures only ONE mutating tool call, the free-form
+  candidates are elicited in a **separate read-only `executor` planning turn**
+  (`compose_remediation_candidates(...)`) that emits the ordered steps as kernel-validated
+  structured output (the SPEC-017 R-2 `response_schema` seam, `PLAN_PROPOSAL_SCHEMA`) over a
+  `::orch::planning` sub-session. It binds `executor` for provenance yet runs `read_only=True` (it
+  can never park or dispatch), and a missing/malformed payload yields no candidates (the tier-3
+  declared step stands); the guardrail package remains the fail-closed authority on each candidate.
 - **alternatives rejected:** runbook-declared-only (my original OQ-1 recommendation) — rejected
   because only two stageable profiles exist today and each declares a single-string
   `remediation_shape`, making a declared-first precedence near-inert (it could never synthesize a
