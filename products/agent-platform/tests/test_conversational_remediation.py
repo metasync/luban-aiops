@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -32,11 +33,23 @@ from agent_service.runtime_settings import RuntimeSettings
 from agent_service.schemas.v2 import EvidenceTurn
 from agent_service.services.agent_role import AgentRole, current_agent_role_value
 from agent_service.services.audit_emitter import build_audit_event
-from agent_service.services.hitl_confirmations import PendingConfirmation
+from agent_service.services.hitl_confirmations import (
+    PLAN_REGISTRY,
+    PendingConfirmation,
+)
 from agent_service.services.orchestration import (
+    DECLARED_STEP_SOURCE,
+    FREEFORM_STEP_SOURCE,
+    PLAN_PROPOSAL_SCHEMA,
     ConversationalRemediationResult,
     DiagnosisResult,
+    FreeFormStepRejected,
+    _resolve_admitted_tools,
     run_conversational_remediation,
+)
+from agent_service.services.plan_context import (
+    PlanStepContext,
+    current_plan_step,
 )
 from agent_service.services.runbooks import get_profile
 
@@ -793,4 +806,309 @@ class TestConversationalAttribution:
         }
         # The role is process-local and restored once the composition unwinds.
         assert current_agent_role_value() is None
+
+
+# ---------------------------------------------------------------------------
+# SPEC-081 Stage 3c: the knob-gated wiring of compose → synthesize →
+# plan-registry → step-1 park into run_conversational_remediation. With the
+# free-form knob OFF (the base-overlay default) the turn stays byte-identical to
+# the delivered SPEC-078 R1 single-proposal path; with it ON a read-only planning
+# turn composes free-form candidates that supersede the single declared step,
+# register an in-flight plan (R-2), and thread Step-1-of-N to the park (R-4).
+# ---------------------------------------------------------------------------
+class _PlanConvCall:
+    def __init__(
+        self,
+        role,
+        session_id,
+        read_only,
+        message,
+        bearer_token,
+        pending,
+        plan_step,
+        response_schema,
+    ):
+        self.role = role
+        self.session_id = session_id
+        self.read_only = read_only
+        self.message = message
+        self.bearer_token = bearer_token
+        self.pending = pending
+        self.plan_step = plan_step
+        self.response_schema = response_schema
+
+
+class PlanningFakeKernel:
+    """Conversational kernel + a read-only planning turn that emits structured
+    free-form candidates (SPEC-081 R-1), capturing the plan-step context bound at
+    the step-1 park (R-4). The planning turn is identified by the
+    ``PLAN_PROPOSAL_SCHEMA`` response schema and never parks (read-only).
+    """
+
+    def __init__(self, settings, plan_steps=None):
+        self.settings = settings
+        self.calls: list[_PlanConvCall] = []
+        self.dispatches: list = []
+        self._plan_steps = list(plan_steps or [])
+
+    async def reply_text(
+        self,
+        *,
+        message,
+        session_id,
+        user_name,
+        bearer_token=None,
+        response_schema=None,
+        model_id=None,
+        read_only=False,
+        routing_allowed=False,
+    ):
+        role = current_agent_role_value()
+        if response_schema is PLAN_PROPOSAL_SCHEMA:
+            self.calls.append(
+                _PlanConvCall(
+                    role, session_id, read_only, message, bearer_token, None,
+                    current_plan_step(), response_schema,
+                )
+            )
+            return BlockingReply("planning", {"steps": list(self._plan_steps)})
+        pending = None
+        if not read_only:
+            pending = PendingConfirmation(
+                confirm_id=f"cf::{session_id}",
+                session_id=session_id,
+                user_id=user_name,
+                reply_id="r1",
+            )
+            pending.staged_by_role = role
+        self.calls.append(
+            _PlanConvCall(
+                role, session_id, read_only, message, bearer_token, pending,
+                current_plan_step(), response_schema,
+            )
+        )
+        verb = "parked" if pending is not None else "observed"
+        return BlockingReply(f"{verb}::{session_id}")
+
+    async def dispatch(self, pending):  # pragma: no cover - staging never calls it
+        self.dispatches.append(pending)
+
+    @property
+    def planning_calls(self):
+        return [c for c in self.calls if c.response_schema is PLAN_PROPOSAL_SCHEMA]
+
+    @property
+    def staging_calls(self):
+        return [c for c in self.calls if c.pending is not None]
+
+
+_DISCOVERED = [
+    {"name": "k8s.restart_deploy", "risk_level": "write"},
+    {"name": "k8s.delete_pod", "risk_level": "write"},
+    {"name": "k8s.get_pod", "risk_level": "read"},
+]
+
+_CANDIDATES = [
+    {
+        "tool_name": "k8s.restart_deploy",
+        "arguments": {"namespace": "prod", "deployment": "checkout"},
+        "intent": "restart the checkout deployment",
+        "expected_postcondition": "checkout pods are Running and Ready",
+    },
+    {
+        "tool_name": "k8s.delete_pod",
+        "arguments": {"namespace": "prod", "pod": "checkout-7d9"},
+        "intent": "delete the crash-looping pod",
+        "expected_postcondition": "a fresh checkout pod reaches Ready",
+    },
+]
+
+
+async def _fake_discover(gateway_url, bearer_token=None):
+    return list(_DISCOVERED)
+
+
+class TestConversationalPlanWiring:
+    @pytest.fixture(autouse=True)
+    def _isolate_plan_registry(self):
+        yield
+        PLAN_REGISTRY._by_session.clear()
+
+    def test_knob_off_stays_byte_identical_single_step(self, monkeypatch):
+        # Default overlay (knob OFF): admitted-tool discovery must not even run,
+        # no planning turn, a tier-3 single declared step, nothing registered, no
+        # plan context on the park, and the byte-identical R1 staging prompt.
+        async def _no_discover(gateway_url, bearer_token=None):
+            raise AssertionError(
+                "admitted-tool discovery must not run with the knob off"
+            )
+
+        monkeypatch.setattr(
+            "agent_service.tools.gateway_tools.discover_tools", _no_discover
+        )
+        profile = get_profile("k8s-pod-degradation")
+        kernel = PlanningFakeKernel(_settings(), plan_steps=_CANDIDATES)
+        result = _run(
+            run_conversational_remediation(
+                kernel,
+                profile=profile,
+                goal="pod is crash-looping",
+                session_id="ses-3c-off",
+                user_name="alice",
+                bearer_token="tok",
+            )
+        )
+        assert kernel.planning_calls == []
+        assert len(kernel.staging_calls) == 1
+        assert kernel.staging_calls[0].plan_step is None
+        assert result.plan is not None
+        assert result.plan.source == DECLARED_STEP_SOURCE
+        assert result.plan.step_count == 1
+        assert PLAN_REGISTRY.get("ses-3c-off") is None
+        assert "ORDERED remediation plan" not in kernel.staging_calls[0].message
+        assert kernel.dispatches == []
+
+    def test_knob_on_composes_registers_and_parks_step_one(self, monkeypatch):
+        monkeypatch.setattr(
+            "agent_service.tools.gateway_tools.discover_tools", _fake_discover
+        )
+        profile = get_profile("k8s-pod-degradation")
+        kernel = PlanningFakeKernel(
+            _settings(remediation_plan_freeform_enabled=True),
+            plan_steps=_CANDIDATES,
+        )
+        result = _run(
+            run_conversational_remediation(
+                kernel,
+                profile=profile,
+                goal="pod is crash-looping",
+                session_id="ses-3c-on",
+                user_name="alice",
+                bearer_token="tok",
+            )
+        )
+        # One read-only planning turn on the derived sub-session, bound executor.
+        assert len(kernel.planning_calls) == 1
+        planning = kernel.planning_calls[0]
+        assert planning.read_only is True
+        assert planning.session_id == "ses-3c-on::orch::planning"
+        assert planning.role == AgentRole.EXECUTOR.value
+        # The free-form plan supersedes the single declared step.
+        assert result.plan.source == FREEFORM_STEP_SOURCE
+        assert result.plan.step_count == 2
+        # R-2: the multi-step plan registered its in-flight state, step 1 parked.
+        active = PLAN_REGISTRY.get("ses-3c-on")
+        assert active is not None
+        assert active.plan.plan_id == result.plan.plan_id
+        assert active.parked_step_index == 1
+        # R-4: the step-1 park carries the Step-1-of-N context.
+        assert len(kernel.staging_calls) == 1
+        staging = kernel.staging_calls[0]
+        assert staging.plan_step == PlanStepContext(
+            plan_id=result.plan.plan_id,
+            step_index=1,
+            step_count=2,
+            plan_summary=result.plan.summary,
+        )
+        # The staging prompt names the composed step-1 tool, so the parked card
+        # matches the registered plan's step 1.
+        assert "k8s.restart_deploy" in staging.message
+        assert "step 1 of an ORDERED remediation plan" in staging.message
+        assert kernel.dispatches == []
+        # The plan-step scope is restored once the turn unwinds.
+        assert current_plan_step() is None
+
+    def test_knob_on_with_no_candidates_falls_back_to_single_step(self, monkeypatch):
+        monkeypatch.setattr(
+            "agent_service.tools.gateway_tools.discover_tools", _fake_discover
+        )
+        profile = get_profile("k8s-pod-degradation")
+        kernel = PlanningFakeKernel(
+            _settings(remediation_plan_freeform_enabled=True), plan_steps=[]
+        )
+        result = _run(
+            run_conversational_remediation(
+                kernel,
+                profile=profile,
+                goal="pod is crash-looping",
+                session_id="ses-3c-empty",
+                user_name="alice",
+                bearer_token="tok",
+            )
+        )
+        # The planning turn ran but composed nothing usable → the tier-3 declared
+        # single step stands and nothing registers (byte-identical park).
+        assert len(kernel.planning_calls) == 1
+        assert result.plan.source == DECLARED_STEP_SOURCE
+        assert result.plan.step_count == 1
+        assert PLAN_REGISTRY.get("ses-3c-empty") is None
+        assert kernel.staging_calls[0].plan_step is None
+
+    def test_non_admitted_candidate_fails_closed_with_zero_parks(self, monkeypatch):
+        monkeypatch.setattr(
+            "agent_service.tools.gateway_tools.discover_tools", _fake_discover
+        )
+        profile = get_profile("k8s-pod-degradation")
+        rogue = [dict(_CANDIDATES[0], tool_name="k8s.exec_shell")]
+        kernel = PlanningFakeKernel(
+            _settings(remediation_plan_freeform_enabled=True), plan_steps=rogue
+        )
+        with pytest.raises(FreeFormStepRejected):
+            _run(
+                run_conversational_remediation(
+                    kernel,
+                    profile=profile,
+                    goal="pod is crash-looping",
+                    session_id="ses-3c-rogue",
+                    user_name="alice",
+                    bearer_token="tok",
+                )
+            )
+        # Fail closed: the read-only planning turn ran, but NOTHING parked, nothing
+        # dispatched, and no plan registered — never a silent declared fallback.
+        assert len(kernel.planning_calls) == 1
+        assert kernel.staging_calls == []
+        assert kernel.dispatches == []
+        assert PLAN_REGISTRY.get("ses-3c-rogue") is None
+
+
+class TestResolveAdmittedTools:
+    """SPEC-081 R-1 Option 1: admitted_tools is the discovered mutating subset
+    (risk_level != read), failing closed to an empty set when there is no gateway,
+    nothing is discovered, or discovery fails."""
+
+    def test_returns_only_mutating_tools(self, monkeypatch):
+        monkeypatch.setattr(
+            "agent_service.tools.gateway_tools.discover_tools", _fake_discover
+        )
+        kernel = SimpleNamespace(
+            settings=SimpleNamespace(tool_gateway_url="http://gw:8080")
+        )
+        admitted = _run(_resolve_admitted_tools(kernel, "tok"))
+        assert admitted == frozenset({"k8s.restart_deploy", "k8s.delete_pod"})
+
+    def test_empty_when_no_gateway_configured(self):
+        # No discovery call is made at all when no gateway URL is configured.
+        kernel = SimpleNamespace(settings=SimpleNamespace(tool_gateway_url=""))
+        assert _run(_resolve_admitted_tools(kernel, "tok")) == frozenset()
+
+    def test_empty_when_discovery_fails(self, monkeypatch):
+        async def _boom(gateway_url, bearer_token=None):
+            raise RuntimeError("gateway down")
+
+        monkeypatch.setattr("agent_service.tools.gateway_tools.discover_tools", _boom)
+        kernel = SimpleNamespace(
+            settings=SimpleNamespace(tool_gateway_url="http://gw:8080")
+        )
+        assert _run(_resolve_admitted_tools(kernel, "tok")) == frozenset()
+
+    def test_empty_when_nothing_discovered(self, monkeypatch):
+        async def _none(gateway_url, bearer_token=None):
+            return []
+
+        monkeypatch.setattr("agent_service.tools.gateway_tools.discover_tools", _none)
+        kernel = SimpleNamespace(
+            settings=SimpleNamespace(tool_gateway_url="http://gw:8080")
+        )
+        assert _run(_resolve_admitted_tools(kernel, "tok")) == frozenset()
 

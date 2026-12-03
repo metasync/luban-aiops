@@ -56,6 +56,10 @@ from agent_service.services.agent_role import (
     agent_role_scope,
     current_agent_role_value,
 )
+from agent_service.services.plan_context import (
+    PlanStepContext,
+    plan_step_scope,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids a runtime cycle
     from agent_service.runtime_kernel import BlockingReply
@@ -318,7 +322,12 @@ async def _synthesize(
 # HITL card. The read-only loop above never dispatches a mutation and never binds
 # this role; staging is a separate, explicitly-triggered step.
 # ---------------------------------------------------------------------------
-def _staging_prompt(goal: str, profile: DiagnosisProfile, diagnosis: str) -> str:
+def _staging_prompt(
+    goal: str,
+    profile: DiagnosisProfile,
+    diagnosis: str,
+    step: RemediationStep | None = None,
+) -> str:
     """Compose the ``executor`` turn that *proposes* one remediation.
 
     The executor proposes; it never dispatches. The kernel parks the proposed
@@ -327,21 +336,55 @@ def _staging_prompt(goal: str, profile: DiagnosisProfile, diagnosis: str) -> str
     at-most-one-dispatch worker (SPEC-037/038/063) — the SPEC-030 self-approval
     block fires unchanged. Autonomous resolve stays deferred (ADR-0017 Decision
     2), so the prompt frames the remediation strictly as a proposal.
+
+    ``step`` is ``None`` on the single-proposal (SPEC-078 R1) path, which keeps
+    this prompt byte-identical. SPEC-081 R-1/R-2 passes the plan's step 1 only
+    when it is a *free-form* step that already names its single admitted tool and
+    bounded arguments, so the executor proposes exactly that call and the parked
+    card matches the registered plan's ``Step 1 of N``.
     """
+    if step is None:
+        return (
+            "You are the executor staging a PROPOSED remediation for human approval.\n"
+            f"Diagnosis goal: {goal}\n"
+            f"Runbook profile: {profile.name}\n"
+            f"Proposed remediation shape: {profile.remediation_shape}\n"
+            f"Diagnosis:\n{diagnosis}\n"
+            "Propose the single mutating action that would remediate this. You cannot "
+            "and must not dispatch it yourself: the proposal parks on a human-approval "
+            "card, and only a distinct human approver (never you, never the original "
+            "requester) may authorize execution. To stage an actionable proposal, "
+            "submit the single mutating tool call: the runtime intercepts it BEFORE "
+            "execution and creates the approval card. Prose alone does not stage a "
+            "proposal. If evidence or target details are missing, explain the limitation "
+            "instead of inventing a target or claiming a card was created."
+        )
+    arguments = (
+        ", ".join(
+            f"{key}={value!r}" for key, value in (step.arguments or {}).items()
+        )
+        or "(none)"
+    )
     return (
-        "You are the executor staging a PROPOSED remediation for human approval.\n"
+        "You are the executor staging step "
+        f"{step.step_index} of an ORDERED remediation plan for human approval.\n"
         f"Diagnosis goal: {goal}\n"
         f"Runbook profile: {profile.name}\n"
-        f"Proposed remediation shape: {profile.remediation_shape}\n"
         f"Diagnosis:\n{diagnosis}\n"
-        "Propose the single mutating action that would remediate this. You cannot "
-        "and must not dispatch it yourself: the proposal parks on a human-approval "
-        "card, and only a distinct human approver (never you, never the original "
-        "requester) may authorize execution. To stage an actionable proposal, "
-        "submit the single mutating tool call: the runtime intercepts it BEFORE "
-        "execution and creates the approval card. Prose alone does not stage a "
-        "proposal. If evidence or target details are missing, explain the limitation "
-        "instead of inventing a target or claiming a card was created."
+        f"Step intent: {step.intent}\n"
+        "Propose EXACTLY this single remediation call and no other: "
+        f"{step.tool_name}({arguments}).\n"
+        "Expected post-condition (the follow-up re-diagnosis confirms it): "
+        f"{step.expected_postcondition}\n"
+        "You cannot and must not dispatch it yourself: the proposal parks on a "
+        "human-approval card, and only a distinct human approver (never you, never "
+        "the original requester) may authorize execution. Submit the single mutating "
+        "tool call above: the runtime intercepts it BEFORE execution and creates the "
+        "approval card. Prose alone does not stage a proposal. Do NOT chain any "
+        "further call in this turn — the remaining plan steps are staged one at a "
+        "time, each for its own distinct-human decision, only after this step's "
+        "approved execution and a fresh read-only re-diagnosis confirm its "
+        "post-condition. Never echo a secret value."
     )
 
 
@@ -412,6 +455,7 @@ async def stage_remediation(
     user_name: str,
     bearer_token: str | None,
     model_id: str | None = None,
+    step: RemediationStep | None = None,
 ):
     """Stage a proposed remediation as an ``executor`` onto the existing HITL card.
 
@@ -451,7 +495,7 @@ async def stage_remediation(
         # still runs per tool call on the human axis.
         _enforce_staging_role_axis()
         reply = await kernel.reply_text(
-            message=_staging_prompt(goal, profile, diagnosis),
+            message=_staging_prompt(goal, profile, diagnosis, step),
             # A confirmation must belong to a real owner session so the
             # existing pending lookup, inbox, resume, and deletion can reach it.
             session_id=session_id,
@@ -487,6 +531,12 @@ class ConversationalRemediationResult:
 
     diagnosis: DiagnosisResult
     staging_reply: BlockingReply
+    #: The ordered plan this turn synthesized (SPEC-081 R-1). ``None`` only when
+    #: the profile is diagnosis-only (which fails closed before this is built);
+    #: a single-step plan carries the byte-identical R1 proposal, a multi-step
+    #: plan the free-form composition. Display/correlation only — never a wire
+    #: field and never a dispatch handle.
+    plan: RemediationPlan | None = None
 
     @property
     def narrative(self) -> str:
@@ -557,22 +607,95 @@ async def run_conversational_remediation(
         bearer_token=bearer_token,
         model_id=model_id,
     )
+    # SPEC-081 R-1: synthesize the ordered plan for this turn. With the free-form
+    # knob OFF (the base-overlay default) no candidates are elicited, so the plan
+    # is the tier-3 single declared step and the staging turn below is
+    # byte-identical to the delivered SPEC-078 R1 path. With the knob ON, a
+    # read-only planning turn composes free-form candidates that supersede the
+    # single declared step for this stageable profile; a guardrail violation
+    # raises FreeFormStepRejected and fails closed with ZERO parks (nothing below
+    # runs — no plan is registered and no card is staged).
+    settings = getattr(kernel, "settings", None)
+    freeform_enabled = bool(
+        getattr(settings, "remediation_plan_freeform_enabled", False)
+    )
+    admitted_tools: frozenset[str] = frozenset()
+    candidates: Sequence[dict] = ()
+    if freeform_enabled:
+        admitted_tools = await _resolve_admitted_tools(kernel, bearer_token)
+        candidates = await compose_remediation_candidates(
+            kernel,
+            profile=profile,
+            goal=goal,
+            diagnosis=diagnosis.diagnosis,
+            admitted_tools=admitted_tools,
+            session_id=session_id,
+            user_name=user_name,
+            bearer_token=bearer_token,
+            model_id=model_id,
+        )
+    plan = synthesize_remediation_plan(
+        profile=profile,
+        diagnosis=diagnosis,
+        admitted_tools=admitted_tools,
+        freeform_enabled=freeform_enabled,
+        freeform_candidates=candidates,
+    )
+    # A MULTI-step plan registers its in-flight state (R-2, at most one active
+    # plan per session) and threads the Step-1-of-N context to the step-1 park
+    # (R-4). A single-step plan does neither, so its park stays byte-identical to
+    # v0.62.x (no plan context, no plan fields on the frame or the durable card).
+    first_step = plan.steps[0] if plan is not None else None
+    plan_step = None
+    if plan is not None and plan.step_count >= 2:
+        # Deferred import: hitl_confirmations holds a TYPE_CHECKING-only edge into
+        # this module, so importing its singleton at module load would be safe but
+        # a function-local import mirrors the existing cycle-avoidance there.
+        from agent_service.services.hitl_confirmations import PLAN_REGISTRY
+
+        PLAN_REGISTRY.start(
+            session_id,
+            plan=plan,
+            profile=profile,
+            goal=goal,
+            parked_step_index=1,
+        )
+        plan_step = PlanStepContext(
+            plan_id=plan.plan_id,
+            step_index=1,
+            step_count=plan.step_count,
+            plan_summary=plan.summary,
+        )
+    # Only a free-form step 1 (which already names its single admitted tool and
+    # bounded arguments) shapes the staging prompt; a declared step leaves it
+    # byte-identical so the executor proposes the concrete call exactly as in R1.
+    staging_step = (
+        first_step
+        if first_step is not None
+        and first_step.source == FREEFORM_STEP_SOURCE
+        and first_step.tool_name
+        else None
+    )
     # The delivered staging trigger binds EXECUTOR internally, parks the single
     # proposed mutating call on the existing HITL card (staged_by_role="executor"),
-    # and returns that turn's BlockingReply unchanged — never a dispatch.
-    staging_reply = await stage_remediation(
-        kernel,
-        profile=profile,
-        goal=goal,
-        diagnosis=diagnosis.diagnosis,
-        session_id=session_id,
-        user_name=user_name,
-        bearer_token=bearer_token,
-        model_id=model_id,
-    )
+    # and returns that turn's BlockingReply unchanged — never a dispatch. The
+    # plan-step scope threads Step-1-of-N to that park (None ⇒ byte-identical).
+    with plan_step_scope(plan_step):
+        staging_reply = await stage_remediation(
+            kernel,
+            profile=profile,
+            goal=goal,
+            diagnosis=diagnosis.diagnosis,
+            session_id=session_id,
+            user_name=user_name,
+            bearer_token=bearer_token,
+            model_id=model_id,
+            step=staging_step,
+        )
     return ConversationalRemediationResult(
         diagnosis=diagnosis,
         staging_reply=staging_reply,
+        plan=plan,
     )
 
 
@@ -999,3 +1122,39 @@ async def compose_remediation_candidates(
         )
     _content, structured = reply
     return _extract_candidates(structured)
+
+
+async def _resolve_admitted_tools(
+    kernel, bearer_token: str | None
+) -> frozenset[str]:
+    """The deny-by-default mutating-tool allowlist a free-form step may name.
+
+    SPEC-081 R-1, operator-ratified 2026-12-03 (Option 1): derive it from the SAME
+    discovered gateway definitions the executor toolkit is built from — the
+    mutating subset (``risk_level != "read"``, the complement of the kernel's
+    ``_filter_read_only``). This is the real deny-by-default edge: the tool-gateway
+    ``evaluate()`` still re-checks each tool per step at dispatch (R-5), so the
+    allowlist needs no separate config and cannot drift from what this token can
+    actually stage. Returns an empty set when no gateway is configured, nothing is
+    discovered, or discovery fails — which fails every free-form candidate closed
+    (``tool_not_admitted``) rather than widening the plan.
+    """
+    settings = getattr(kernel, "settings", None)
+    url = getattr(settings, "tool_gateway_url", None)
+    if not url:
+        return frozenset()
+    from agent_service.tools.gateway_tools import discover_tools
+
+    try:
+        definitions = await discover_tools(url, bearer_token)
+    except Exception as exc:  # pragma: no cover - a discovery failure fails closed
+        LOGGER.warning("admitted-tool discovery failed; failing closed: %s", exc)
+        return frozenset()
+    if not definitions:
+        return frozenset()
+    return frozenset(
+        str(definition["name"])
+        for definition in definitions
+        if definition.get("name")
+        and definition.get("risk_level", "read") != "read"
+    )
