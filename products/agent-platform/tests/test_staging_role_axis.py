@@ -42,13 +42,27 @@ from agent_service.services.agent_role import (
     agent_role_scope,
     current_agent_role_value,
 )
-from agent_service.services.hitl_confirmations import PendingConfirmation
+from agent_service.services.hitl_confirmations import PLAN_REGISTRY, PendingConfirmation
 from agent_service.services.orchestration import (
     _STAGING_AGENT_ROLES,
     AgentRoleAxisDenial,
     DiagnosisProfile,
     _enforce_staging_role_axis,
+    chain_next_plan_step,
+    run_conversational_remediation,
     stage_remediation,
+)
+from agent_service.services.runbooks import get_profile
+
+# The SPEC-081 R-2 plan-chain harness — the full compose → stage-step-1 →
+# re-diagnose → stage-step-2 lifecycle kernel plus the free-form candidates and
+# the gateway-discovery stub — lives with the conversational-remediation tests.
+# R-5 reuses it verbatim (the established cross-test-import pattern) to drive the
+# two-step plan the per-step axis must fire on; nothing here re-implements it.
+from test_conversational_remediation import (
+    ChainingFakeKernel,
+    _CANDIDATES,
+    _fake_discover,
 )
 
 _ROOT = Path(__file__).resolve().parents[3]
@@ -305,3 +319,191 @@ class TestStagingRolesPinnedToCanonicalBundle:
                 assert role.value in _STAGING_AGENT_ROLES
             else:
                 assert role.value not in _STAGING_AGENT_ROLES
+
+
+# ---------------------------------------------------------------------------
+# SPEC-081 R-5: the SAME in-process axis fires PER STEP on the multi-step plan
+# path. A plan never inherits a prior step's authorization — the role-axis
+# evaluation count equals the staged-step count, each step stages its OWN tool
+# name, the role stays off the wire on every step, and a step-2 denial fails
+# closed at step-2 staging with step 1 unaffected. The mechanism is reused
+# verbatim (no new mutation-path code): both the step-1 composition seam
+# (``run_conversational_remediation``) and the step-k+1 chain seam
+# (``chain_next_plan_step``) stage through ``stage_remediation``, which binds
+# EXECUTOR and calls ``_enforce_staging_role_axis()`` before any park.
+# ---------------------------------------------------------------------------
+class TestPerStepRoleAxisOnPlanPath:
+    @pytest.fixture(autouse=True)
+    def _isolate_plan_registry(self):
+        yield
+        PLAN_REGISTRY._by_session.clear()
+
+    def _counting_axis(self, monkeypatch):
+        """Wrap the real axis with a counter that PRESERVES its enforcement (it
+        still fails closed for a non-executor), so the count reflects genuine
+        per-step evaluations rather than a stub that always passes."""
+        real = orchestration._enforce_staging_role_axis
+        seen: list = []
+
+        def _counting():
+            role = real()
+            seen.append(role)
+            return role
+
+        monkeypatch.setattr(
+            orchestration, "_enforce_staging_role_axis", _counting
+        )
+        return seen
+
+    def _plan_kernel(self):
+        return ChainingFakeKernel(
+            _settings(remediation_plan_freeform_enabled=True),
+            plan_steps=_CANDIDATES,
+            postcondition_met=True,
+        )
+
+    def _drive_two_step_plan(self, monkeypatch, kernel, session):
+        """Compose + stage step 1 (the real conversational seam), then chain +
+        stage step 2 (the real confirm-resume seam) — both via the delivered
+        entry points, so the axis fires exactly where production fires it."""
+        monkeypatch.setattr(
+            "agent_service.tools.gateway_tools.discover_tools", _fake_discover
+        )
+        result = _run(
+            run_conversational_remediation(
+                kernel,
+                profile=get_profile("k8s-pod-degradation"),
+                goal="pod is crash-looping",
+                session_id=session,
+                user_name="alice",
+                bearer_token="tok",
+            )
+        )
+        step1_confirm_id = PLAN_REGISTRY.get(session).parked_confirm_id
+        outcome = _run(
+            chain_next_plan_step(
+                kernel, session_id=session, user_name="alice",
+                bearer_token="tok", model_id=None,
+                executed_confirm_id=step1_confirm_id, decision="approve",
+            )
+        )
+        return result, outcome
+
+    def test_axis_evaluation_count_equals_staged_step_count(self, monkeypatch):
+        # R-5 headline acceptance: a two-step plan fires the in-process axis
+        # exactly TWICE — once per staged step — never once for the whole plan
+        # (the rejected alternative that would let step k inherit step 1's
+        # authorization). The count equals the staged-step count.
+        seen = self._counting_axis(monkeypatch)
+        kernel = self._plan_kernel()
+        _result, outcome = self._drive_two_step_plan(
+            monkeypatch, kernel, "ses-r5-count"
+        )
+        assert outcome.kind == "staged"
+        # Two distinct parks (step 1 + step 2), nothing ever dispatched.
+        assert len(kernel.staging_calls) == 2
+        assert kernel.dispatches == []
+        assert seen == ["executor", "executor"]
+        assert len(seen) == len(kernel.staging_calls) == 2
+
+    def test_each_step_stages_its_own_tool_name_never_inherits(self, monkeypatch):
+        # The unchanged gateway remediate:stage evaluation rides each step's OWN
+        # tool name: step 1 proposes k8s.restart_deploy and step 2 proposes
+        # k8s.delete_pod, so the gateway re-evaluates per step on the step's own
+        # tool and a plan never inherits a prior step's authorization.
+        self._counting_axis(monkeypatch)
+        kernel = self._plan_kernel()
+        self._drive_two_step_plan(monkeypatch, kernel, "ses-r5-tools")
+        step1, step2 = kernel.staging_calls
+        assert "k8s.restart_deploy" in step1.message
+        assert "k8s.delete_pod" not in step1.message
+        assert "k8s.delete_pod" in step2.message
+        assert "k8s.restart_deploy" not in step2.message
+        # Each park carries its own Step-i-of-N context (R-4), never a shared one.
+        assert step1.plan_step.step_index == 1
+        assert step2.plan_step.step_index == 2
+
+    def test_role_never_crosses_the_wire_on_any_step(self, monkeypatch):
+        # SPEC-073 R-3, per step: the role is bound in-process at each seam and
+        # restored once the plan unwinds — it is never a reply_text argument. The
+        # kernel's reply_text has a FIXED signature with no ``agent_role`` param,
+        # so a smuggled role kwarg would raise TypeError and fail this test; the
+        # source-level no-``agent_role=`` guard lives above (single seam, both
+        # steps route through it).
+        self._counting_axis(monkeypatch)
+        kernel = self._plan_kernel()
+        self._drive_two_step_plan(monkeypatch, kernel, "ses-r5-wire")
+        assert [c.role for c in kernel.staging_calls] == ["executor", "executor"]
+        # The staged_by_role provenance rides the park, and the process-local
+        # contextvar is restored to None once the two-step plan unwinds.
+        assert all(
+            c.pending.staged_by_role == "executor" for c in kernel.staging_calls
+        )
+        assert current_agent_role_value() is None
+
+    def test_step_two_axis_denial_fails_closed_step_one_unaffected(self, monkeypatch):
+        # R-5 scenario acceptance: a plan whose step 2 names a tool the bound role
+        # may not stage fails closed AT STEP-2 STAGING — mirroring the single-step
+        # posture in TestAxisWiredAtStagingSeam above (the axis denial propagates,
+        # parking nothing) rather than being swallowed. Step 1's park stands, step
+        # 2 stages nothing, nothing dispatches, and the plan never advances.
+        real = orchestration._enforce_staging_role_axis
+        calls = {"n": 0}
+
+        def _deny_second():
+            calls["n"] += 1
+            if calls["n"] >= 2:
+                # Simulate step 2's own tool falling outside the bound role's
+                # staging authority: the per-step gate denies independently, never
+                # inheriting step 1's pass.
+                raise AgentRoleAxisDenial("executor")
+            return real()
+
+        monkeypatch.setattr(
+            orchestration, "_enforce_staging_role_axis", _deny_second
+        )
+        monkeypatch.setattr(
+            "agent_service.tools.gateway_tools.discover_tools", _fake_discover
+        )
+        kernel = self._plan_kernel()
+        # Step 1 stages fine (the axis passes the first time).
+        _run(
+            run_conversational_remediation(
+                kernel,
+                profile=get_profile("k8s-pod-degradation"),
+                goal="pod is crash-looping",
+                session_id="ses-r5-deny",
+                user_name="alice",
+                bearer_token="tok",
+            )
+        )
+        assert len(kernel.staging_calls) == 1
+        step1_confirm_id = PLAN_REGISTRY.get("ses-r5-deny").parked_confirm_id
+        # Step 2's staging denies: the chain propagates the fail-closed denial.
+        with pytest.raises(AgentRoleAxisDenial):
+            _run(
+                chain_next_plan_step(
+                    kernel, session_id="ses-r5-deny", user_name="alice",
+                    bearer_token="tok", model_id=None,
+                    executed_confirm_id=step1_confirm_id, decision="approve",
+                )
+            )
+        # Step 1 unaffected: still exactly one park, nothing dispatched, and the
+        # plan never advanced to a step-2 park slot.
+        assert len(kernel.staging_calls) == 1
+        assert kernel.dispatches == []
+        active = PLAN_REGISTRY.get("ses-r5-deny")
+        assert active.parked_step_index == 1
+        assert active.parked_confirm_id == step1_confirm_id
+
+    def test_both_plan_staging_seams_route_through_stage_remediation(self):
+        # Structural complement to the runtime count: BOTH the step-1 composition
+        # seam and the step-k+1 chain seam stage through ``stage_remediation``
+        # (the single axis-firing seam), so the per-step axis cannot be bypassed
+        # on either seam without this test failing — and ``stage_remediation``
+        # itself still calls the axis.
+        assert "stage_remediation(" in inspect.getsource(
+            run_conversational_remediation
+        )
+        assert "stage_remediation(" in inspect.getsource(chain_next_plan_step)
+        assert "_enforce_staging_role_axis()" in inspect.getsource(stage_remediation)

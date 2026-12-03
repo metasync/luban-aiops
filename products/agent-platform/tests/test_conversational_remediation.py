@@ -1124,11 +1124,14 @@ class TestResolveAdmittedTools:
 class ChainingFakeKernel:
     """Fake kernel for the SPEC-081 R-2 just-in-time loop.
 
-    Handles the read-only post-condition check (``POSTCONDITION_SCHEMA``) with a
-    configurable verdict, the re-diagnosis read turns (generic observed text), and
-    the step k+1 staging park. Each park gets a UNIQUE confirm_id and carries the
-    bound plan-step context on its ``confirmation_request`` frame exactly as the
-    real ``_build_confirmation_frame`` does (R-4), so the chain can correlate and
+    Handles the read-only free-form planning turn (``PLAN_PROPOSAL_SCHEMA``, so
+    the full compose → stage-step-1 → re-diagnose → stage-step-2 lifecycle can
+    run off one kernel), the read-only post-condition check
+    (``POSTCONDITION_SCHEMA``) with a configurable verdict, the re-diagnosis read
+    turns (generic observed text), and each staging park. Every park gets a
+    UNIQUE confirm_id and carries the bound plan-step context on its
+    ``confirmation_request`` frame exactly as the real
+    ``_build_confirmation_frame`` does (R-4), so the chain can correlate and
     advance the registry. Nothing ever dispatches.
     """
 
@@ -1139,6 +1142,7 @@ class ChainingFakeKernel:
         postcondition_met=True,
         postcondition_evidence="observed healthy",
         postcondition_valid=True,
+        plan_steps=None,
     ):
         self.settings = settings
         self.calls: list[_PlanConvCall] = []
@@ -1148,6 +1152,7 @@ class ChainingFakeKernel:
         self._pc_valid = postcondition_valid
         self._park_seq = 0
         self.replan_frames: list[dict] = []
+        self._plan_steps = list(plan_steps or [])
 
     def build_replan_clarification_frame(
         self,
@@ -1216,6 +1221,18 @@ class ChainingFakeKernel:
         routing_allowed=False,
     ):
         role = current_agent_role_value()
+        if response_schema is PLAN_PROPOSAL_SCHEMA:
+            # The read-only free-form planning turn (SPEC-081 R-1): emits the
+            # composed candidates and never parks. Bound executor at composition,
+            # but the in-process staging axis fires only in stage_remediation, so
+            # this turn does NOT count toward the per-step role-axis total (R-5).
+            self.calls.append(
+                _PlanConvCall(
+                    role, session_id, read_only, message, bearer_token, None,
+                    current_plan_step(), response_schema,
+                )
+            )
+            return BlockingReply("planning", {"steps": list(self._plan_steps)})
         if response_schema is POSTCONDITION_SCHEMA:
             self.calls.append(
                 _PlanConvCall(
