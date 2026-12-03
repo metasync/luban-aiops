@@ -41,11 +41,16 @@ from agent_service.services.orchestration import (
     DECLARED_STEP_SOURCE,
     FREEFORM_STEP_SOURCE,
     PLAN_PROPOSAL_SCHEMA,
+    POSTCONDITION_SCHEMA,
     ConversationalRemediationResult,
     DiagnosisResult,
     FreeFormStepRejected,
+    RemediationPlan,
+    RemediationStep,
     _resolve_admitted_tools,
+    chain_next_plan_step,
     run_conversational_remediation,
+    verify_step_postcondition,
 )
 from agent_service.services.plan_context import (
     PlanStepContext,
@@ -1111,4 +1116,309 @@ class TestResolveAdmittedTools:
             settings=SimpleNamespace(tool_gateway_url="http://gw:8080")
         )
         assert _run(_resolve_admitted_tools(kernel, "tok")) == frozenset()
+
+
+class ChainingFakeKernel:
+    """Fake kernel for the SPEC-081 R-2 just-in-time loop.
+
+    Handles the read-only post-condition check (``POSTCONDITION_SCHEMA``) with a
+    configurable verdict, the re-diagnosis read turns (generic observed text), and
+    the step k+1 staging park. Each park gets a UNIQUE confirm_id and carries the
+    bound plan-step context on its ``confirmation_request`` frame exactly as the
+    real ``_build_confirmation_frame`` does (R-4), so the chain can correlate and
+    advance the registry. Nothing ever dispatches.
+    """
+
+    def __init__(
+        self,
+        settings,
+        *,
+        postcondition_met=True,
+        postcondition_evidence="observed healthy",
+        postcondition_valid=True,
+    ):
+        self.settings = settings
+        self.calls: list[_PlanConvCall] = []
+        self.dispatches: list = []
+        self._pc_met = postcondition_met
+        self._pc_evidence = postcondition_evidence
+        self._pc_valid = postcondition_valid
+        self._park_seq = 0
+
+    async def reply_text(
+        self,
+        *,
+        message,
+        session_id,
+        user_name,
+        bearer_token=None,
+        response_schema=None,
+        model_id=None,
+        read_only=False,
+        routing_allowed=False,
+    ):
+        role = current_agent_role_value()
+        if response_schema is POSTCONDITION_SCHEMA:
+            self.calls.append(
+                _PlanConvCall(
+                    role, session_id, read_only, message, bearer_token, None,
+                    current_plan_step(), response_schema,
+                )
+            )
+            structured = (
+                {"met": self._pc_met, "evidence": self._pc_evidence}
+                if self._pc_valid
+                else None
+            )
+            return BlockingReply("postcheck", structured)
+        pending = None
+        frame = None
+        if not read_only:
+            self._park_seq += 1
+            confirm_id = f"cf::{session_id}::{self._park_seq}"
+            pending = PendingConfirmation(
+                confirm_id=confirm_id,
+                session_id=session_id,
+                user_id=user_name,
+                reply_id="r1",
+            )
+            pending.staged_by_role = role
+            ps = current_plan_step()
+            frame = {
+                "type": "confirmation_request",
+                "confirm_id": confirm_id,
+                "message": "Approve this step?",
+            }
+            if ps is not None:
+                frame.update(
+                    {
+                        "plan_id": ps.plan_id,
+                        "step_index": ps.step_index,
+                        "step_count": ps.step_count,
+                        "plan_summary": ps.plan_summary,
+                    }
+                )
+        self.calls.append(
+            _PlanConvCall(
+                role, session_id, read_only, message, bearer_token, pending,
+                current_plan_step(), response_schema,
+            )
+        )
+        verb = "parked" if pending is not None else "observed"
+        return BlockingReply(f"{verb}::{session_id}", confirmation_request=frame)
+
+    async def dispatch(self, pending):  # pragma: no cover - staging never dispatches
+        self.dispatches.append(pending)
+
+    @property
+    def postcheck_calls(self):
+        return [c for c in self.calls if c.response_schema is POSTCONDITION_SCHEMA]
+
+    @property
+    def staging_calls(self):
+        return [c for c in self.calls if c.pending is not None]
+
+
+def _two_step_plan(plan_id="plan-chain") -> RemediationPlan:
+    """A two-step free-form plan mirroring the composed _CANDIDATES."""
+    step1 = RemediationStep(
+        step_index=1,
+        intent="restart the checkout deployment",
+        expected_postcondition="checkout pods are Running and Ready",
+        source=FREEFORM_STEP_SOURCE,
+        tool_name="k8s.restart_deploy",
+        arguments={"namespace": "prod", "deployment": "checkout"},
+    )
+    step2 = RemediationStep(
+        step_index=2,
+        intent="delete the crash-looping pod",
+        expected_postcondition="a fresh checkout pod reaches Ready",
+        source=FREEFORM_STEP_SOURCE,
+        tool_name="k8s.delete_pod",
+        arguments={"namespace": "prod", "pod": "checkout-7d9"},
+    )
+    return RemediationPlan(
+        plan_id=plan_id,
+        summary="restart the deployment then delete the bad pod",
+        steps=(step1, step2),
+        source=FREEFORM_STEP_SOURCE,
+    )
+
+
+class TestVerifyStepPostcondition:
+    """SPEC-081 R-2: the read-only structured turn that judges step k's effect."""
+
+    def test_confirmed_postcondition_returns_met(self):
+        kernel = ChainingFakeKernel(
+            _settings(), postcondition_met=True, postcondition_evidence="pods Ready"
+        )
+        step = _two_step_plan().steps[0]
+        check = _run(
+            verify_step_postcondition(
+                kernel, diagnosis="all healthy", step=step,
+                session_id="ses-pc", user_name="alice", bearer_token="tok",
+            )
+        )
+        assert check.met is True
+        assert check.evidence == "pods Ready"
+        # ONE read-only orchestrator turn on the derived postcheck sub-session.
+        assert len(kernel.postcheck_calls) == 1
+        call = kernel.postcheck_calls[0]
+        assert call.read_only is True
+        assert call.session_id == "ses-pc::orch::postcheck"
+        assert call.role == AgentRole.ORCHESTRATOR.value
+
+    def test_unconfirmed_postcondition_returns_not_met(self):
+        kernel = ChainingFakeKernel(
+            _settings(), postcondition_met=False,
+            postcondition_evidence="pod still CrashLoopBackOff",
+        )
+        step = _two_step_plan().steps[0]
+        check = _run(
+            verify_step_postcondition(
+                kernel, diagnosis="still failing", step=step,
+                session_id="ses-pc", user_name="alice", bearer_token="tok",
+            )
+        )
+        assert check.met is False
+        assert "CrashLoopBackOff" in check.evidence
+
+    def test_missing_verdict_fails_closed(self):
+        # A turn that produces no structured verdict fails closed to met=False,
+        # so step k+1 never stages on an unconfirmed post-condition.
+        kernel = ChainingFakeKernel(_settings(), postcondition_valid=False)
+        step = _two_step_plan().steps[0]
+        check = _run(
+            verify_step_postcondition(
+                kernel, diagnosis="ambiguous", step=step,
+                session_id="ses-pc", user_name="alice", bearer_token="tok",
+            )
+        )
+        assert check.met is False
+
+
+class TestChainNextPlanStep:
+    """SPEC-081 R-2/R-3/R-6: the just-in-time loop advance after step k executes."""
+
+    @pytest.fixture(autouse=True)
+    def _isolate_plan_registry(self):
+        yield
+        PLAN_REGISTRY._by_session.clear()
+
+    def _register(self, session="ses-chain", parked_index=1, confirm_id="cf1"):
+        profile = get_profile("k8s-pod-degradation")
+        plan = _two_step_plan()
+        PLAN_REGISTRY.start(
+            session, plan=plan, profile=profile, goal="fix checkout",
+            parked_step_index=parked_index,
+        )
+        PLAN_REGISTRY.set_parked_step(session, parked_index, confirm_id=confirm_id)
+        return profile, plan
+
+    def _chain(self, kernel, session="ses-chain", confirm_id="cf1", decision="approve"):
+        return _run(
+            chain_next_plan_step(
+                kernel, session_id=session, user_name="alice", bearer_token="tok",
+                model_id=None, executed_confirm_id=confirm_id, decision=decision,
+            )
+        )
+
+    def test_confirmed_postcondition_stages_next_step_in_place(self):
+        self._register()
+        kernel = ChainingFakeKernel(_settings(), postcondition_met=True)
+        outcome = self._chain(kernel)
+        assert outcome.kind == "staged"
+        assert outcome.frame is not None
+        # Step 2 parks as a NEW card carrying its own Step-2-of-2 context (R-4).
+        assert outcome.frame["step_index"] == 2
+        assert outcome.frame["step_count"] == 2
+        assert outcome.frame["plan_id"] == "plan-chain"
+        # Exactly one new park (step 2); the post-condition check ran once; no dispatch.
+        assert len(kernel.staging_calls) == 1
+        assert len(kernel.postcheck_calls) == 1
+        assert kernel.dispatches == []
+        # The staging prompt names step 2's own tool, never step 1's.
+        assert "k8s.delete_pod" in kernel.staging_calls[0].message
+        assert "k8s.restart_deploy" not in kernel.staging_calls[0].message
+        # The registry advanced to step 2 with the freshly-parked confirm_id.
+        active = PLAN_REGISTRY.get("ses-chain")
+        assert active.parked_step_index == 2
+        assert active.parked_confirm_id == outcome.frame["confirm_id"]
+        assert active.parked_confirm_id != "cf1"
+
+    def test_divergence_fails_closed_clears_plan_and_stages_nothing(self):
+        self._register()
+        kernel = ChainingFakeKernel(
+            _settings(), postcondition_met=False,
+            postcondition_evidence="pod still CrashLoopBackOff",
+        )
+        outcome = self._chain(kernel)
+        assert outcome.kind == "diverged"
+        # The divergence narrative carries the evidence (audit + the follow-on
+        # re-plan clarification); nothing further stages and the plan is cleared.
+        assert "CrashLoopBackOff" in outcome.narrative
+        assert kernel.staging_calls == []
+        assert kernel.dispatches == []
+        assert PLAN_REGISTRY.get("ses-chain") is None
+
+    def test_final_step_completes_and_clears_plan(self):
+        self._register(parked_index=2, confirm_id="cf2")
+        kernel = ChainingFakeKernel(_settings())
+        outcome = self._chain(kernel, confirm_id="cf2")
+        assert outcome.kind == "complete"
+        assert PLAN_REGISTRY.get("ses-chain") is None
+        # A completed plan re-diagnoses nothing and stages nothing.
+        assert kernel.postcheck_calls == []
+        assert kernel.staging_calls == []
+
+    def test_denial_aborts_plan_without_rediagnosis(self):
+        self._register()
+        kernel = ChainingFakeKernel(_settings())
+        outcome = self._chain(kernel, decision="deny")
+        assert outcome.kind == "none"
+        # R-6: a denied step aborts the plan — no partial auto-continuation.
+        assert PLAN_REGISTRY.get("ses-chain") is None
+        assert kernel.postcheck_calls == []
+        assert kernel.staging_calls == []
+
+    def test_no_active_plan_chains_nothing(self):
+        kernel = ChainingFakeKernel(_settings())
+        outcome = self._chain(kernel, session="ses-absent", confirm_id="cf-x")
+        assert outcome.kind == "none"
+        assert kernel.staging_calls == []
+        assert kernel.postcheck_calls == []
+
+    def test_confirm_id_mismatch_leaves_plan_untouched(self):
+        self._register(confirm_id="cf1")
+        kernel = ChainingFakeKernel(_settings())
+        # A different confirmation in the session never advances this plan.
+        outcome = self._chain(kernel, confirm_id="cf-OTHER")
+        assert outcome.kind == "none"
+        active = PLAN_REGISTRY.get("ses-chain")
+        assert active is not None
+        assert active.parked_step_index == 1
+        assert kernel.staging_calls == []
+
+    def test_step_k_plus_one_never_stages_when_executor_proposes_nothing(self):
+        # A confirmed post-condition but an executor that parks nothing fails
+        # closed rather than silently ending the plan mid-flight.
+        self._register()
+
+        class _NoParkKernel(ChainingFakeKernel):
+            async def reply_text(self, *, read_only=False, **kwargs):
+                if not read_only and kwargs.get("response_schema") is None:
+                    self.calls.append(
+                        _PlanConvCall(
+                            current_agent_role_value(), kwargs["session_id"], read_only,
+                            kwargs["message"], kwargs.get("bearer_token"), None,
+                            current_plan_step(), None,
+                        )
+                    )
+                    return BlockingReply("observed::nopark", confirmation_request=None)
+                return await super().reply_text(read_only=read_only, **kwargs)
+
+        kernel = _NoParkKernel(_settings(), postcondition_met=True)
+        outcome = self._chain(kernel)
+        assert outcome.kind == "diverged"
+        assert PLAN_REGISTRY.get("ses-chain") is None
 

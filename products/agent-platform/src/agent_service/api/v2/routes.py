@@ -90,6 +90,7 @@ from agent_service.services.operation_documents import (
     make_document,
 )
 from agent_service.services.orchestration import (
+    chain_next_plan_step,
     run_bounded_diagnosis,
     run_conversational_remediation,
     stage_remediation,
@@ -890,6 +891,14 @@ async def chat_confirm(
         resume_model, resume_selected_by = _resolve_model(
             None, session.model, kernel.routing_available()
         )
+        # SPEC-081 R-2: hold the resume's terminal frame. When the just-executed
+        # park was a plan step whose declared post-condition a fresh re-diagnosis
+        # confirms, step k+1's freshly-staged card REPLACES it as the terminal
+        # frame (the same card-as-terminal posture as the conversational SSE path
+        # and the in-resume re-park). A non-plan session, a denial, a divergence,
+        # or the final step yields the buffered frame unchanged (byte-identical
+        # to v0.62.x).
+        terminal_event: AgentStreamEvent | None = None
         async for chunk in kernel.resume_confirmation(
             session_id=session.session_id,
             pending=pending,
@@ -909,10 +918,40 @@ async def chat_confirm(
             owner_user_name=session.user_id,
             routing_allowed=resume_selected_by in _ROUTING_SELECTED_BY,
         ):
+            if chunk.get("event") in ("message_end", "reply_end"):
+                terminal_event = _normalize_stream_event(
+                    chunk, session.session_id, request_id
+                )
+                continue
             event = _normalize_stream_event(
                 chunk, session.session_id, request_id
             )
             yield f"data: {event.model_dump_json(exclude_none=True)}\n\n"
+        # SPEC-081 R-2: chain the next plan step in the SAME resumed stream, only
+        # when the resume ended normally (a buffered terminal frame — a natural
+        # in-resume re-park ends without one and is never chained over). The chain
+        # re-diagnoses the post-execution state, confirms step k's post-condition,
+        # and stages step k+1 as a fresh park; it dispatches nothing (composition
+        # carries no authority, ADR-0011). Knob-off / single-proposal / non-plan
+        # sessions correlate to no active plan and chain nothing.
+        if terminal_event is not None:
+            chain = await chain_next_plan_step(
+                kernel,
+                session_id=session.session_id,
+                user_name=session.user_id,
+                bearer_token=_bearer_token(authorization),
+                model_id=resume_model,
+                executed_confirm_id=pending.confirm_id,
+                decision=body.decision,
+            )
+            if chain.kind == "staged" and chain.frame is not None:
+                event = _normalize_stream_event(
+                    chain.frame, session.session_id, request_id
+                )
+                yield f"data: {event.model_dump_json(exclude_none=True)}\n\n"
+                return
+        if terminal_event is not None:
+            yield f"data: {terminal_event.model_dump_json(exclude_none=True)}\n\n"
 
     return StreamingResponse(_events(), media_type="text/event-stream")
 

@@ -796,6 +796,10 @@ class ActivePlan:
     goal: str
     # The 1-based ordinal of the step currently parked awaiting its own gate.
     parked_step_index: int = 1
+    # The confirm_id of the parked step's card, so the resume path can correlate
+    # the just-executed park to this plan before chaining step k+1 (R-2). ``None``
+    # until the step-1 park records it; a non-plan confirmation never matches.
+    parked_confirm_id: str | None = None
 
 
 class PlanRegistry:
@@ -838,15 +842,20 @@ class PlanRegistry:
         """The session's in-flight plan, or ``None`` when no plan is active."""
         return self._by_session.get(session_id)
 
-    def set_parked_step(self, session_id: str, step_index: int) -> None:
+    def set_parked_step(
+        self, session_id: str, step_index: int, *, confirm_id: str | None = None
+    ) -> None:
         """Record that step ``step_index`` is the one now parked (post-advance).
 
-        A no-op when no plan is active (already completed/aborted), so a late
-        advance never resurrects a cleared plan.
+        ``confirm_id`` is the freshly-parked card's id, correlated by the resume
+        path before it chains the next step (R-2). A no-op when no plan is active
+        (already completed/aborted), so a late advance never resurrects a cleared
+        plan.
         """
         active = self._by_session.get(session_id)
         if active is not None:
             active.parked_step_index = step_index
+            active.parked_confirm_id = confirm_id
 
     def clear(self, session_id: str) -> None:
         """Drop the active plan (completion, abort, or expiry — R-6)."""

@@ -692,6 +692,18 @@ async def run_conversational_remediation(
             model_id=model_id,
             step=staging_step,
         )
+    # R-2: record the step-1 park's confirm_id so the confirm resume path can
+    # correlate the just-executed card to this plan before chaining step 2. Only
+    # a MULTI-step plan registered state (plan_step is not None); a single-step
+    # plan parks nothing here and stays byte-identical to v0.62.x.
+    if plan_step is not None and staging_reply.confirmation_request:
+        from agent_service.services.hitl_confirmations import PLAN_REGISTRY
+
+        PLAN_REGISTRY.set_parked_step(
+            session_id,
+            1,
+            confirm_id=staging_reply.confirmation_request.get("confirm_id"),
+        )
     return ConversationalRemediationResult(
         diagnosis=diagnosis,
         staging_reply=staging_reply,
@@ -1158,3 +1170,307 @@ async def _resolve_admitted_tools(
         if definition.get("name")
         and definition.get("risk_level", "read") != "read"
     )
+
+
+# ---------------------------------------------------------------------------
+# SPEC-081 R-2: the just-in-time step loop. After step k's approved execution
+# completes, re-diagnose the post-execution state, confirm step k's declared
+# post-condition with a read-only structured turn, and only then stage step k+1
+# as a fresh park in the SAME resumed stream. On divergence nothing further
+# stages (fail closed). Composition carries no authority (ADR-0011): every step
+# still parks for its own distinct-human gate, and no approval obtained for
+# step k authorizes any other step.
+# ---------------------------------------------------------------------------
+POSTCONDITION_SCHEMA: dict = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["met", "evidence"],
+    "properties": {
+        "met": {"type": "boolean"},
+        "evidence": {"type": "string"},
+    },
+}
+
+
+@dataclass(frozen=True)
+class PostConditionCheck:
+    """The R-2 re-diagnosis verdict on one executed step's declared post-condition.
+
+    ``met`` is True only when a fresh bounded diagnosis clearly confirms the
+    post-condition now holds; ``evidence`` carries the concrete observation (or
+    the contradiction) for the audit trail and the divergence narrative.
+    """
+
+    met: bool
+    evidence: str
+
+
+def _postcondition_prompt(diagnosis: str, step: RemediationStep) -> str:
+    """Compose the read-only ``orchestrator`` turn that judges step k's effect."""
+    return (
+        "You are the orchestrator checking whether a remediation step achieved its "
+        "declared post-condition. You only read the fresh diagnosis below; you "
+        "mutate nothing, propose nothing, and dispatch nothing.\n"
+        f"Step {step.step_index} intent: {step.intent}\n"
+        f"Declared expected post-condition: {step.expected_postcondition}\n"
+        f"Fresh post-execution diagnosis:\n{diagnosis}\n"
+        "Decide ONLY whether the diagnosis confirms the expected post-condition now "
+        "holds. Return met=true with the concrete supporting evidence when it "
+        "clearly holds; return met=false with the contradicting evidence when the "
+        "state drifted, the step had no observable effect, or a new fault appeared. "
+        "Be strict: absent clear confirmation, return met=false."
+    )
+
+
+async def verify_step_postcondition(
+    kernel,
+    *,
+    diagnosis: str,
+    step: RemediationStep,
+    session_id: str,
+    user_name: str,
+    bearer_token: str | None,
+    model_id: str | None = None,
+) -> PostConditionCheck:
+    """Confirm step k's post-condition against a fresh diagnosis (SPEC-081 R-2).
+
+    ONE read-only ``orchestrator`` turn over ``{session_id}::orch::postcheck``
+    emitting kernel-validated structured output (the SPEC-017 R-2 seam, mirroring
+    :func:`compose_remediation_candidates`). It mutates nothing and parks nothing.
+    A missing/invalid/false verdict fails closed to ``met=False`` so step k+1 never
+    stages on an unconfirmed post-condition.
+    """
+    with agent_role_scope(AgentRole.ORCHESTRATOR):
+        reply = await kernel.reply_text(
+            message=_postcondition_prompt(diagnosis, step),
+            session_id=f"{session_id}::orch::postcheck",
+            user_name=user_name,
+            bearer_token=bearer_token,
+            response_schema=POSTCONDITION_SCHEMA,
+            model_id=model_id,
+            read_only=True,
+        )
+    _content, structured = reply
+    if isinstance(structured, dict):
+        evidence = str(structured.get("evidence") or "")
+        if structured.get("met") is True:
+            return PostConditionCheck(
+                met=True, evidence=evidence or "post-condition confirmed"
+            )
+        return PostConditionCheck(
+            met=False, evidence=evidence or "post-condition not confirmed"
+        )
+    return PostConditionCheck(
+        met=False, evidence="post-condition check produced no verdict"
+    )
+
+
+@dataclass(frozen=True)
+class PlanChainOutcome:
+    """What the confirm resume stream emits after step k's execution (R-2).
+
+    ``kind`` is one of:
+      - ``"staged"``: step k+1 parked; ``frame`` is its confirmation_request card
+        (the stream's terminal frame, replacing the buffered message_end).
+      - ``"diverged"``: step k's post-condition was not confirmed; nothing further
+        stages (fail closed) and ``narrative`` carries the divergence evidence for
+        the audit trail and the follow-on re-plan clarification.
+      - ``"complete"``: the final step executed; the plan is finished and cleared.
+      - ``"none"``: no correlated active plan step (knob off, single-proposal, a
+        non-plan confirmation, or a denial that aborted the plan) — the caller
+        emits the buffered terminal frame unchanged (byte-identical to v0.62.x).
+    """
+
+    kind: str
+    frame: dict | None = None
+    narrative: str | None = None
+
+
+def _divergence_narrative(
+    step: RemediationStep, check: PostConditionCheck
+) -> str:
+    """Fail-closed operator narrative when re-diagnosis rejects a post-condition."""
+    return (
+        f"Step {step.step_index} ({step.intent}) was approved and executed, but a "
+        "fresh diagnosis did NOT confirm its expected post-condition.\n"
+        f"Expected: {step.expected_postcondition}\n"
+        f"Observed: {check.evidence}\n"
+        "No further step has been staged — the plan fails closed and the remaining "
+        "steps are NOT authorized by any prior approval. Re-assess the current "
+        "state and start a fresh remediation turn to propose a new plan."
+    )
+
+
+async def chain_next_plan_step(
+    kernel,
+    *,
+    session_id: str,
+    user_name: str,
+    bearer_token: str | None,
+    model_id: str | None,
+    executed_confirm_id: str,
+    decision: str,
+) -> PlanChainOutcome:
+    """Advance the in-flight plan after step k's resume (SPEC-081 R-2/R-3/R-6).
+
+    Called from the confirm endpoint's resume stream once step k's approved
+    execution completed. Correlates the just-resumed park to the active plan's
+    parked step; a denial (or a non-plan park) chains nothing and a denial aborts
+    the plan (ordered steps are dependent, so a rejected step k means step k+1's
+    premise never held — no partial auto-continuation, R-6). On an approval it
+    re-runs the bounded diagnosis against the post-execution state, confirms step
+    k's declared post-condition with a read-only structured turn, and only then
+    stages step k+1 as a fresh park (its own confirm id, its own distinct-human
+    gate). Divergence — or the final step completing — fails closed: nothing
+    further stages.
+
+    This composes the delivered primitives and dispatches nothing: composition
+    carries no authority (ADR-0011), and a parked/approved step is never edited in
+    place (the SPEC-037/038/063 single-use claim fences stay immutable).
+    """
+    from agent_service.services.hitl_confirmations import PLAN_REGISTRY
+
+    active = PLAN_REGISTRY.get(session_id)
+    if active is None:
+        return PlanChainOutcome(kind="none")
+    # Correlate: only the plan's own parked step advances the loop. A different
+    # confirmation in the session (should not arise under the one-park guard)
+    # leaves the plan untouched.
+    if (
+        active.parked_confirm_id is not None
+        and active.parked_confirm_id != executed_confirm_id
+    ):
+        return PlanChainOutcome(kind="none")
+    # A denied step aborts the plan (R-6): no partial continuation of the
+    # remaining steps, which all assumed step k's effect.
+    if decision != "approve":
+        PLAN_REGISTRY.clear(session_id)
+        LOGGER.info(
+            "plan step denied; aborting plan",
+            extra={
+                "session_id": session_id,
+                "plan_id": active.plan.plan_id,
+                "step_index": active.parked_step_index,
+            },
+        )
+        return PlanChainOutcome(kind="none")
+
+    plan = active.plan
+    k = active.parked_step_index
+    if k >= plan.step_count:
+        # The final step executed: the plan is complete. Clear state; the resume
+        # stream's own terminal frame ends the turn normally.
+        PLAN_REGISTRY.clear(session_id)
+        LOGGER.info(
+            "plan complete",
+            extra={
+                "session_id": session_id,
+                "plan_id": plan.plan_id,
+                "step_count": plan.step_count,
+            },
+        )
+        return PlanChainOutcome(kind="complete")
+
+    executed_step = plan.steps[k - 1]
+    # R-2: re-diagnose the POST-EXECUTION state, then confirm step k's
+    # declared post-condition against it before anything further stages.
+    re_diagnosis = await run_bounded_diagnosis(
+        kernel,
+        profile=active.profile,
+        goal=active.goal,
+        session_id=session_id,
+        user_name=user_name,
+        bearer_token=bearer_token,
+        model_id=model_id,
+    )
+    check = await verify_step_postcondition(
+        kernel,
+        diagnosis=re_diagnosis.diagnosis,
+        step=executed_step,
+        session_id=session_id,
+        user_name=user_name,
+        bearer_token=bearer_token,
+        model_id=model_id,
+    )
+    if not check.met:
+        # Divergence: fail closed. Nothing further stages; the plan is cleared so
+        # a fresh remediation turn starts a new plan id (R-2/R-6). The re-plan
+        # clarification dialogue carrying this evidence is the follow-on increment.
+        PLAN_REGISTRY.clear(session_id)
+        LOGGER.info(
+            "plan step post-condition not confirmed; failing closed",
+            extra={
+                "session_id": session_id,
+                "plan_id": plan.plan_id,
+                "step_index": k,
+                "evidence": check.evidence,
+            },
+        )
+        return PlanChainOutcome(
+            kind="diverged",
+            narrative=_divergence_narrative(executed_step, check),
+        )
+
+    # Post-condition confirmed: stage step k+1 as a fresh park in this stream.
+    next_index = k + 1
+    next_step = plan.steps[next_index - 1]
+    plan_step = PlanStepContext(
+        plan_id=plan.plan_id,
+        step_index=next_index,
+        step_count=plan.step_count,
+        plan_summary=plan.summary,
+    )
+    # Only a free-form step (which already names its single admitted tool and
+    # bounded arguments) shapes the staging prompt; a declared step leaves it
+    # byte-identical so the executor proposes the concrete call as in R1.
+    staging_step = (
+        next_step
+        if next_step.source == FREEFORM_STEP_SOURCE and next_step.tool_name
+        else None
+    )
+    with plan_step_scope(plan_step):
+        staging_reply = await stage_remediation(
+            kernel,
+            profile=active.profile,
+            goal=active.goal,
+            diagnosis=re_diagnosis.diagnosis,
+            session_id=session_id,
+            user_name=user_name,
+            bearer_token=bearer_token,
+            model_id=model_id,
+            step=staging_step,
+        )
+    frame = staging_reply.confirmation_request
+    if frame is None:
+        # The executor proposed nothing for step k+1 (no park). Fail closed rather
+        # than silently ending the plan mid-flight: clear state and report.
+        PLAN_REGISTRY.clear(session_id)
+        LOGGER.warning(
+            "plan step k+1 staged no confirmation; failing closed",
+            extra={
+                "session_id": session_id,
+                "plan_id": plan.plan_id,
+                "step_index": next_index,
+            },
+        )
+        return PlanChainOutcome(
+            kind="diverged",
+            narrative=(
+                f"Step {next_index} of the plan could not be staged (the executor "
+                "proposed no concrete call). No further step has been staged; "
+                "start a fresh remediation turn to re-plan."
+            ),
+        )
+    PLAN_REGISTRY.set_parked_step(
+        session_id, next_index, confirm_id=frame.get("confirm_id")
+    )
+    LOGGER.info(
+        "plan step staged",
+        extra={
+            "session_id": session_id,
+            "plan_id": plan.plan_id,
+            "step_index": next_index,
+            "step_count": plan.step_count,
+        },
+    )
+    return PlanChainOutcome(kind="staged", frame=frame)
