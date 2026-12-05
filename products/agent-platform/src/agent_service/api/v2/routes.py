@@ -90,10 +90,12 @@ from agent_service.services.operation_documents import (
     make_document,
 )
 from agent_service.services.orchestration import (
+    FreeFormStepRejected,
     chain_next_plan_step,
     run_bounded_diagnosis,
     run_conversational_remediation,
     stage_remediation,
+    stage_reviewed_plan,
 )
 from agent_service.services.runbooks import get_profile
 from agent_service.services.runtime_dependencies import (
@@ -434,20 +436,32 @@ async def chat(
                     "declares no remediation to stage"
                 ),
             )
-        result = await run_conversational_remediation(
-            get_runtime_kernel(),
-            profile=profile,
-            goal=body.message,
-            session_id=session.session_id,
-            user_name=user_id,
-            bearer_token=_bearer_token(authorization),
-            model_id=resolved_model,
-        )
+        try:
+            result = await run_conversational_remediation(
+                get_runtime_kernel(),
+                profile=profile,
+                goal=body.message,
+                session_id=session.session_id,
+                user_name=user_id,
+                bearer_token=_bearer_token(authorization),
+                model_id=resolved_model,
+            )
+        except FreeFormStepRejected as exc:
+            # SPEC-081 R-1: a free-form step that violates the guardrail package
+            # fails closed — the WHOLE plan is refused with ZERO parks and ZERO
+            # dispatch (never a silent declared-step fallback). Surface it as a
+            # bounded 422 (mirroring the diagnosis-only fail-closed above), so a
+            # refused plan is a clean client answer, never an uncaught 500.
+            raise HTTPException(
+                status_code=422,
+                detail=f"remediation plan refused: {exc.code}",
+            )
         return AgentChatResponse(
             session_id=session.session_id,
             request_id=request_id,
             status="partial" if (result.diagnosis.budget_limited
                                  or result.staging_reply.confirmation_request
+                                 or result.clarification_request
                                  or result.staging_reply.authorization_required) else "ok",
             authorization_required=result.staging_reply.authorization_required,
             content=result.narrative,
@@ -741,15 +755,29 @@ async def chat_stream(
             # message_start/delta/end projection is contract-conformant and the
             # parked card rides the existing SPEC-031 registry + approval inbox,
             # exactly as POST /api/v2/remediate does.
-            result = await run_conversational_remediation(
-                get_runtime_kernel(),
-                profile=profile,
-                goal=message,
-                session_id=session.session_id,
-                user_name=user_id,
-                bearer_token=bearer_token,
-                model_id=resolved_model,
-            )
+            try:
+                result = await run_conversational_remediation(
+                    get_runtime_kernel(),
+                    profile=profile,
+                    goal=message,
+                    session_id=session.session_id,
+                    user_name=user_id,
+                    bearer_token=bearer_token,
+                    model_id=resolved_model,
+                )
+            except FreeFormStepRejected:
+                # SPEC-081 R-1 fail-closed: the plan is refused with ZERO parks.
+                # The stream has already opened, so project a bounded refusal
+                # narrative (the abort-path precedent) rather than aborting
+                # mid-flight with an uncaught exception on the wire.
+                async for chunk in get_runtime_kernel().fallback_stream(
+                    request_id, session.session_id, PLAN_REFUSED_NARRATIVE
+                ):
+                    event = _normalize_stream_event(
+                        chunk, session.session_id, request_id
+                    )
+                    yield f"data: {event.model_dump_json(exclude_none=True)}\n\n"
+                return
             async for frame in _project_remediation_result(
                 get_runtime_kernel(),
                 result,
@@ -1087,16 +1115,30 @@ async def answer_clarification(
         # card — a parked/approved step of the OLD plan is never edited in place.
         revised_goal = revision or plan.goal
         profile = plan.profile
-        PLAN_REGISTRY.clear(session.session_id)
-        result = await run_conversational_remediation(
-            kernel,
-            profile=profile,
-            goal=revised_goal,
-            session_id=session.session_id,
-            user_name=user_id,
-            bearer_token=_bearer_token(authorization),
-            model_id=resume_model,
-        )
+        PLAN_REGISTRY.clear(session.session_id, outcome="superseded")
+        try:
+            result = await run_conversational_remediation(
+                kernel,
+                profile=profile,
+                goal=revised_goal,
+                session_id=session.session_id,
+                user_name=user_id,
+                bearer_token=_bearer_token(authorization),
+                model_id=resume_model,
+                prior_plan=plan.plan,
+            )
+        except FreeFormStepRejected:
+            # SPEC-081 R-1 fail-closed: a refused re-plan projects the bounded
+            # refusal narrative on the already-open stream, never a mid-flight
+            # crash. Nothing stages (the diverged plan stays cleared).
+            async for chunk in kernel.fallback_stream(
+                request_id, session.session_id, PLAN_REFUSED_NARRATIVE
+            ):
+                event = _normalize_stream_event(
+                    chunk, session.session_id, request_id
+                )
+                yield f"data: {event.model_dump_json(exclude_none=True)}\n\n"
+            return
         async for frame in _project_remediation_result(
             kernel, result, request_id, session.session_id, resume_model
         ):
@@ -1424,6 +1466,15 @@ REPLAN_STOP_NARRATIVE = (
     "The remediation plan has been stopped. No further step was staged, and any "
     "already-executed step's effect remains in place. Start a new remediation "
     "turn to re-plan."
+)
+
+# SPEC-081 R-1: the terminal narration when a free-form step violates the R-1
+# guardrail package and the WHOLE plan is refused (fail closed — ZERO parks, ZERO
+# dispatch). Projected on the already-open SSE stream so a refused plan is a
+# bounded narrative, never an uncaught mid-flight crash.
+PLAN_REFUSED_NARRATIVE = (
+    "I could not compose a safe remediation plan for this request: a proposed "
+    "step was not admitted. Nothing was staged. Refine the request and try again."
 )
 
 

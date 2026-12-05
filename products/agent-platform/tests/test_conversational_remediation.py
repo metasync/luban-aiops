@@ -572,6 +572,35 @@ class TestChatRouteBranch:
         assert response.status_code == 422
         assert "diagnosis-only" in response.json()["detail"]
 
+    def test_chat_intent_refused_freeform_plan_fails_closed_422(self):
+        # SPEC-081 R-1 (live-gate regression): a free-form step that violates the
+        # guardrail package refuses the WHOLE plan with ZERO parks/dispatch. The
+        # route must surface that fail-closed refusal as a bounded 422 — never an
+        # uncaught FreeFormStepRejected propagating to a 500.
+        client = _client()
+        session_id = _new_session(client)
+
+        async def rejected(kernel, **kwargs):
+            raise FreeFormStepRejected("tool_not_admitted")
+
+        with patch(
+            "agent_service.api.v2.routes.run_conversational_remediation", rejected
+        ):
+            response = client.post(
+                "/api/v2/chat",
+                json={
+                    "message": "remediate the crash-looping pod",
+                    "session_id": session_id,
+                    "remediation_intent": True,
+                    "remediation_profile": "k8s-pod-degradation",
+                },
+                headers={"X-User-ID": "alice"},
+            )
+
+        assert response.status_code == 422
+        assert "tool_not_admitted" in response.json()["detail"]
+        assert CONFIRMATION_REGISTRY.peek_parked(session_id) is None
+
 
 class TestChatStreamRouteBranch:
     def test_chat_stream_drives_composition_and_streams_narrative(self):
@@ -635,6 +664,39 @@ class TestChatStreamRouteBranch:
         # Fail closed before headers go out: a 422, never a half-open stream.
         assert response.status_code == 422
         assert "diagnosis-only" in response.json()["detail"]
+
+    def test_chat_stream_intent_refused_freeform_plan_projects_refusal(self):
+        # SPEC-081 R-1 (live-gate regression): on the SSE surface the stream has
+        # already opened when composition refuses a free-form plan, so the route
+        # projects a bounded refusal narrative (the abort-path precedent) rather
+        # than aborting mid-flight with an uncaught exception. Nothing parks.
+        client = _client()
+        session_id = _new_session(client)
+
+        async def rejected(kernel, **kwargs):
+            raise FreeFormStepRejected("tool_not_admitted")
+
+        with patch(
+            "agent_service.api.v2.routes.run_conversational_remediation", rejected
+        ):
+            response = client.get(
+                "/api/v2/chat/stream",
+                params={
+                    "message": "remediate the crash-looping pod",
+                    "session_id": session_id,
+                    "remediation_intent": True,
+                    "remediation_profile": "k8s-pod-degradation",
+                },
+                headers={"X-User-ID": "alice"},
+            )
+
+        # The stream completed gracefully (no crash): a bounded refusal narrative
+        # closed by message_end, and NO parked card / no confirmation_request.
+        assert response.status_code == 200, response.text
+        assert "not admitted" in response.text
+        assert "message_end" in response.text
+        assert "confirmation_request" not in response.text
+        assert CONFIRMATION_REGISTRY.peek_parked(session_id) is None
 
 
 # ---------------------------------------------------------------------------
