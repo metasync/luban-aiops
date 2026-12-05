@@ -1125,13 +1125,27 @@ async def answer_clarification(
                 # Revision/reordering is a new proposal with a new id and a new
                 # review, even if it composes down to a single step. Never stage
                 # a model-rewritten plan without showing it to the owner first.
-                result = await run_conversational_remediation(
-                    kernel, profile=review_plan.profile,
-                    goal=f"{review_plan.goal}\n\nPlan revision/reordering: {revision}",
-                    session_id=session.session_id, user_name=user_id,
-                    bearer_token=_bearer_token(authorization), model_id=resume_model,
-                    require_plan_review=True, prior_plan=review_plan.plan,
-                )
+                try:
+                    result = await run_conversational_remediation(
+                        kernel, profile=review_plan.profile,
+                        goal=f"{review_plan.goal}\n\nPlan revision/reordering: {revision}",
+                        session_id=session.session_id, user_name=user_id,
+                        bearer_token=_bearer_token(authorization), model_id=resume_model,
+                        require_plan_review=True, prior_plan=review_plan.plan,
+                    )
+                except FreeFormStepRejected:
+                    # SPEC-081 R-1 fail-closed: a refused revision/reorder
+                    # re-plan projects the same bounded refusal narrative as the
+                    # other stream boundaries, never the generic error. Nothing
+                    # stages (the `finally` clears the review plan at step 0).
+                    async for chunk in kernel.fallback_stream(
+                        request_id, session.session_id, PLAN_REFUSED_NARRATIVE
+                    ):
+                        event = _normalize_stream_event(
+                            chunk, session.session_id, request_id
+                        )
+                        yield f"data: {event.model_dump_json(exclude_none=True)}\n\n"
+                    return
             async for frame in _project_remediation_result(
                 kernel, result, request_id, session.session_id, resume_model
             ):

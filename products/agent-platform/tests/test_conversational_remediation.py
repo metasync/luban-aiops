@@ -1354,6 +1354,31 @@ class TestPlanReviewLifecycle:
         assert len(fake.staging_calls) == 1
         assert revised_steps[0]["tool_name"] in fake.staging_calls[0].message
 
+    def test_revision_refused_freeform_plan_projects_refusal(self, monkeypatch):
+        # SPEC-081 R-1 (code-review follow-up): the revise/reorder branch
+        # re-composes over run_conversational_remediation, which can refuse a
+        # free-form plan. On the already-open review stream that refusal must
+        # project the SAME bounded narrative as the other boundaries — never the
+        # generic "Plan review could not continue" error — and fail closed with
+        # zero staging and both slots cleared.
+        client, session, _, fake, result = self._start(monkeypatch)
+
+        async def rejected(kernel, **kwargs):
+            raise FreeFormStepRejected("tool_not_admitted")
+
+        monkeypatch.setattr(
+            "agent_service.api.v2.routes.run_conversational_remediation", rejected
+        )
+        response = self._answer(client, session, result.clarification_request,
+                                other="reorder the steps and keep only the necessary work")
+        assert response.status_code == 200, response.text
+        assert "not admitted" in response.text
+        assert "message_end" in response.text
+        assert "Plan review could not continue" not in response.text
+        assert fake.staging_calls == fake.dispatches == []
+        assert PLAN_REGISTRY.get(session) is None
+        assert CONFIRMATION_REGISTRY.peek_parked(session) is None
+
     @pytest.mark.parametrize("selected,other", [([], None), (["Continue"], "revise"), (["Continue", "Abort"], None)])
     def test_ambiguous_answer_does_not_consume_review(self, monkeypatch, selected, other):
         client, session, _, fake, result = self._start(monkeypatch)

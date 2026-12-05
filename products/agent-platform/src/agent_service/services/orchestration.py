@@ -760,6 +760,9 @@ async def stage_reviewed_plan(
                     "expected_postcondition": step.expected_postcondition,
                 } for step in active.plan.steps],
             )
+        # Free the one-park-per-session slot BEFORE staging step 1 so its park
+        # can register (R-2). Idempotent; the `finally` below is the authoritative
+        # cleanup that also covers the failure paths.
         CONFIRMATION_REGISTRY.resolve(session_id, review_confirm_id)
         return await _stage_composed_plan(
             kernel, plan=active.plan, diagnosis=diagnosis, profile=active.profile,
@@ -790,11 +793,6 @@ async def _stage_composed_plan(
     reviewed = PLAN_REGISTRY.get(session_id)
     if plan is not None and (plan.step_count >= 2 or plan.remainder or plan.stage > 1
                              or (reviewed is not None and reviewed.plan.plan_id == plan.plan_id)):
-        # Deferred import: hitl_confirmations holds a TYPE_CHECKING-only edge into
-        # this module, so importing its singleton at module load would be safe but
-        # a function-local import mirrors the existing cycle-avoidance there.
-        from agent_service.services.hitl_confirmations import PLAN_REGISTRY
-
         active = PLAN_REGISTRY.get(session_id)
         if active is None or active.plan.plan_id != plan.plan_id:
             PLAN_REGISTRY.start(
