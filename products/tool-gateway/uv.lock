@@ -1761,7 +1761,7 @@ wheels = [
 
 [[package]]
 name = "tool-gateway"
-version = "0.62.2"
+version = "0.63.0"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },

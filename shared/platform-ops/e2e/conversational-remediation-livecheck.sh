@@ -47,6 +47,13 @@
 #                      The paid leg is explicitly gated and
 #                      never runs by default. No live mutation is dispatched.
 #
+# SPEC-081 R-11: --local also exercises two-step continuation through real agent
+# routes, permission ASK, parks, and signing with a TEST-ONLY legacy receipt.
+# Missing/failed/mismatched receipts and a failed postcondition must not stage
+# step 2. The fixture explicitly approves step 1 and denies step 2; the runtime
+# never auto-approves. This is not a live-worker or durable-acceptance proof.
+# The --live leg never injects a receipt or approves a mutation.
+#
 # Prerequisites for --live (see make e2e):
 #   kubectl context on the dev cluster. The pre-flight needs only kubectl (it
 #   execs into the pods). The paid leg additionally needs port-forwards for
@@ -62,6 +69,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd -P)
 case "${1:---local}" in
   --local)
     uv run --directory "$ROOT/products/agent-platform" pytest -q tests/test_conversational_remediation_livecheck.py
+    printf '%s\n' 'CONVERSATIONAL_REMEDIATION_LIVECHECK_LOCAL_OK: pipeline and two-step receipt/postcondition guards passed; test-only receipts, no live mutation'
     exit 0 ;;
   --live) ;;
   *) printf '%s\n' 'Usage: conversational-remediation-livecheck.sh [--local|--live]' >&2

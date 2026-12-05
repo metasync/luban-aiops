@@ -394,7 +394,7 @@ wheels = [
 
 [[package]]
 name = "execution-runtime"
-version = "0.62.2"
+version = "0.63.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
