@@ -238,6 +238,7 @@ ALTER TABLE skills ADD COLUMN IF NOT EXISTS steps JSONB;
 -- created before it, and existing rows get NULL — a knowledge/executable_flow
 -- skill with no reference list, i.e. exactly the pre-v3 shape.
 ALTER TABLE skills ADD COLUMN IF NOT EXISTS sub_skills JSONB;
+ALTER TABLE skills ADD COLUMN IF NOT EXISTS remediation_plan JSONB;
 CREATE INDEX IF NOT EXISTS idx_skills_source_id
     ON skills (source_id);
 -- SPEC-066 R-2: persisted corpus statistics for IDF weighting. One snapshot
@@ -278,12 +279,12 @@ _INSERT = """
 INSERT INTO skills (
     skill_id, source_id, source_path, source_ref, title, description,
     tags, version, source_url, updated_at, body, web_target, risk_class,
-    flow_intent, kind, steps, sub_skills
+    flow_intent, kind, steps, sub_skills, remediation_plan
 ) VALUES (
     %(skill_id)s, %(source_id)s, %(source_path)s, %(source_ref)s,
     %(title)s, %(description)s, %(tags)s, %(version)s, %(source_url)s,
     %(updated_at)s, %(body)s, %(web_target)s, %(risk_class)s,
-    %(flow_intent)s, %(kind)s, %(steps)s, %(sub_skills)s
+    %(flow_intent)s, %(kind)s, %(steps)s, %(sub_skills)s, %(remediation_plan)s
 )
 ON CONFLICT (skill_id) DO UPDATE SET
     source_path = EXCLUDED.source_path,
@@ -300,13 +301,14 @@ ON CONFLICT (skill_id) DO UPDATE SET
     flow_intent = EXCLUDED.flow_intent,
     kind = EXCLUDED.kind,
     steps = EXCLUDED.steps,
-    sub_skills = EXCLUDED.sub_skills
+    sub_skills = EXCLUDED.sub_skills,
+    remediation_plan = EXCLUDED.remediation_plan
 """
 
 _ROW_COLUMNS = (
     "skill_id, source_id, source_path, source_ref, title, description, "
     "tags, version, source_url, updated_at, body, web_target, risk_class, "
-    "flow_intent, kind, steps, sub_skills"
+    "flow_intent, kind, steps, sub_skills, remediation_plan"
 )
 
 # The tsvector half is ``_SEARCH_TSVECTOR`` — the *same* expression
@@ -355,6 +357,7 @@ def _row_to_skill(row: dict[str, Any]) -> Skill:
         kind=row["kind"],
         steps=steps if isinstance(steps, list) else None,
         sub_skills=sub_skills if isinstance(sub_skills, list) else None,
+        remediation_plan=row.get("remediation_plan"),
     )
 
 
@@ -462,6 +465,10 @@ class PostgresSkillStore:
                             "risk_class": payload.get("risk_class"),
                             "flow_intent": payload.get("flow_intent"),
                             "kind": payload.get("kind"),
+                            "remediation_plan": (
+                                Jsonb(payload["remediation_plan"])
+                                if payload.get("remediation_plan") is not None else None
+                            ),
                             "steps": (
                                 Jsonb(steps) if steps is not None else None
                             ),

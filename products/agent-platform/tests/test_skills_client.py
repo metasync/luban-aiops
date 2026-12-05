@@ -86,6 +86,87 @@ def _patch_http(monkeypatch, fake: _FakeAsyncClient) -> None:
     monkeypatch.setattr(skills_client.httpx, "AsyncClient", _factory)
 
 
+def _template(**overrides):
+    return {
+        "skill_id": "team/recovery", "kind": "knowledge",
+        "remediation_plan": {"profile": "k8s-pod-degradation", "steps": []},
+        **overrides,
+    }
+
+
+class TestPublishedRemediationTemplates:
+    @staticmethod
+    def _http(monkeypatch, handler):
+        client = httpx.AsyncClient
+        monkeypatch.setattr(skills_client.httpx, "AsyncClient", lambda **kwargs: client(
+            transport=httpx.MockTransport(handler), **kwargs,
+        ))
+
+    def test_registered_query_identity_and_bounded_request(self, monkeypatch):
+        requests = []
+
+        def handler(request):
+            requests.append(request)
+            return httpx.Response(200, json={"matches": [_template()] * 6})
+
+        self._http(monkeypatch, handler)
+        result = asyncio.run(skills_client.find_remediation_templates(
+            _settings(), "k8s-pod-degradation",
+        ))
+        assert len(result) == 5
+        [request] = requests
+        assert request.method == "GET"
+        assert request.url.path == "/api/v1/skills/search"
+        assert dict(request.url.params) == {
+            "q": "k8s-pod-degradation", "tag": "remediation-plan", "limit": "5",
+        }
+        expected = httpx.Request("GET", request.url)
+        expected = next(httpx.BasicAuth("agent-service", "query-secret").auth_flow(expected))
+        assert request.headers["authorization"] == expected.headers["authorization"]
+        assert request.content == b""
+
+    @pytest.mark.parametrize("row", [
+        None, [], _template(kind="executable_flow"), _template(kind="composition"),
+        _template(steps=[]), _template(sub_skills=[]), _template(web_target="https://example.test"),
+        _template(risk_class="write"), _template(flow_intent="mutate"),
+        _template(remediation_plan=None),
+        _template(remediation_plan={"profile": "different", "steps": []}),
+    ])
+    def test_non_knowledge_or_wrong_profile_is_ignored(self, monkeypatch, row):
+        self._http(monkeypatch, lambda _: httpx.Response(200, json={"matches": [row]}))
+        assert asyncio.run(skills_client.find_remediation_templates(
+            _settings(), "k8s-pod-degradation",
+        )) == []
+
+    @pytest.mark.parametrize("failure", ["401", "500", "transport", "json", "shape", "large"])
+    def test_failure_falls_back_without_payload_logging(self, monkeypatch, caplog, failure):
+        def handler(request):
+            if failure == "transport":
+                raise httpx.ConnectError("private diagnostic", request=request)
+            if failure.isdigit():
+                return httpx.Response(int(failure), text="private diagnostic")
+            if failure == "json":
+                return httpx.Response(200, text="private diagnostic")
+            if failure == "large":
+                return httpx.Response(200, content=b"x" * 1048577)
+            return httpx.Response(200, json={"matches": {}})
+
+        self._http(monkeypatch, handler)
+        assert asyncio.run(skills_client.find_remediation_templates(
+            _settings(), "k8s-pod-degradation",
+        )) == []
+        assert "private diagnostic" not in caplog.text
+        assert "query-secret" not in caplog.text
+
+    def test_unconfigured_never_calls_http(self, monkeypatch):
+        def unexpected(**kwargs):
+            pytest.fail("unconfigured client called HTTP")
+        monkeypatch.setattr(skills_client.httpx, "AsyncClient", unexpected)
+        assert asyncio.run(skills_client.find_remediation_templates(
+            _settings(skills_client_secret=None), "k8s-pod-degradation",
+        )) == []
+
+
 class TestSkillsClientConfiguration:
     def test_requires_both_url_and_secret(self) -> None:
         assert is_configured(_settings()) is True

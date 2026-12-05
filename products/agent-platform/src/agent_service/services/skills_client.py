@@ -66,6 +66,35 @@ def _upstream_message(response: httpx.Response) -> str:
     return "skills service request failed"
 
 
+async def find_remediation_templates(settings: RuntimeSettings, profile: str) -> list[dict]:
+    """Read bounded published knowledge candidates; absence never grants authority."""
+    if not is_configured(settings):
+        return []
+    try:
+        async with httpx.AsyncClient(timeout=settings.skills_client_timeout_seconds) as client:
+            response = await client.get(
+                settings.skills_service_url.rstrip("/") + "/api/v1/skills/search",
+                params={"q": profile, "tag": "remediation-plan", "limit": 5},
+                auth=(settings.skills_client_id, settings.skills_client_secret),
+            )
+        response.raise_for_status()
+        if len(response.content) > 1048576:
+            return []
+        payload = response.json()
+        if not isinstance(payload, dict) or not isinstance(payload.get("matches"), list):
+            return []
+        return [row for row in payload["matches"][:5] if isinstance(row, dict)
+                and row.get("kind", "knowledge") == "knowledge"
+                and not any(row.get(key) is not None for key in (
+                    "steps", "sub_skills", "web_target", "risk_class", "flow_intent",
+                ))
+                and isinstance(row.get("remediation_plan"), dict)
+                and row["remediation_plan"].get("profile") == profile]
+    except (httpx.HTTPError, ValueError):
+        LOGGER.warning("published remediation templates unavailable")
+        return []
+
+
 async def validate_skill_draft(
     settings: RuntimeSettings,
     request_id: str | None,

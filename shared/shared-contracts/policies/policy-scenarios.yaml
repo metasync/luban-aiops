@@ -191,6 +191,7 @@ api:
       - documents:create
       - documents:read
       - session:skill_draft
+      - remediation:skill_draft
       - incident:skill_draft
       - session:skill_graduate
     expect: allow
@@ -215,6 +216,7 @@ api:
       - documents:create
       - documents:read
       - session:skill_draft
+      - remediation:skill_draft
       - incident:skill_draft
       - session:skill_graduate
     expect: deny
@@ -232,6 +234,7 @@ api:
       - documents:create
       - documents:read
       - session:skill_draft
+      - remediation:skill_draft
       - incident:skill_draft
       - session:skill_graduate
     expect: deny
@@ -245,6 +248,7 @@ api:
       - documents:create
       - documents:read
       - session:skill_draft
+      - remediation:skill_draft
       - incident:skill_draft
       - session:skill_graduate
     expect: deny

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class SkillStep(BaseModel):
@@ -49,6 +49,22 @@ class SubSkillRef(BaseModel):
     note: str | None = Field(default=None, max_length=200)
 
 
+class RemediationTemplateStep(BaseModel):
+    """A proposal, never an executable-flow replay instruction (SPEC-081)."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    tool_name: str = Field(min_length=1, max_length=256)
+    arguments: dict
+    intent: str = Field(min_length=1, max_length=2000)
+    expected_postcondition: str = Field(min_length=1, max_length=2000)
+
+
+class RemediationTemplate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    profile: str = Field(min_length=1, max_length=256)
+    steps: list[RemediationTemplateStep] = Field(min_length=1, max_length=200)
+
+
 class Skill(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -85,8 +101,19 @@ class Skill(BaseModel):
     )
     steps: list[SkillStep] | None = None
     sub_skills: list[SubSkillRef] | None = None
+    remediation_plan: RemediationTemplate | None = None
     updated_at: datetime
     body: str = Field(max_length=65536)
+
+    @model_validator(mode="after")
+    def proposal_only_template(self):
+        if self.remediation_plan is not None and (
+            self.kind not in (None, "knowledge") or any(value is not None for value in (
+                self.steps, self.sub_skills, self.web_target, self.risk_class, self.flow_intent,
+            ))
+        ):
+            raise ValueError("remediation_plan is knowledge-only; no flow authority")
+        return self
 
     def summary(self) -> dict:
         """Envelope minus body — the list/search hit representation."""

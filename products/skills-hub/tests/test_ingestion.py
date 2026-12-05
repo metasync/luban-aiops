@@ -80,6 +80,52 @@ class IngestionTests(unittest.TestCase):
         self.assertEqual(skill.source_url, "https://example.com/upstream")
         self.assertIn("Check the pod events", skill.body)
 
+    def test_remediation_template_publishes_ordered_proposals_only(self):
+        import json
+        import yaml
+        import jsonschema
+        from skills_hub.schemas.skill import Skill
+
+        template = {"profile": "k8s-pod-degradation", "steps": [{
+            "tool_name": tool, "arguments": {"namespace": "default", "name": "checkout"},
+            "intent": f"Proposal {index}", "expected_postcondition": "Target is healthy",
+        } for index, tool in enumerate(("k8s.delete_pod", "k8s.restart_deployment"), 1)]}
+        front = {"title": "Restore checkout", "description": "Proposal-only recovery",
+                 "kind": "knowledge", "remediation_plan": template}
+        doc = "---\n" + yaml.safe_dump(front) + "---\nHistorical execution: completed; postcondition: not_checked.\n"
+        self.assertEqual(validate_document(doc), (True, None))
+        _write(self.root, "recovery.md", doc)
+        result = self._ingest()
+        self.assertEqual(result.rejections, [])
+        skill = result.records[0]
+        self.assertEqual(skill.remediation_plan.model_dump(), template)
+        self.assertIsNone(skill.steps)
+        self.assertIsNone(skill.web_target)
+        self.assertIsNone(skill.risk_class)
+        schema = json.loads((Path(__file__).resolve().parents[3] /
+            "shared/shared-contracts/schemas/skill.schema.json").read_text())
+        jsonschema.validate(skill.model_dump(mode="json", exclude_none=True), schema)
+        self.assertEqual(Skill.model_validate(skill.model_dump()).remediation_plan.model_dump(), template)
+
+        for extra in ({"kind": "executable_flow"}, {"steps": []}, {"web_target": "https://example.test"},
+                      {"risk_class": "write"}, {"sub_skills": []}):
+            with self.subTest(extra=extra):
+                invalid = "---\n" + yaml.safe_dump({**front, **extra}) + "---\nbody\n"
+                self.assertFalse(validate_document(invalid)[0])
+
+    def test_remediation_template_closed_shape_and_bounds(self):
+        import yaml
+        step = {"tool_name": "k8s.delete_pod", "arguments": {}, "intent": "restart",
+                "expected_postcondition": "healthy"}
+        variants = [[], [{**step, "retry": 3}], [{**step, "arguments": "shell"}],
+                    [{**step, "expected_postcondition": "x" * 2001}], [step] * 201,
+                    [{**step, "arguments": {"large": "x" * 65536}}]]
+        for steps in variants:
+            with self.subTest(count=len(steps)):
+                doc = "---\n" + yaml.safe_dump({"title": "Recovery", "description": "Proposals",
+                    "remediation_plan": {"profile": "k8s-pod-degradation", "steps": steps}}) + "---\nbody\n"
+                self.assertFalse(validate_document(doc)[0])
+
     def test_kubernetes_configmap_artifacts_skipped(self) -> None:
         # ConfigMap volumes keep canonical content in a timestamped directory
         # exposed via a ..data symlink, with a symlink farm at the top level.

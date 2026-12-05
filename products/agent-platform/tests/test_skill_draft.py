@@ -689,6 +689,91 @@ def _clean_stores(monkeypatch):
         last_accessed.clear()
 
 
+def _retained_plan():
+    return {
+        "version": 1, "plan_id": "plan-export", "profile": "k8s-pod-degradation",
+        "summary": "Restore checkout", "stage": 1, "outcome": "completed",
+        "recorded_at": "2026-12-04T00:00:00Z",
+        "steps": [{
+            "step_index": index, "in_stage": True, "tool_name": tool,
+            "arguments": {"namespace": "default", "name": "checkout"},
+            "intent": f"Step {index}", "expected_postcondition": f"Healthy after {index}",
+            "execution": "completed", "postcondition": "confirmed" if index == 1 else "not_checked",
+        } for index, tool in enumerate(("k8s.delete_pod", "k8s.restart_deployment"), 1)],
+    }
+
+
+@pytest.mark.parametrize("outcome", ["completed", "aborted", "denied", "expired", "failed"])
+def test_plan_draft_is_owner_only_ephemeral_and_truthful(monkeypatch, _clean_stores, outcome):
+    import yaml
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(v2_routes, "get_settings", _configured_settings)
+    validator = AsyncMock(return_value=(True, None))
+    monkeypatch.setattr(v2_routes, "validate_skill_draft", validator)
+    client = TestClient(create_app())
+    session_id = _make_session(client, "alice")
+    session = SESSION_STORE.get_session(session_id)
+    snapshot = _retained_plan()
+    snapshot["outcome"] = outcome
+    SESSION_STORE.save_plan_export(session, snapshot)
+    before = SESSION_STORE.load_plan_exports(session)
+    base = f"/api/v2/sessions/{session_id}/plans"
+    for method, path in (("GET", base), ("POST", base + "/plan-export/skill-draft")):
+        denied = client.request(method, path, headers={"X-User-ID": "bob"})
+        assert denied.status_code == 403
+        assert _clean_stores[-1]["event_type"] == "policy_decision"
+        assert _clean_stores[-1]["outcome"] == "deny"
+        assert _clean_stores[-1]["details"]["reason"] == "session_owner_required"
+    validator.assert_not_called()
+    listed = client.get(base, headers={"X-User-ID": "alice"}).json()["plans"]
+    assert len(listed) == 1 and listed[0]["plan_id"] == "plan-export"
+    assert "steps" not in listed[0]
+    response = client.post(base + "/plan-export/skill-draft", headers={"X-User-ID": "alice"})
+    assert response.status_code == 200
+    draft = response.json()
+    assert draft["mode"] == "plan"
+    front = yaml.safe_load(draft["markdown"].split("---", 2)[1])
+    assert front["kind"] == "knowledge"
+    assert "steps" not in front and "risk_class" not in front
+    assert [s["tool_name"] for s in front["remediation_plan"]["steps"]] == [
+        s["tool_name"] for s in snapshot["steps"]]
+    assert "postcondition: not_checked" in draft["markdown"]
+    assert "postcondition: confirmed" in draft["markdown"]
+    assert "Healthy after 2" in draft["markdown"]
+    assert SESSION_STORE.load_plan_exports(session) == before
+    event = _clean_stores[-1]
+    assert event["event_type"] == "remediation_skill_draft_generated"
+    assert event["details"]["plan_id"] == "plan-export"
+    assert "arguments" not in json.dumps(event)
+
+
+@pytest.mark.parametrize("case,status", [("missing", 404), ("invalid", 502),
+                                         ("unconfigured", 503), ("deleted", 404)])
+def test_plan_draft_fails_closed(monkeypatch, _clean_stores, case, status):
+    from unittest.mock import AsyncMock
+    from agent_service.services.skills_client import SkillsDependencyNotConfigured
+
+    client = TestClient(create_app())
+    sid = _make_session(client, "alice")
+    session = SESSION_STORE.get_session(sid)
+    if case != "missing":
+        SESSION_STORE.save_plan_export(session, _retained_plan())
+
+    async def validate(*args):
+        if case == "unconfigured":
+            raise SkillsDependencyNotConfigured("not configured")
+        if case == "deleted":
+            SESSION_STORE.delete_session(sid)
+        return case != "invalid", None
+
+    monkeypatch.setattr(v2_routes, "validate_skill_draft", AsyncMock(side_effect=validate))
+    response = client.post(f"/api/v2/sessions/{sid}/plans/plan-export/skill-draft",
+                           headers={"X-User-ID": "alice"})
+    assert response.status_code == status
+    assert not any(e["event_type"] == "remediation_skill_draft_generated" for e in _clean_stores)
+
+
 def _configured_settings() -> RuntimeSettings:
     return RuntimeSettings(
         skills_service_url="http://skills-hub:8000",

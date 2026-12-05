@@ -389,6 +389,25 @@ rules:
     decision:
       outcome: allow
 
+  # Plan-anchored skill-draft export (SPEC-081 R-10): remediation:skill_draft
+  # gates exporting a proposal-only draft from one of the caller's own retained
+  # (terminal) remediation plans. The output is an ephemeral, validated Markdown
+  # handover — nothing is published and no execution authority is restored — but
+  # drafting skills for the team repository is an operational act, so it follows
+  # the session:skill_draft grant pattern: developer and read-only-observer are
+  # denied by default. The route dual-gates with session ownership, so this grant
+  # alone never admits a caller who does not own the plan's session.
+  - id: allow-operators-remediation-skill-draft
+    domain: action_authz
+    description: Platform admins, approvers, and operators may export proposal-only drafts from their own retained plans.
+    priority: 100
+    enabled: true
+    match:
+      roles_any: ["platform-admin", "approver", "operator"]
+      actions_any: ["remediation:skill_draft"]
+    decision:
+      outcome: allow
+
   # Incident-anchored skill drafts (SPEC-045 R-3): incident:skill_draft
   # gates converting an incident's validated triage into a skill draft.
   # The route dual-gates with incident:read, so this grant alone never

@@ -515,6 +515,148 @@ class CompositionReadPathTests(unittest.TestCase):
         )
 
 
+# SPEC-081 R-10: a published remediation-plan template is a *knowledge* skill
+# carrying an additive ``remediation_plan`` (ordered proposal-only steps) plus the
+# ``remediation-plan`` tag. The agent-platform lookup client queries
+# ``GET /skills/search?q=<profile>&tag=remediation-plan&limit=5`` and reads
+# ``remediation_plan`` off each match summary; these route tests pin that exact
+# contract on the skills-hub side. agent-platform holds no skills_hub dependency,
+# so the two products meet here — over the real HTTP route, not a shared import.
+DOC_TEMPLATE = """---
+title: Restore checkout
+description: Proposal-only recovery for k8s pod degradation.
+kind: knowledge
+tags: [remediation-plan, k8s-pod-degradation]
+remediation_plan:
+  profile: k8s-pod-degradation
+  steps:
+    - tool_name: k8s.delete_pod
+      arguments:
+        namespace: default
+        name: checkout
+      intent: Proposal 1
+      expected_postcondition: Target is healthy
+    - tool_name: k8s.restart_deployment
+      arguments:
+        namespace: default
+        name: checkout
+      intent: Proposal 2
+      expected_postcondition: Target is healthy
+---
+
+Historical k8s pod degradation recovery; execution completed, postcondition not_checked.
+"""
+
+# A same-topic knowledge skill WITHOUT the template or the remediation-plan tag.
+# It matches the profile query, so only the tag filter can exclude it — proving
+# the tag (not the query) narrows the lookup to published templates.
+DOC_PLAIN_TRIAGE = """---
+title: Pod degradation triage
+description: Read-only triage for k8s pod degradation.
+tags: [k8s-pod-degradation]
+---
+
+Diagnose k8s pod degradation before proposing any recovery.
+"""
+
+
+class RemediationTemplateSearchTests(unittest.TestCase):
+    """SPEC-081 R-10: the search route is the contract seam the agent-platform
+    template lookup depends on — ``q=<profile>&tag=remediation-plan`` returns
+    exactly the published template, and its match summary carries the ordered
+    ``remediation_plan`` (kind=knowledge, body-less, no flow authority)."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        (self.root / "RestoreCheckout.md").write_text(DOC_TEMPLATE)
+        (self.root / "PodDegradationTriage.md").write_text(DOC_PLAIN_TRIAGE)
+        sources = json.dumps(
+            [{"source_id": "recovery", "type": "local", "path": str(self.root)}]
+        )
+        self._patcher = patch.dict(
+            os.environ,
+            {
+                "SKILLS_STORE_BACKEND": "memory",
+                "SKILLS_SOURCES": sources,
+                "SKILLS_QUERY_CLIENTS": QUERY_CLIENTS,
+                "SKILLS_SYNC_INTERVAL_SECONDS": "3600",
+            },
+        )
+        self._patcher.start()
+        get_settings.cache_clear()
+        self._client_cm = TestClient(create_app())
+        self.client = self._client_cm.__enter__()
+        self._wait_synced()
+
+    def tearDown(self) -> None:
+        self._client_cm.__exit__(None, None, None)
+        get_settings.cache_clear()
+        self._patcher.stop()
+        self._tmp.cleanup()
+
+    def _wait_synced(self, expected: int = 2, timeout: float = 5.0) -> None:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            body = self.client.get("/api/v1/skills/status").json()
+            for source in body["sources"]:
+                if source["accepted"] >= expected or source["last_error"]:
+                    return
+            time.sleep(0.05)
+        raise AssertionError("source did not sync in time")
+
+    @property
+    def auth(self) -> dict[str, str]:
+        return {"authorization": _basic("tool-gateway", "tg-secret")}
+
+    def test_profile_query_without_tag_matches_both_topics(self) -> None:
+        # Baseline: the profile query alone reaches both the template and the
+        # plain same-topic skill, so the tag filter below is what narrows it.
+        response = self.client.get(
+            "/api/v1/skills/search?q=k8s-pod-degradation&limit=5",
+            headers=self.auth,
+        )
+        self.assertEqual(response.status_code, 200)
+        ids = {m["skill_id"] for m in response.json()["matches"]}
+        self.assertEqual(
+            ids,
+            {"recovery/restorecheckout", "recovery/poddegradationtriage"},
+        )
+
+    def test_tag_filter_returns_only_the_published_template(self) -> None:
+        response = self.client.get(
+            "/api/v1/skills/search"
+            "?q=k8s-pod-degradation&tag=remediation-plan&limit=5",
+            headers=self.auth,
+        )
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["total"], 1)
+        (match,) = body["matches"]
+        self.assertEqual(match["skill_id"], "recovery/restorecheckout")
+        self.assertEqual(match["kind"], "knowledge")
+        # The summary is body-less and carries no executable-flow authority ...
+        self.assertNotIn("body", match)
+        for absent in (
+            "steps", "sub_skills", "web_target", "risk_class", "flow_intent",
+        ):
+            self.assertNotIn(absent, match)
+        # ... and the ordered proposal template rides along verbatim, which is
+        # exactly the shape the agent-platform lookup client validates.
+        template = match["remediation_plan"]
+        self.assertEqual(template["profile"], "k8s-pod-degradation")
+        self.assertEqual(
+            [s["tool_name"] for s in template["steps"]],
+            ["k8s.delete_pod", "k8s.restart_deployment"],
+        )
+        for step in template["steps"]:
+            self.assertEqual(
+                step["arguments"], {"namespace": "default", "name": "checkout"}
+            )
+            self.assertTrue(step["intent"])
+            self.assertEqual(step["expected_postcondition"], "Target is healthy")
+
+
 # Shared fixture set for the route/CLI parity guard: every case exercises a
 # frontmatter-contract rule so both code paths can answer identically.
 PARITY_FIXTURES = {

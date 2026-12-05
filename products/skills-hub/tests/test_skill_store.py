@@ -38,6 +38,7 @@ def _skill(
     kind=None,
     steps=None,
     sub_skills=None,
+    remediation_plan=None,
 ) -> Skill:
     return Skill(
         skill_id=skill_id,
@@ -53,6 +54,7 @@ def _skill(
         kind=kind,
         steps=steps,
         sub_skills=sub_skills,
+        remediation_plan=remediation_plan,
         updated_at=NOW,
         body=body,
     )
@@ -433,6 +435,39 @@ class PostgresStoreAdapterTests(unittest.TestCase):
             ],
         )
 
+    def test_remediation_template_round_trip_and_additive_migration(self) -> None:
+        from psycopg.types.json import Jsonb
+
+        template = {"profile": "k8s-pod-degradation", "steps": [{
+            "tool_name": tool, "arguments": {"namespace": "default", "name": "checkout"},
+            "intent": "Recover checkout", "expected_postcondition": "Target is healthy",
+        } for tool in ("k8s.delete_pod", "k8s.restart_deployment")]}
+        skill = _skill("a/recovery", kind="knowledge", remediation_plan=template)
+        calls: list[dict] = []
+        store = PostgresSkillStore("postgresql://fake", connect=self._fake_connect(calls))
+        _run(store.initialize())
+        self.assertIn("ADD COLUMN IF NOT EXISTS remediation_plan JSONB", calls[0]["sql"])
+        calls.clear()
+        _run(store.replace_source("a", [skill]))
+        insert = calls[1]
+        self.assertIn("remediation_plan = EXCLUDED.remediation_plan", insert["sql"])
+        self.assertIsInstance(insert["params"]["remediation_plan"], Jsonb)
+        self.assertEqual(insert["params"]["remediation_plan"].obj, template)
+        self.assertIsNone(insert["params"]["steps"])
+        row = (
+            "a/recovery", "a", "recovery.md", "local", "T", "summary",
+            None, None, None, NOW, "body", None, None, None,
+            "knowledge", None, None, template,
+        )
+        read_calls: list[dict] = []
+        reader = PostgresSkillStore("postgresql://fake", connect=self._fake_connect(read_calls, rows=[row]))
+        recovered = _run(reader.get("a/recovery"))
+        self.assertIn("remediation_plan", read_calls[0]["sql"])
+        memory = InMemorySkillStore()
+        _run(memory.replace_source("a", [skill]))
+        self.assertEqual(recovered, _run(memory.get("a/recovery")))
+        self.assertEqual(recovered.summary()["remediation_plan"], template)
+
     def test_replace_source_keeps_a_knowledge_skill_steps_null(self) -> None:
         # An absent step list is SQL NULL, never JSON ``null``: the row-map
         # guard reads NULL back as ``None``, so the two backends agree.
@@ -443,6 +478,7 @@ class PostgresStoreAdapterTests(unittest.TestCase):
         _run(store.replace_source("a", [_skill("a/knowledge")]))
         self.assertIsNone(calls[1]["params"]["kind"])
         self.assertIsNone(calls[1]["params"]["steps"])
+        self.assertIsNone(calls[1]["params"]["remediation_plan"])
 
     def test_get_maps_web_flow_columns(self) -> None:
         calls: list[dict] = []

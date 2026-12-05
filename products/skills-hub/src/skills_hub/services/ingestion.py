@@ -25,7 +25,9 @@ from urllib.parse import urlparse
 
 import yaml
 
-from skills_hub.schemas.skill import Skill
+from pydantic import ValidationError
+
+from skills_hub.schemas.skill import RemediationTemplate, Skill
 
 LOGGER = logging.getLogger(__name__)
 
@@ -97,6 +99,7 @@ ALLOWED_KEYS = {
     # SPEC-057 R-1: optional composition class — the ordered ``sub_skills``
     # reference list a ``kind: composition`` skill carries.
     "sub_skills",
+    "remediation_plan",
 }
 VALID_RISK_CLASSES = ("read", "write")
 SKIPPED_BASENAMES = {"readme.md", "notice", "notice.md"}
@@ -296,6 +299,20 @@ def _validate_frontmatter(
     )
     if rejection is not None:
         return rejection
+
+    if "remediation_plan" in frontmatter:
+        if (frontmatter.get("kind", "knowledge") != "knowledge"
+                or any(key in frontmatter for key in (
+                    "web_target", "risk_class", "flow_intent", "steps", "sub_skills",
+                ))):
+            return Rejection(source_id, rel_path, "remediation_plan is knowledge-only; no flow authority")
+        try:
+            template = RemediationTemplate.model_validate(frontmatter["remediation_plan"])
+            encoded = json.dumps(template.model_dump(), allow_nan=False).encode("utf-8")
+            if len(encoded) > MAX_STEPS_BYTES:
+                raise ValueError("template too large")
+        except (ValidationError, ValueError, TypeError):
+            return Rejection(source_id, rel_path, "invalid or oversized remediation_plan")
 
     if len(body.encode("utf-8")) > MAX_BODY_BYTES:
         return Rejection(source_id, rel_path, "body exceeds 64 KiB")
@@ -688,6 +705,7 @@ def ingest_directory(
                 kind=frontmatter.get("kind"),
                 steps=frontmatter.get("steps"),
                 sub_skills=frontmatter.get("sub_skills"),
+                remediation_plan=frontmatter.get("remediation_plan"),
                 updated_at=updated_at,
                 body=body.lstrip("\n"),
             )
