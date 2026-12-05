@@ -41,6 +41,54 @@
   single-use dispatch — unchanged, per step). **No new ADR is expected**: R2 stays **under** the
   Decision-2 ceiling; the R3 autonomous-resolve revisit trigger remains **unmet and unopened**.
 
+## Implementation Progress (2026-12-05; live delivery gate closed)
+
+R-1–R-10 are implemented locally with development coverage, including advisory review, individually
+gated execution, cumulative stage splitting, audit reconstruction, live/durable portal context, and
+the R-10 owner-gated plan-draft export plus published-template preference. Terminal plans are
+retained as bounded, redacted, **export-only** snapshots in the **existing** durable session backends
+(no new table); a retained snapshot is historical export material — never a resumable cursor or
+execution authority — so the ratified process-local execution cursor is unchanged. The earlier R-3
+worker-proof blocker is superseded: both selected worker/Postgres cases passed and fresh processes
+recover completed receipts and the audit chain.
+
+Latest development suites (this increment): agent-platform **2182 passed, 32 subtests**; skills-hub
+**296 passed, 103 subtests**; platform-gateway **564 passed, 72 subtests**; audit-service **150
+passed**; tool-gateway six-emitter parity **5 passed, 22 subtests**; portal **622 passed (44 files)**
+with a clean `tsc --noEmit && vite build`; `validate-policy` **25 rules** and
+`validate-policy-scenarios` **169 API / 42 tools**; the closed audit `event_type` enum is **24**. The
+default local live-check passes **30 tests** (mocked-I/O pipeline scenarios plus real-route two-step
+receipt/postcondition cases with test-only receipts). [tasks.md](tasks.md) records exact evidence
+boundaries. These are development proofs against deterministic fixtures, fake/in-memory drivers, and
+mocked upstreams — **not** live or release acceptance.
+
+R-11's local check, four-point mapping, and configuration reference are updated. Root `make verify`
+passes end-to-end in a single invocation (`VERIFY_EXIT=0`), including the SPEC-063
+execution-failure campaign (**797 passed**), re-confirmed after the delivery fix below. The
+delivery docs are written — a `0.63.0` `CHANGELOG.md` entry and the dated release note
+[`2026-12-05-spec-081-multi-step-remediation-plans.md`](../../agentic-aiops-platform/release-notes/2026-12-05-spec-081-multi-step-remediation-plans.md)
+— and the version lockstep is bumped to **v0.63.0** across all 27 surfaces (`make validate-version`
+green; `uv.lock` self-versions refreshed with no third-party collision).
+
+The delivery gate is now **closed**. v0.63.0 was built and deployed to the dev cluster and the
+real-cluster live acceptance **PASSED** on both legs: the `--live` read-only pre-flight (both
+tool tiers gated **401**, zero model call) and the gated, billable one-turn park-and-deny proof
+(`PAID_EXIT=0`; `PARK_PROOF` staged exactly one pending mutating card with `mutation_calls=1`,
+**zero** dispatch, and `CLEANUP_PROOF` disposed the throwaway proposal/session without approval).
+
+The first billable attempt — run with the free-form multi-step knob **ON** against the real model —
+surfaced a genuine defect: the guardrail correctly refused a step naming a non-admitted tool
+(`FreeFormStepRejected("tool_not_admitted")`), but the exception was uncaught at the HTTP boundary
+and leaked as a **502**. Fixed by converting the refusal to a graceful **fail-closed** at the
+boundary — the JSON `chat` route returns **422** (`remediation plan refused: …`) and the two SSE
+routes (`chat_stream`, `replan`) project a bounded refusal narrative via `fallback_stream`
+(`PLAN_REFUSED_NARRATIVE`) — plus two regression tests (agent-platform 2180 → **2182 passed**);
+the orchestration-layer propagation contract is unchanged. The deterministic park-and-deny proof
+then ran on the shipped-default free-form-knob **OFF** declared-step path; free-form multi-step
+stays covered by the green mocked leg. The dev-k8s source overlay knob is restored to `true`
+(the running cluster remains at the accepted knob-off config until the next `make deploy`). What
+remains is the release commit, the annotated `v0.63.0` tag, and the push.
+
 ## Summary
 
 Extends the delivered conversational remediation flow (SPEC-078 R1) from a **single** staged
@@ -87,11 +135,13 @@ type, and the autonomy ceiling stay exactly as delivered.
 
 A remediation-intent chat turn (the delivered SPEC-078 entry, unchanged) may synthesize an
 **ordered plan** of 2..N step proposals. Plan steps come from a **source hierarchy** (operator
-direction 2026-12-02; **grounding correction 2026-12-03, approved**): a **runbook-declared
-MULTI-step template** would be tier 1, but none exists in v1 — `remediation_shape` is a single
-string and widening it to a declared ordered template is a Non-Goal (this is the R-10 skill-draft
-graduation target). The v1 multi-step source is therefore **agent-composed free-form steps** (tier
-2), admitted **only** for a **stageable** profile (`remediation_shape` present) and **only under the
+direction 2026-12-02; **grounding correction 2026-12-03, approved**): tier 1 is a **published
+MULTI-step template** — `remediation_shape` is a single string and widening it to a declared ordered
+template is a Non-Goal, so R-10 realizes tier 1 instead as a *published* `remediation_plan` template
+(a knowledge skill looked up by exact profile through skills-hub and preferred only when a read-only
+applicability check admits it), never by widening `remediation_shape`. Absent an admitted published
+template, the multi-step source is **agent-composed free-form steps** (tier 2), admitted **only** for
+a **stageable** profile (`remediation_shape` present) and **only under the
 guardrail package**: every free-form step is a **single existing policy-admitted tool call**
 (deny-by-default allowlist) with a bounded argument schema — no scripts, no opaque-expression
 actions — **and** carries a **declared expected post-condition**, **and** free-form composition runs
@@ -124,8 +174,9 @@ remediation stays byte-identical to today.
   as parked cards; a free-form step naming a non-admitted tool, lacking a declared post-condition,
   or composed on a degraded diagnosis fails closed with **zero** parks; with the free-form knob off
   only the single declared-step fallback composes (never a multi-step plan), and a diagnosis-only
-  profile composes nothing even with the knob on and candidates present; a clarification answer
-  alone parks and dispatches nothing; a non-remediation turn and a single-proposal remediation turn
+  profile composes nothing even with the knob on and candidates present; advisory review parks no
+  mutation, and its owner-only Continue answer stages only step 1 but authorizes no dispatch;
+  a non-remediation turn and a single-proposal remediation turn
   are byte-identical to the delivered v0.62.x behavior; the route dispatches nothing.
 
 ### R-2: Just-in-time per-step staging with post-execution re-diagnosis
@@ -197,8 +248,9 @@ subsequent remediation-intent turn on the session starts a **fresh** plan id.
 
 - **Acceptance:** scenario tests for card-dismiss abort and chat-abort: plan state cleared, no
   further staging on later execution completions, audit trail reconstructable; TTL expiry reuses
-  the delivered park-expiry path with the plan cleared; the closed 23-value `event_type` enum is
-  unchanged (drift guard green).
+  the delivered park-expiry path with the plan cleared; abort mints **no** new `event_type` (it
+  rides the existing bracket), so the closed enum — now 24 values after R-10's unrelated
+  `remediation_skill_draft_generated` addition — is unchanged by abort (drift guard green).
 
 ### R-7: Audit reconstructability of the plan chain
 
@@ -485,12 +537,61 @@ reference gains both knobs (`AGENT_REMEDIATION_PLAN_MAX_STEPS`,
   `plan_summary`): the operator ratified a **trail-only, fail-safe cursor** — the live `ActivePlan` cursor
   stays in-memory (a restart drops it; no step auto-dispatches without its own distinct-human gate), and
   "durable" means the parked step's record resolves to `denied`/`expired` with its plan correlation intact
-  (no new table). Abort audits through the **existing** event types — the closed 23-value `event_type` enum
-  is unchanged (`test_audit_event_type_enum_is_unchanged_at_23` green; deny→`confirmation_decided`,
-  delete→`session_deleted`, expiry→the existing expired record). The abort-side of the R-3
-  composite-approval guard is pinned end to end at the real signed-dispatch seam: a two-step plan whose
-  step 1 is approved and signed emits **exactly one** `execution_requested` with a durable receipt, chaining
-  step 2 only parks (never dispatches), and an abort at step 2 clears the plan so the signed worker is never
-  re-entered (count stays 1). +5 tests (expiry clears the cursor + survives an interrupt failure, session
+  (no new table). Abort audits through the **existing** event types (deny→`confirmation_decided`,
+  delete→`session_deleted`, expiry→the existing expired record), so the abort path mints **no** new
+  `event_type`. R-10 separately adds exactly one value (`remediation_skill_draft_generated`), bringing the
+  closed enum to 24 (`test_audit_event_type_enum_adds_only_plan_draft_at_24` green). **Evidence corrected 2026-12-04:**
+  the abort-side test pins **one signed request**, one `execution_requested`, and a stored `requested`
+  row; step-2 chaining uses mocked post-execution state. It neither runs a worker nor persists a
+  completed receipt, so the full R-3 receipt proof remains open. +5 tests (expiry clears the cursor +
+  survives an interrupt failure, session
   delete clears the cursor, a later turn registers a fresh plan id, and the abort-side dispatch guard); full
   agent-platform suite 2066 passed, 32 subtests.
+- 2026-12-04: **R-1 advisory review landed (Stage 3c2)** — multi-step composition parks a deterministic
+  live-only SPEC-080 review before any mutation card. Continue consumes an owner-only single-use
+  claim, rechecks current-token discovery and free-form guardrails, and stages only step 1 through
+  the existing executor/HITL seam. The gateway rechecks the existing `remediate:stage` action using
+  trusted pending metadata; the answer never grants execution approval. Other requests revision or
+  reordering under a new plan id and a fresh review, including a revision down to one step; Abort
+  stages nothing. Synthetic expiry skips SDK resume and clears the cursor. Single-proposal and
+  unscoped paths remain unchanged; contracts, policy bundle, audit enum, and execution envelope are
+  unchanged. Lifecycle/safety coverage: 17 new agent-platform tests and 4 new gateway tests.
+  Full suites: 2083 agent-platform tests (32 subtests), 559 gateway tests (51 subtests); policy
+  validation and both scenario engines green. No browser/live verification or release gate run.
+- 2026-12-04: **R-3 guard increment implemented locally; receipt acceptance still open.** A plan park
+  must contain exactly one scheduled call matching the server-owned step's tool and arguments;
+  empty/batched, stale, changed, and unscheduled proposals fail before any card is registered.
+  Plan resume restores executor restrictions, records no reusable browser-flow authority, and
+  rejects SDK mutation re-parks outside the chain. Non-plan compatibility and each step's unchanged
+  gateway self-approval rule are covered. Full suites: 2097 agent tests (32 subtests), 560 gateway
+  tests (53 subtests), 94 non-Docker worker tests (43 subtests); policy checks green.
+  The new real-worker/Postgres abort/complete scenarios have **not passed**: fixture development
+  failures were followed by an unresponsive Docker prerequisite. Updated fixtures await rerun.
+  R-3 remained incomplete at that checkpoint; the later passing evidence below supersedes this
+  blocker. No release, browser/live acceptance, commit, push, or deployment occurred.
+- 2026-12-04: **R-3/R-7 development proof passed; R-8/R-9 reconciled.** Both selected worker/Postgres
+  cases in `20261204T103737Z-4e0cd232fa62` passed: deny step 2 preserves one completed execution;
+  independently approve each yields two. Real gateway confirmation-service checks run through an
+  in-process adapter; outer route admission/token verification and authenticated audit HTTP ingest
+  are outside that probe. Fresh processes recover receipts and reconstruct the directly persisted
+  audit envelopes by plan/step ordinals. Agent correlation/audit role stays at call sites; no-card
+  staging audits deny and stale gateway ids cannot borrow another park's context. Six-emitter parity
+  is green with the unchanged 23-value enum. Splitting, runtime flags/dev source wiring, and portal
+  live/durable context tests are complete; both knobs are now in the configuration reference.
+- 2026-12-04: **R-11 local two-step check implemented.** The default gated-script leg now drives real
+  agent routes, permission ASK, single-call parks, signing, and post-execution diagnosis with a
+  test-only legacy receipt fixture. Missing/failed/mismatched receipts and divergent postconditions
+  prevent the next mutation park; success yields a fresh step-2 id with no further request or
+  automatic approval. The fixture explicitly approves step 1 and denies step 2. No production
+  receipt-injection path or live approval was added. Local script: **29 passed**; full agent suite:
+  **2122 passed, 32 subtests**. R-10 retention/design and remaining R-11/delivery gates stay open.
+- 2026-12-04: **R-10 complete; docs + schema reconciled to shipped behavior.** Bounded export-only
+  plan retention landed in the existing durable session backends (≤10/session, ≤64 KiB each, no new
+  table, never a resumable cursor); the owner-gated `remediation:skill_draft` export and the
+  published `remediation_plan` template preference (tier 1, advisory-reviewed) shipped. The closed
+  audit `event_type` enum is now **24** (`remediation_skill_draft_generated`); `skill.schema.json` is
+  retitled v4 with the additive proposal-only `remediation_plan` documented; the authorization
+  matrix, this spec/plan/tasks, and the orchestration tier comment are reconciled. Verified this
+  increment: agent **2180**, skills **296**, gateway **564**, audit **150**, emitter parity **5**,
+  portal **622** + clean build, policy **25 rules / 169 api / 42 tools**, local live-check **30**.
+  R-11 live two-step and the delivery/release gates stay open (separate gates).

@@ -109,7 +109,7 @@ Restrictions:
 
 - denied every mutating and governance action: `tools:mutate`,
   `documents:*`, `session:skill_draft`, `incident:skill_draft`,
-  `session:skill_graduate`, and `audit:read`
+  `remediation:skill_draft`, `session:skill_graduate`, and `audit:read`
 - not a `tier_2` designated approver (`approvals:list` denied)
 
 Example group mapping:
@@ -633,6 +633,7 @@ narrative below.
 | `session:skill_graduate` | SPEC-055 | ✓ | ✓ | ✓ | — | — | — |
 | `runtime:flags` | SPEC-072 | ✓ | ✓ | ✓ | — | — | — |
 | `remediate:stage` | SPEC-077 | ✓ | — | ✓ | — | — | — |
+| `remediation:skill_draft` | SPEC-081 | ✓ | ✓ | ✓ | — | — | — |
 
 > **`tools:mutate` approval overlay.** The `✓` cells are the `allow` grant; every
 > mutating run additionally parks behind the tier_2 `require-approval-tools-mutate`

@@ -68,9 +68,11 @@ advisory/re-plan/stage-splitting clarifications reuse the delivered **read-only*
   `orchestration.py`, the `_resolve_admitted_tools(...)` derivation plus the `stage_remediation(...,
   step=)` extension that shapes the step-1 prompt for a free-form step.
 - **chosen approach:** the synthesis reads the **source hierarchy** (**grounding correction
-  2026-12-03, operator-approved**): a runbook-declared **MULTI-step** template would be tier 1, but
-  none exists in v1 (`remediation_shape` is a single string; widening it is a Non-Goal and the R-10
-  graduation target), so the v1 multi-step source is **agent-composed free-form steps** (tier 2),
+  2026-12-03, operator-approved**): tier 1 is a **published MULTI-step template** — `remediation_shape`
+  is a single string and widening it is a Non-Goal, so R-10 realizes tier 1 instead as a *published*
+  `remediation_plan` template (a knowledge skill looked up by exact profile through skills-hub,
+  preferred only when a read-only applicability check admits it). Absent an admitted published
+  template, the multi-step source is **agent-composed free-form steps** (tier 2),
   admitted **only** for a **stageable** profile and **only** under the guardrail package — each
   free-form step is a **single existing policy-admitted tool call** (deny-by-default allowlist) with
   a bounded argument schema (**no** scripts, **no** opaque-expression actions), carries a **declared
@@ -107,6 +109,18 @@ advisory/re-plan/stage-splitting clarifications reuse the delivered **read-only*
   fails. A free-form step 1 (which already names its single admitted tool + bounded arguments) shapes
   the staging prompt so the parked card matches the registered plan's step 1; a declared step leaves
   the R1 prompt byte-identical.
+  **Advisory review (Stage 3c2, 2026-12-04):** multi-step composition now stops before staging on
+  `build_plan_review_frame`, a deterministic live-only SPEC-080 card in the shared park slot.
+  `ActivePlan.review_confirm_id` + the initial diagnosis retain the proposed plan at index 0.
+  Continue is owner-only and single-claim; `stage_reviewed_plan` rechecks current-token discovery,
+  free-form enablement/guardrails, then uses `_stage_composed_plan` → `stage_remediation` to park
+  only step 1 under its own distinct-human approval. The gateway reads trusted pending metadata
+  to recheck `remediate:stage` for Continue/revision (an unambiguous Abort needs only chat).
+  Other supplies revision/reordering directions: recompose with a new id and review again, even
+  when the revision produces one step. Abort, expiry, and cancelled continuation clear state.
+  No SDK reply is resumed for synthetic cards. The SSE terminal is the review card, not
+  `message_end`; normal single-proposal and unscoped turns retain their previous paths.
+  Synthetic review/re-plan cards remain live-only under Stage 3f's trail-only posture.
 - **alternatives rejected:** runbook-declared-only (my original OQ-1 recommendation) — rejected
   because only two stageable profiles exist today and each declares a single-string
   `remediation_shape`, making a declared-first precedence near-inert (it could never synthesize a
@@ -158,8 +172,8 @@ advisory/re-plan/stage-splitting clarifications reuse the delivered **read-only*
   `run_conversational_remediation` on the owner's revised direction (fresh diagnosis + fresh per-step
   gates), superseding the diverged plan — never an in-place edit of a parked/approved step. With HITL
   bridging off it falls back to the plain fail-closed clear (`kind="diverged"`). Live-only this increment
-  (no durable record): the in-process correlation the answer needs does not yet survive a restart, so
-  durable re-plan persistence rides the abort/expiry increment (R-6).
+  (no durable record): Stage 3f ratified trail-only confirmation history with a fail-safe,
+  process-local cursor. Synthetic review/re-plan cards remain live-only; R-6 does not persist them.
 - **alternatives rejected:** pre-parking all N steps up front (an approval would bind to stale world
   state — the OQ-3 recommendation, ratified); in-place edit of a parked step (breaks the immutable
   single-use claim fence); silent auto-re-plan without a human (violates the Decision-2 ceiling).
@@ -178,6 +192,20 @@ advisory/re-plan/stage-splitting clarifications reuse the delivered **read-only*
 - **alternatives rejected:** a plan-level "approve all" (ADR-0011 forbids it — a composition carries
   no authority); transactional rollback across steps (no distributed-transaction machinery exists and
   none is introduced).
+- **Implemented guard increment (2026-12-04, local/uncommitted):** the existing park builder
+  now rejects all but one call matching the server's next scheduled step (canonical tool name and
+  argument digest), before registry/presentation writes. Plan correlation grants no authority and
+  stays off signed envelopes. Plan confirmation resume restores the executor role; browser steps
+  use action cards, record no reusable flow approval, and SDK mutation re-parks fail closed outside
+  the orchestration chain. Ordinary non-plan parks/resumes retain their existing behavior.
+- **Evidence boundary (updated 2026-12-04):** both real-worker/Postgres scenarios in the existing
+  failure harness (`SPEC-081-R3`: abort after first / approve each) passed in development. They use
+  the real gateway confirmation service through an in-process adapter to agent routes, real signing,
+  worker dispatch/claims, completed receipts, and fresh-process recovery. They do not verify outer
+  gateway admission or tokens. Captured emitter envelopes are persisted directly through the audit
+  store, then reconstructed in a fresh process. The full failure campaign and live acceptance remain
+  open; `tasks.md` records the evidence path and limits. SDK terminal frames and recovery projections
+  alone cannot advance a plan; failed/incomplete resumes discard the buffered terminal and clear it.
 
 ### R-4: Additive plan-correlation contract increment (additive stream + durable-card bumps; `execution-request` byte-unchanged)
 
@@ -251,11 +279,14 @@ advisory/re-plan/stage-splitting clarifications reuse the delivered **read-only*
   state rides the **existing** R-4 correlation columns under a ratified **trail-only, fail-safe cursor**:
   the live `ActivePlan` stays in-memory (restart drops it; no step auto-dispatches without its own
   distinct-human gate) and "durable" means the parked step's record resolves to `denied`/`expired` with
-  its `plan_id`/`step_index` intact (no new table). The closed 23-value `event_type` enum is unchanged
-  (`test_audit_event_type_enum_is_unchanged_at_23` green). The abort-side of the R-3 guard is pinned end
-  to end at the real signed-dispatch seam (`_prepare_executions`): step-1 approval emits **exactly one**
-  `execution_requested` + a durable receipt, chaining step 2 only parks, and an abort at step 2 clears the
-  plan so the signed worker is never re-entered (count stays 1). +5 tests; suite 2066 passed, 32 subtests.
+  its `plan_id`/`step_index` intact (no new table). The abort path mints no new `event_type`; R-10 adds
+  exactly one (`remediation_skill_draft_generated`), so the closed enum is now 24
+  (`test_audit_event_type_enum_adds_only_plan_draft_at_24` green). **Evidence correction (2026-12-04):** the
+  abort-side test invokes the real signing/request-persistence seam (`_prepare_executions`) once,
+  retaining one `execution_requested` and a stored request while step-2 chaining/abort use mocked
+  post-execution state. It does not execute a worker or persist a completed receipt. The separate
+  passing R-3 worker cases now provide that proof; this earlier test remains request-only evidence.
+  Stage 3f added 5 tests; its suite was 2066 passed, 32 subtests.
 
 ### R-7: Audit reconstructability of the plan chain
 
@@ -272,6 +303,12 @@ advisory/re-plan/stage-splitting clarifications reuse the delivered **read-only*
   to the same human + delegated token. **No new event type** on the R-1…R-9 path.
 - **alternatives rejected:** a dedicated `remediation_step_*` event family (widens the closed enum
   across all six emitters and duplicates what the additive detail + `agent_role` already convey).
+- **implemented locally:** `PlanStepContext` carries stage/step/confirmation correlation through
+  per-step diagnosis, staging, and execution call sites. Human gateway decisions use only the exact
+  matching parked record's correlation and do not fabricate an agent role. No-card staging audits
+  deny; stale confirmation ids cannot borrow another park's details. The six emitter implementations
+  remain normalized-AST-identical. Worker cases reconstruct the persisted ordered chain from a fresh
+  process using explicit ordinals and cursor pages of size 3; no new event type on this path.
 
 ### R-8: Portal surfacing — step context on the existing inbox card (no new view)
 
@@ -285,6 +322,9 @@ advisory/re-plan/stage-splitting clarifications reuse the delivered **read-only*
   inbox path and role gates are unchanged.
 - **alternatives rejected:** a dedicated plan view / stepper route (adds a portal surface and a
   permission for what a single bounded line conveys).
+- **implemented locally:** live SSE decoding/state and durable transcript/inbox projections retain
+  optional plan context. Rendered-DOM and adapter regressions pass; full portal verification is
+  44 files / 611 tests plus TypeScript/Vite build. Browser/live acceptance remains a separate gate.
 
 ### R-9: Over-cap stage splitting with cumulative-context review (no hard stage cap in v1)
 
@@ -302,6 +342,11 @@ advisory/re-plan/stage-splitting clarifications reuse the delivered **read-only*
 - **alternatives rejected:** fail-closed on over-cap (blocks legitimate long runbooks the operator
   explicitly wants staged); a hard stage cap in v1 (premature — no field data yet, and each boundary
   is already a human gate; the cap is deferred pending the audited stage-count distribution).
+- **implemented locally:** seven-step scenarios cover caps 1/3/5, cumulative summaries and narrated
+  remainder, fresh stage/plan ids after diagnosis, and abort at a boundary. Invalid later candidates
+  fail before the first review. Settings enforce 1..5 at startup, the free-form runtime flag is
+  inventoried, and dev source configuration opts in at cap 3. Both knobs are documented; this does
+  not claim that a deployment has applied them.
 
 ### R-10: Plan-anchored skill-draft graduation (free-form today, declared tomorrow)
 
@@ -327,6 +372,14 @@ advisory/re-plan/stage-splitting clarifications reuse the delivered **read-only*
   human gate and the owner posture); reusing the incident anchor (a plan is a distinct anchor with its
   own serialized-step shape); deferring graduation out of v1 (the operator chose it in v1 so
   free-form knowledge accumulates from day one — "free-form today, declared tomorrow").
+- **implementation prerequisite — resolved (retention landed):** terminal plans are retained as
+  bounded, redacted, **export-only** snapshots in the **existing** durable session backends
+  (PostgreSQL `sessions.plan_exports` JSONB; Redis `plan_exports` in the session JSON; memory
+  `SessionRecord`), ≤10/session and ≤64 KiB each, lifetime-bound to the owning session. A retained
+  snapshot survives `PlanRegistry.clear` but is historical export material — it never restores an
+  execution cursor or dispatch authority. Completion is not inferred from approval alone, and the
+  final business postcondition is labeled `not_checked` (the current final-step path does not check
+  it). Published templates remain non-authoritative proposals, not executable-flow batch authority.
 
 ### R-11: Evidence — four-point gate, scenario suite, gated live-check, docs
 
@@ -343,6 +396,15 @@ advisory/re-plan/stage-splitting clarifications reuse the delivered **read-only*
   living docs, including **both** new knobs in the configuration reference. Root `make verify` green.
 - **alternatives rejected:** unit tests alone (cannot prove the per-step park + zero-dispatch +
   re-diagnose loop end-to-end); an ungated always-live check (incurs cost on every `make test`).
+- **local check implemented:** the default script leg includes five real-agent-route scenarios with
+  deterministic SDK/diagnosis fixtures and test-only legacy receipt persistence. Advisory review and
+  first park sign nothing; explicit fixture approval of step 1 permits diagnosis/postcondition checks
+  and a distinct step-2 park, with no additional request until a separate decision. Missing, failed,
+  and digest-mismatched receipts suppress continuation; divergence offers only a re-plan card. The
+  fixture denies step 2 and preserves step 1's receipt. It proves neither real worker acceptance nor
+  gateway authentication. The live leg remains single-proposal/deny-only, with no receipt-injection
+  or auto-approval bypass. Live two-step design/acceptance remains open. Latest agent suite: 2122
+  tests / 32 subtests; local script: 29 tests. Four-point mapping and evidence limits are in `tasks.md`.
 
 ## Sequencing And Dependencies
 
@@ -411,11 +473,12 @@ advisory/re-plan/stage-splitting clarifications reuse the delivered **read-only*
   posture). Both are overlay-rendered and documented in `configuration-reference.md`. The plan path
   reuses the delivered `AGENT_ORCHESTRATION_MAX_STEPS` and the `PLATFORM_GATEWAY_*_TIMEOUT_SECONDS`
   budgets; no new worker, gate, or dispatch budget.
-- **migration:** an additive extension to the durable confirmation-record store for plan state
-  (`plan_id` + step index + the serialized plan), backward compatible — existing rows default to
-  "no plan" and render exactly as v0.62.x. The one additive audit `event_type` value is appended to
-  the closed enum with all emitters + the drift guard updated in lockstep (no rewrite of existing
-  audit rows).
+- **migration:** R-4/R-6 persist additive confirmation correlation (`plan_id`, step index/count,
+  summary), not a serialized plan or resumable cursor. Existing rows default to "no plan" and render
+  as v0.62.x. R-10 export-only snapshot retention is **landed** in the existing durable session
+  backends (additive `plan_exports`; existing sessions default to none) and never recovers execution
+  authority. The R-10 additive audit `event_type` (`remediation_skill_draft_generated`) is appended
+  with the closed-enum drift guards updated in lockstep to **24** (no rewrite of existing audit rows).
 - **backward compatibility:** the additive confirmation fields are optional, so a deployment that
   never synthesizes a plan behaves exactly as v0.62.x — the unscoped single-agent chat path and the
   single-proposal remediation path are **byte-identical**; `/api/v2/diagnose` + `/api/v2/remediate`
