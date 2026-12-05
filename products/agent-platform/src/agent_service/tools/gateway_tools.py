@@ -321,6 +321,8 @@ def _audit_execution_rejected(
         emit_audit_event,
     )
 
+    from agent_service.services.plan_context import plan_audit_details
+
     event = build_audit_event(
         "execution_rejected",
         context.get("request_id"),
@@ -330,6 +332,7 @@ def _audit_execution_rejected(
             "call_id": call_id,
             "tool_name": tool_name,
             "reason": reason,
+            **plan_audit_details(),
         },
         subject=context.get("decider_user_id"),
         username=context.get("decider_user_id"),

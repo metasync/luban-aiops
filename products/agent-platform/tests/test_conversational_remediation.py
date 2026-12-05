@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -38,6 +40,7 @@ from agent_service.services.hitl_confirmations import (
     PLAN_REGISTRY,
     PendingConfirmation,
 )
+from agent_service.services.kernel_confirmations import ConfirmationCoordinator
 from agent_service.services.runtime_dependencies import get_runtime_kernel
 from agent_service.api.v2.routes import REPLAN_STOP_NARRATIVE, _replan_choice
 from agent_service.services.orchestration import (
@@ -53,6 +56,7 @@ from agent_service.services.orchestration import (
     _resolve_admitted_tools,
     chain_next_plan_step,
     run_conversational_remediation,
+    stage_reviewed_plan,
     verify_step_postcondition,
 )
 from agent_service.services.plan_context import (
@@ -908,7 +912,24 @@ class _PlanConvCall:
         self.response_schema = response_schema
 
 
-class PlanningFakeKernel:
+class _PlanReviewKernel:
+    def build_plan_review_frame(self, session_id, user_name, *, plan, goal):
+        return ConfirmationCoordinator(self).build_plan_review_frame(
+            session_id, user_name, plan=plan, goal=goal
+        )
+
+
+def _continue_plan_review(kernel, session_id):
+    active = PLAN_REGISTRY.get(session_id)
+    review_id = active.review_confirm_id
+    CONFIRMATION_REGISTRY.claim(session_id, review_id, kernel.settings.hitl_confirm_timeout)
+    return _run(stage_reviewed_plan(
+        kernel, session_id=session_id, review_confirm_id=review_id,
+        user_name="alice", bearer_token="tok",
+    ))
+
+
+class PlanningFakeKernel(_PlanReviewKernel):
     """Conversational kernel + a read-only planning turn that emits structured
     free-form candidates (SPEC-081 R-1), capturing the plan-step context bound at
     the step-1 park (R-4). The planning turn is identified by the
@@ -958,7 +979,8 @@ class PlanningFakeKernel:
             )
         )
         verb = "parked" if pending is not None else "observed"
-        return BlockingReply(f"{verb}::{session_id}")
+        frame = {"type": "confirmation_request", "confirm_id": pending.confirm_id} if pending else None
+        return BlockingReply(f"{verb}::{session_id}", confirmation_request=frame)
 
     async def dispatch(self, pending):  # pragma: no cover - staging never calls it
         self.dispatches.append(pending)
@@ -1003,6 +1025,7 @@ class TestConversationalPlanWiring:
     def _isolate_plan_registry(self):
         yield
         PLAN_REGISTRY._by_session.clear()
+        CONFIRMATION_REGISTRY._by_session.clear()
 
     def test_knob_off_stays_byte_identical_single_step(self, monkeypatch):
         # Default overlay (knob OFF): admitted-tool discovery must not even run,
@@ -1066,6 +1089,10 @@ class TestConversationalPlanWiring:
         # The free-form plan supersedes the single declared step.
         assert result.plan.source == FREEFORM_STEP_SOURCE
         assert result.plan.step_count == 2
+        assert result.clarification_request["type"] == "clarification_request"
+        assert kernel.staging_calls == []
+        assert PLAN_REGISTRY.get("ses-3c-on").parked_step_index == 0
+        result = _continue_plan_review(kernel, "ses-3c-on")
         # R-2: the multi-step plan registered its in-flight state, step 1 parked.
         active = PLAN_REGISTRY.get("ses-3c-on")
         assert active is not None
@@ -1165,6 +1192,7 @@ class TestConversationalPlanWiring:
 
         # Operator aborts → the cursor is dropped.
         PLAN_REGISTRY.clear("ses-fresh")
+        CONFIRMATION_REGISTRY.resolve("ses-fresh", r1.clarification_request["clarification_id"])
         assert PLAN_REGISTRY.get("ses-fresh") is None
 
         # A later turn re-plans from scratch under a DIFFERENT plan id.
@@ -1179,8 +1207,276 @@ class TestConversationalPlanWiring:
         assert active is not None
         assert active.plan.plan_id == r2.plan.plan_id
         assert r2.plan.plan_id != aborted_plan_id
+        assert active.parked_step_index == 0
+        assert second.staging_calls == []
+        assert r2.clarification_request is not None
+
+
+class TestPlanReviewLifecycle:
+    @pytest.fixture(autouse=True)
+    def _isolate(self):
+        yield
+        PLAN_REGISTRY._by_session.clear()
+        CONFIRMATION_REGISTRY._by_session.clear()
+
+    def _start(self, monkeypatch, *, steps=None, published=False):
+        client = _client()
+        session = _new_session(client)
+        kernel = get_runtime_kernel()
+        monkeypatch.setattr(kernel, "settings", replace(kernel.settings, remediation_plan_freeform_enabled=True,
+                                                       tool_gateway_url="http://gw:8080"))
+        fake = ChainingFakeKernel(kernel.settings, plan_steps=_CANDIDATES if steps is None else steps)
+        monkeypatch.setattr("agent_service.tools.gateway_tools.discover_tools", _fake_discover)
+        from agent_service.services.orchestration import TEMPLATE_MATCH_SCHEMA
+        if published:
+            from unittest.mock import AsyncMock
+            monkeypatch.setattr(kernel, "settings", replace(kernel.settings,
+                skills_service_url="http://skills.test", skills_client_secret="fixture",
+                remediation_plan_freeform_enabled=False))
+            monkeypatch.setattr("agent_service.services.skills_client.find_remediation_templates",
+                AsyncMock(return_value=[{"skill_id": "team/recovery", "kind": "knowledge", "remediation_plan": {
+                    "profile": "k8s-pod-degradation", "steps": _CANDIDATES,
+                }}]))
+
+        async def reply_text(**kwargs):
+            if kwargs.get("response_schema") is TEMPLATE_MATCH_SCHEMA:
+                assert kwargs["read_only"] is True
+                return BlockingReply("template", {"applicable": True})
+            reply = await fake.reply_text(**kwargs)
+            if reply.confirmation_request:
+                assert not CONFIRMATION_REGISTRY.has_pending(session)
+                CONFIRMATION_REGISTRY._by_session[session] = fake.staging_calls[-1].pending
+            return reply
+
+        monkeypatch.setattr(kernel, "reply_text", reply_text)
+        results = []
+
+        async def capture_composition(kernel, **kwargs):
+            result = await run_conversational_remediation(kernel, **kwargs)
+            results.append(result)
+            return result
+
+        monkeypatch.setattr("agent_service.api.v2.routes.run_conversational_remediation", capture_composition)
+        response = client.get(
+            "/api/v2/chat/stream",
+            params={"session_id": session, "message": "fix checkout", "remediation_intent": "true",
+                    "remediation_profile": "k8s-pod-degradation"},
+            headers={"X-User-ID": "alice", "Authorization": "Bearer initial-token"},
+        )
+        assert response.status_code == 200, response.text
+        assert self._frames(response)[-1]["type"] == "clarification_request"
+        return client, session, kernel, fake, results[0]
+
+    def _answer(self, client, session, frame, *, selected=None, other=None, user="alice"):
+        answer = {"question": frame["questions"][0]["question"], "selected": selected or []}
+        if other is not None:
+            answer["other"] = other
+        return client.post(
+            f"/api/v2/sessions/{session}/clarification/answer",
+            json={"clarification_id": frame["clarification_id"], "answers": [answer]},
+            headers={"X-User-ID": user, "Authorization": "Bearer current-token"},
+        )
+
+    def _frames(self, response):
+        return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+
+    @pytest.mark.parametrize("published", [False, True])
+    def test_review_is_terminal_and_continue_only_stages_step_one(self, monkeypatch, published):
+        client, session, kernel, fake, result = self._start(monkeypatch, published=published)
+        assert result.plan.source == ("template" if published else "freeform")
+        review = result.clarification_request
+        pending = CONFIRMATION_REGISTRY.peek_parked(session)
+        assert pending.park_kind == "clarification"
+        assert pending.tool_calls == []
+        assert pending.reply_id == ""
+        assert fake.staging_calls == []
+        assert PLAN_REGISTRY.get(session).parked_step_index == 0
+        assert all(step["tool_name"] in review["questions"][0]["context"] for step in _CANDIDATES)
+        from agent_service.api.v2.routes import _project_remediation_result
+
+        async def project():
+            return [frame async for frame in _project_remediation_result(kernel, result, "req", session, None)]
+
+        stream = "".join(_run(project()))
+        import jsonschema
+        from test_contract_adapter import load_schema
+        review_event = json.loads(stream.split("data: ")[-1])
+        jsonschema.validate(review_event, load_schema("agent-stream-event.schema.json"))
+        assert '"type":"clarification_request"' in stream
+        assert '"type":"message_end"' not in stream
+        metadata = client.get("/api/v2/chat/pending-confirmation", params={"session_id": session},
+                              headers={"X-User-ID": "alice"}).json()
+        assert metadata["action"] == "remediate:stage"
+        response = self._answer(client, session, review, selected=["Continue"])
+        assert response.status_code == 200, response.text
+        frames = self._frames(response)
+        assert frames[0]["type"] == "clarification_result"
+        assert frames[-1]["type"] == "confirmation_request"
+        assert all(f["type"] != "message_end" for f in frames)
+        assert len(fake.staging_calls) == 1
+        assert fake.staging_calls[0].bearer_token == "current-token"
+        assert fake.staging_calls[0].role == "executor"
+        active = PLAN_REGISTRY.get(session)
+        assert active.plan.plan_id == result.plan.plan_id
         assert active.parked_step_index == 1
-        assert len(second.staging_calls) == 1
+        assert active.parked_confirm_id != review["clarification_id"]
+        assert fake.dispatches == []
+        duplicate = self._answer(client, session, review, selected=["Continue"])
+        assert duplicate.status_code in (404, 409)
+        assert len(fake.staging_calls) == 1
+
+    def test_abort_clears_both_slots_without_staging(self, monkeypatch):
+        client, session, _, fake, result = self._start(monkeypatch)
+        response = self._answer(client, session, result.clarification_request, selected=["Abort"])
+        assert response.status_code == 200
+        assert self._frames(response)[-1]["type"] == "message_end"
+        assert PLAN_REGISTRY.get(session) is None
+        assert CONFIRMATION_REGISTRY.peek_parked(session) is None
+        assert fake.staging_calls == fake.dispatches == []
+
+    @pytest.mark.parametrize("revised_steps", [list(reversed(_CANDIDATES)), _CANDIDATES[:1]])
+    def test_revision_and_reordering_require_fresh_review(self, monkeypatch, revised_steps):
+        client, session, _, fake, result = self._start(monkeypatch)
+        fake._plan_steps = revised_steps
+        response = self._answer(client, session, result.clarification_request,
+                                other="reorder the steps and keep only the necessary work")
+        assert response.status_code == 200, response.text
+        frame = self._frames(response)[-1]
+        assert frame["type"] == "clarification_request"
+        active = PLAN_REGISTRY.get(session)
+        assert active.plan.plan_id != result.plan.plan_id
+        assert active.parked_step_index == 0
+        assert active.review_confirm_id != result.clarification_request["clarification_id"]
+        assert [s.tool_name for s in active.plan.steps] == [s["tool_name"] for s in revised_steps]
+        assert fake.staging_calls == fake.dispatches == []
+        assert CONFIRMATION_REGISTRY.peek_parked(session).confirm_id == frame["clarification_id"]
+        self._answer(client, session, frame, selected=["Continue"])
+        assert len(fake.staging_calls) == 1
+        assert revised_steps[0]["tool_name"] in fake.staging_calls[0].message
+
+    @pytest.mark.parametrize("selected,other", [([], None), (["Continue"], "revise"), (["Continue", "Abort"], None)])
+    def test_ambiguous_answer_does_not_consume_review(self, monkeypatch, selected, other):
+        client, session, _, fake, result = self._start(monkeypatch)
+        response = self._answer(client, session, result.clarification_request, selected=selected, other=other)
+        assert response.status_code == 422
+        assert not CONFIRMATION_REGISTRY.peek_parked(session).claimed
+        assert PLAN_REGISTRY.get(session).review_confirm_id == result.clarification_request["clarification_id"]
+        assert fake.staging_calls == []
+
+    def test_non_owner_cannot_continue(self, monkeypatch):
+        client, session, _, fake, result = self._start(monkeypatch)
+        response = self._answer(client, session, result.clarification_request, selected=["Continue"], user="bob")
+        assert response.status_code in (403, 404)
+        assert not CONFIRMATION_REGISTRY.peek_parked(session).claimed
+        assert fake.staging_calls == []
+
+    def test_lost_cursor_does_not_resume_synthetic_sdk_reply(self, monkeypatch):
+        client, session, _, fake, result = self._start(monkeypatch)
+        PLAN_REGISTRY.clear(session)
+        response = self._answer(client, session, result.clarification_request, selected=["Continue"])
+        assert response.status_code == 409
+        assert fake.staging_calls == []
+
+    @pytest.mark.parametrize("failure", ["discovery", "flag", "axis"])
+    def test_continue_rechecks_admission_and_fails_closed(self, monkeypatch, failure):
+        client, session, kernel, fake, result = self._start(monkeypatch)
+        if failure == "flag":
+            monkeypatch.setattr(kernel, "settings", replace(kernel.settings, remediation_plan_freeform_enabled=False))
+        elif failure == "discovery":
+            async def no_tools(*args, **kwargs):
+                return []
+            monkeypatch.setattr("agent_service.tools.gateway_tools.discover_tools", no_tools)
+        else:
+            def deny():
+                from agent_service.services.orchestration import AgentRoleAxisDenial
+                raise AgentRoleAxisDenial("executor")
+            monkeypatch.setattr("agent_service.services.orchestration._enforce_staging_role_axis", deny)
+        response = self._answer(client, session, result.clarification_request, selected=["Continue"])
+        assert self._frames(response)[-1]["type"] == "error"
+        assert fake.staging_calls == fake.dispatches == []
+        assert PLAN_REGISTRY.get(session) is None
+        assert CONFIRMATION_REGISTRY.peek_parked(session) is None
+
+    def test_ttl_expiry_clears_review_without_opening_sdk_turn(self, monkeypatch):
+        client, session, kernel, fake, result = self._start(monkeypatch)
+        pending = CONFIRMATION_REGISTRY.peek_parked(session)
+        pending.created_at -= kernel.settings.hitl_confirm_timeout + 1
+
+        async def forbidden(*args, **kwargs):
+            pytest.fail("synthetic expiry must not open an SDK turn")
+
+        monkeypatch.setattr(kernel, "ensure_agent", forbidden)
+        response = self._answer(client, session, result.clarification_request, selected=["Continue"])
+        assert response.status_code == 410
+        assert PLAN_REGISTRY.get(session) is None
+        assert CONFIRMATION_REGISTRY.peek_parked(session) is None
+        assert fake.staging_calls == []
+
+    def test_review_cannot_advance_chain_or_stage_without_claim(self, monkeypatch):
+        _, session, kernel, fake, result = self._start(monkeypatch)
+        review_id = result.clarification_request["clarification_id"]
+        outcome = _run(chain_next_plan_step(
+            kernel, session_id=session, user_name="alice", bearer_token="tok",
+            model_id=None, executed_confirm_id=review_id, decision="approve",
+        ))
+        assert outcome.kind == "none"
+        with pytest.raises(ValueError, match="no longer active"):
+            _run(stage_reviewed_plan(kernel, session_id=session, review_confirm_id=review_id,
+                                     user_name="alice", bearer_token="tok"))
+        assert fake.staging_calls == []
+
+    def test_cancellation_during_continue_frees_claim_and_plan(self, monkeypatch):
+        _, session, kernel, fake, result = self._start(monkeypatch)
+        review_id = result.clarification_request["clarification_id"]
+        CONFIRMATION_REGISTRY.claim(session, review_id, kernel.settings.hitl_confirm_timeout)
+
+        async def exercise():
+            entered = asyncio.Event()
+
+            async def wait_discovery(*args, **kwargs):
+                entered.set()
+                await asyncio.Event().wait()
+
+            monkeypatch.setattr("agent_service.tools.gateway_tools.discover_tools", wait_discovery)
+            task = asyncio.create_task(stage_reviewed_plan(
+                kernel, session_id=session, review_confirm_id=review_id,
+                user_name="alice", bearer_token="tok",
+            ))
+            await entered.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+        _run(exercise())
+        assert PLAN_REGISTRY.get(session) is None
+        assert CONFIRMATION_REGISTRY.peek_parked(session) is None
+        assert fake.staging_calls == []
+
+    def test_review_builder_masks_arguments_and_goal_literals(self):
+        secret = "review-secret-example"
+        plan = _two_step_plan()
+        from dataclasses import replace
+        step = replace(plan.steps[0], arguments={"password": secret}, intent=f"use {secret}")
+        plan = replace(plan, steps=(step, plan.steps[1]))
+        kernel = ChainingFakeKernel(_settings())
+        frame = kernel.build_plan_review_frame("redaction", "alice", plan=plan, goal=f"password={secret}")
+        assert secret not in json.dumps(frame)
+        assert plan.steps[0].arguments["password"] == secret
+        with pytest.raises(ValueError, match="parked card"):
+            kernel.build_plan_review_frame("redaction", "alice", plan=plan, goal="fix")
+
+    def test_disabled_hitl_never_stages_unreviewed_plan(self, monkeypatch):
+        monkeypatch.setattr("agent_service.tools.gateway_tools.discover_tools", _fake_discover)
+        kernel = ChainingFakeKernel(_settings(remediation_plan_freeform_enabled=True, hitl_confirm_timeout=0),
+                                    plan_steps=_CANDIDATES)
+        result = _run(run_conversational_remediation(
+            kernel, profile=get_profile("k8s-pod-degradation"), goal="fix",
+            session_id="no-hitl", user_name="alice", bearer_token="tok",
+        ))
+        assert result.clarification_request is None
+        assert "unavailable" in result.narrative
+        assert PLAN_REGISTRY.get("no-hitl") is None
+        assert kernel.staging_calls == kernel.dispatches == []
 
 
 class TestResolveAdmittedTools:
@@ -1224,7 +1520,7 @@ class TestResolveAdmittedTools:
         assert _run(_resolve_admitted_tools(kernel, "tok")) == frozenset()
 
 
-class ChainingFakeKernel:
+class ChainingFakeKernel(_PlanReviewKernel):
     """Fake kernel for the SPEC-081 R-2 just-in-time loop.
 
     Handles the read-only free-form planning turn (``PLAN_PROPOSAL_SCHEMA``, so
@@ -1423,6 +1719,131 @@ def _two_step_plan(plan_id="plan-chain") -> RemediationPlan:
     )
 
 
+class TestStageSplitting:
+    @pytest.fixture(autouse=True)
+    def _isolate(self, monkeypatch):
+        monkeypatch.setattr("agent_service.tools.gateway_tools.discover_tools", _fake_discover)
+        yield
+        PLAN_REGISTRY._by_session.clear()
+        CONFIRMATION_REGISTRY._by_session.clear()
+
+    def _start(self, cap=3, steps=None):
+        candidates = steps if steps is not None else [
+            dict(_CANDIDATES[0], intent=f"repair component {i}",
+                 arguments={"namespace": "prod", "deployment": f"component-{i}"})
+            for i in range(1, 8)
+        ]
+        kernel = ChainingFakeKernel(
+            _settings(remediation_plan_freeform_enabled=True, remediation_plan_max_steps=cap),
+            plan_steps=candidates,
+        )
+        result = _run(run_conversational_remediation(
+            kernel, profile=get_profile("k8s-pod-degradation"), goal="repair components",
+            session_id="ses-split", user_name="alice", bearer_token="tok",
+        ))
+        return kernel, result
+
+    @pytest.mark.parametrize("cap", [1, 3, 5])
+    def test_boundary_forces_new_review_with_cumulative_context(self, cap):
+        kernel, result = self._start(cap)
+        plan = result.plan
+        assert plan.step_count == cap
+        assert len(plan.remainder) == 7 - cap
+        context = result.clarification_request["questions"][0]["context"]
+        assert "Cumulative executed-step summary:\nNone." in context
+        assert "Unexecuted remainder" in context
+        assert "repair component 7" in context
+        assert kernel.staging_calls == kernel.dispatches == []
+        _continue_plan_review(kernel, "ses-split")
+        assert len(kernel.staging_calls) == 1
+        assert kernel.staging_calls[0].plan_step.step_count == cap
+        kernel._plan_steps = kernel._plan_steps[cap:]
+        for index in range(1, cap + 1):
+            active = PLAN_REGISTRY.get("ses-split")
+            assert active.parked_step_index == index
+            outcome = _run(chain_next_plan_step(
+                kernel, session_id="ses-split", user_name="alice", bearer_token="tok",
+                model_id=None, executed_confirm_id=active.parked_confirm_id, decision="approve",
+            ))
+            assert len(kernel.staging_calls) == min(index + 1, cap)
+        assert outcome.kind == "replan"
+        assert outcome.frame["type"] == "clarification_request"
+        active = PLAN_REGISTRY.get("ses-split")
+        assert active.plan.plan_id != plan.plan_id
+        assert active.plan.stage == 2
+        assert active.parked_step_index == 0
+        assert len(active.plan.executed_summary) == cap
+        context = outcome.frame["questions"][0]["context"]
+        assert "Cumulative executed-step summary" in context
+        assert f"Stage 1, step {cap} ({plan.plan_id})" in context
+        planning = [c for c in kernel.calls if c.response_schema is PLAN_PROPOSAL_SCHEMA][-1]
+        assert "Cumulative executed steps (do not repeat)" in planning.message
+        assert "Unexecuted remainder (re-evaluate, do not replay)" in planning.message
+        assert len(kernel.postcheck_calls) == cap
+        assert kernel.dispatches == []
+
+    def test_audit_reconstructs_ordered_staging_and_diagnosis(self, monkeypatch):
+        from agent_service.services.audit_emitter import build_audit_event
+        from agent_service.services.plan_context import current_plan_step
+        import jsonschema
+        from test_contract_adapter import load_schema
+
+        events = []
+        monkeypatch.setattr("agent_service.services.audit_emitter.emit_audit_event",
+                            lambda settings, event: events.append(event))
+        kernel, result = self._start()
+        _continue_plan_review(kernel, "ses-split")
+        first_id = PLAN_REGISTRY.get("ses-split").parked_confirm_id
+        _run(chain_next_plan_step(
+            kernel, session_id="ses-split", user_name="alice", bearer_token="tok",
+            model_id=None, executed_confirm_id=first_id, decision="approve",
+        ))
+        staged = sorted((e for e in events if e["details"].get("phase") == "staging"),
+                        key=lambda e: e["details"]["step_index"])
+        assert [e["details"]["step_index"] for e in staged] == [1, 2]
+        assert len({e["details"]["confirm_id"] for e in staged}) == 2
+        assert all(e["details"]["plan_id"] == result.plan.plan_id for e in events)
+        assert all(e["details"]["stage"] == 1 for e in events)
+        fanout = [e for e in events if e["event_type"] == "chat_completed"]
+        assert fanout and all(e["agent_role"] == "diagnostician" for e in fanout)
+        assert all(e["details"]["confirm_id"] == first_id for e in fanout)
+        assert all(e["agent_role"] == "executor" for e in staged)
+        for event in events:
+            jsonschema.validate(event, load_schema("audit-event.schema.json"))
+        assert current_plan_step() is None
+        assert "plan_id" not in build_audit_event("chat_started", "r", "success")["details"]
+
+    def test_invalid_remainder_is_rejected_before_first_review(self):
+        steps = [_CANDIDATES[0]] * 6 + [dict(_CANDIDATES[1], tool_name="k8s.exec_shell")]
+        with pytest.raises(FreeFormStepRejected):
+            self._start(steps=steps)
+        assert PLAN_REGISTRY.get("ses-split") is None
+        assert CONFIRMATION_REGISTRY.peek_parked("ses-split") is None
+
+    def test_boundary_abort_stages_nothing_more(self, monkeypatch):
+        lifecycle = TestPlanReviewLifecycle()
+        client, session, kernel, fake, result = lifecycle._start(
+            monkeypatch, steps=[_CANDIDATES[0]] * 7,
+        )
+        lifecycle._answer(client, session, result.clarification_request, selected=["Continue"])
+        for _ in range(3):
+            active = PLAN_REGISTRY.get(session)
+            confirm_id = active.parked_confirm_id
+            CONFIRMATION_REGISTRY.resolve(session, confirm_id)
+            outcome = _run(chain_next_plan_step(
+                kernel, session_id=session, user_name="alice", bearer_token="tok",
+                model_id=None, executed_confirm_id=confirm_id, decision="approve",
+            ))
+        assert outcome.kind == "replan"
+        assert len(fake.staging_calls) == 3
+        response = lifecycle._answer(client, session, outcome.frame, selected=["Abort"])
+        assert response.status_code == 200
+        assert PLAN_REGISTRY.get(session) is None
+        assert CONFIRMATION_REGISTRY.peek_parked(session) is None
+        assert len(fake.staging_calls) == 3
+        assert fake.dispatches == []
+
+
 class TestVerifyStepPostcondition:
     """SPEC-081 R-2: the read-only structured turn that judges step k's effect."""
 
@@ -1552,6 +1973,10 @@ class TestChainNextPlanStep:
         assert active.parked_confirm_id is None
         assert active.goal == "fix checkout"
         assert "CrashLoopBackOff" in active.divergence_evidence
+        assert len(active.plan.executed_summary) == 1
+        assert "execution completed; postcondition NOT confirmed" in active.plan.executed_summary[0]
+        assert "CrashLoopBackOff" in active.plan.executed_summary[0]
+        assert active.plan.remainder == active.plan.steps[1:]
 
     def test_diverged_plan_never_chains_another_step(self):
         self._register()
@@ -1614,7 +2039,47 @@ class TestChainNextPlanStep:
         assert active.parked_step_index == 1
         assert kernel.staging_calls == []
 
-    def test_step_k_plus_one_never_stages_when_executor_proposes_nothing(self):
+    @pytest.mark.parametrize("terminal", ["reply_end", "message_end"])
+    @pytest.mark.parametrize("error_first", [False, True])
+    def test_confirm_route_never_chains_a_failed_resume(self, monkeypatch, terminal, error_first):
+        from agent_service.api.v2 import routes
+        from agent_service.runtime_kernel import AgentKernel
+        from unittest.mock import AsyncMock
+
+        kernel = AgentKernel(settings=_settings(hitl_confirm_timeout=600))
+        monkeypatch.setattr(routes, "get_runtime_kernel", lambda: kernel)
+        chain = AsyncMock(side_effect=AssertionError("failed resume must not chain"))
+        monkeypatch.setattr(routes, "chain_next_plan_step", chain)
+        client = _client()
+        session = _new_session(client)
+        pending = CONFIRMATION_REGISTRY.register(session, "alice", "reply", [], 600)
+        pending.plan_id = "plan-chain"
+        self._register(session=session, confirm_id=pending.confirm_id)
+
+        async def failed_resume(**kwargs):
+            frames = [{"event": terminal, "data": "not execution evidence"},
+                      {"type": "error", "message": "Plan execution was not confirmed"}]
+            try:
+                for frame in reversed(frames) if error_first else frames:
+                    yield frame
+            finally:
+                CONFIRMATION_REGISTRY.resolve(session, pending.confirm_id)
+                PLAN_REGISTRY.clear(session)
+
+        monkeypatch.setattr(kernel, "resume_confirmation", failed_resume)
+        response = client.post("/api/v2/chat/confirm", json={
+            "session_id": session, "confirm_id": pending.confirm_id, "decision": "approve",
+        }, headers={"X-User-ID": "bob"})
+        assert response.status_code == 200
+        frames = TestPlanReviewLifecycle()._frames(response)
+        assert [f["type"] for f in frames] == ["error"]
+        chain.assert_not_awaited()
+        assert PLAN_REGISTRY.get(session) is None
+
+    def test_step_k_plus_one_never_stages_when_executor_proposes_nothing(self, monkeypatch):
+        events = []
+        monkeypatch.setattr("agent_service.services.audit_emitter.emit_audit_event",
+                            lambda settings, event: events.append(event))
         # A confirmed post-condition but an executor that parks nothing fails
         # closed rather than silently ending the plan mid-flight.
         self._register()
@@ -1636,6 +2101,10 @@ class TestChainNextPlanStep:
         outcome = self._chain(kernel)
         assert outcome.kind == "diverged"
         assert PLAN_REGISTRY.get("ses-chain") is None
+        refused = [e for e in events if e["details"].get("phase") == "staging"]
+        assert len(refused) == 1
+        assert refused[0]["outcome"] == refused[0]["details"]["decision"] == "deny"
+        assert refused[0]["details"]["step_index"] == 2
 
 
 def _replan_conv_result():

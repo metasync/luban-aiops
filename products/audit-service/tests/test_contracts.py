@@ -97,19 +97,21 @@ class AuditEventContractTests(unittest.TestCase):
         model_outcomes = set(getattr(Outcome, "__args__", Outcome))
         self.assertEqual(model_outcomes, contract_outcomes)
 
-    def test_event_type_enum_is_closed_and_unchanged_at_23(self) -> None:
+    def test_event_type_enum_is_closed_and_unchanged_at_24(self) -> None:
         # SPEC-080 R-8: a read-only clarification rides the existing
         # ``chat_started`` / ``chat_completed`` turn bracket and mints **no** new
-        # event_type, so the closed vocabulary stays at exactly 23 values. The
-        # parity guard above proves model and schema agree; this pins the *count*
-        # and the deferral so a widening (the OQ-3 ``clarification_asked`` /
-        # ``clarification_answered``) cannot land silently under SPEC-080.
+        # event_type. SPEC-081 R-10 later added the one ``remediation_skill_
+        # draft_generated`` value (a plan-draft export, not a clarification),
+        # bringing the closed vocabulary to exactly 24. The parity guard above
+        # proves model and schema agree; this pins the *count* and the SPEC-080
+        # deferral so an unratified widening (the OQ-3 ``clarification_asked`` /
+        # ``clarification_answered``) cannot land silently.
         contract = _load_schema(self.schema_name)
         contract_types = contract["properties"]["event_type"]["enum"]
         model_types = list(getattr(EventType, "__args__", EventType))
-        self.assertEqual(len(contract_types), 23)
-        self.assertEqual(len(model_types), 23)
-        self.assertEqual(len(set(contract_types)), 23)  # no duplicate members
+        self.assertEqual(len(contract_types), 24)
+        self.assertEqual(len(model_types), 24)
+        self.assertEqual(len(set(contract_types)), 24)  # no duplicate members
         # The turn brackets a parked/resumed clarification rides are present ...
         for bracket in ("chat_started", "chat_completed"):
             self.assertIn(bracket, contract_types)

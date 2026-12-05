@@ -77,6 +77,7 @@ def test_runtime_flags_conforms_to_contract() -> None:
         "kernel_tracing",
         "task_tools",
         "askuser",
+        "remediation_plan_freeform",
         "reply_token_budget",
         "hitl_bridging",
         "signed_execution",

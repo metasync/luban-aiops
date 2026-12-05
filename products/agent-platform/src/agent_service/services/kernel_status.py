@@ -137,6 +137,11 @@ class KernelStatus:
                 "label": "Agent-initiated clarification",
             },
             {
+                "name": "remediation_plan_freeform",
+                "enabled": bool(settings.remediation_plan_freeform_enabled),
+                "label": "Guarded multi-step remediation plans",
+            },
+            {
                 "name": "reply_token_budget",
                 "enabled": settings.reply_token_budget is not None,
                 "label": "Reply token budget",

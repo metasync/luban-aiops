@@ -14,11 +14,15 @@ auto-running a parked tool call.
 from __future__ import annotations
 
 import json
+import logging
+from copy import deepcopy
 import time
 import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from agent_service.schemas.api import SessionRecord
+from agent_service.services.plan_exports import PlanOutcome
 from agent_service.services.delegated_identity import VerifiedHuman
 from agent_service.services.secret_params import (
     MASK,
@@ -138,6 +142,7 @@ class PendingConfirmation:
     step_index: int | None = None
     step_count: int | None = None
     plan_summary: str | None = None
+    plan_stage: int = 1  # Audit-only; never part of an execution request.
     # SPEC-062 R-3 reveal-on-commit: portal_copy secret deliveries generated in
     # the turn that parked this card, held opaquely as ``{delivery_id, channel,
     # expires_at}`` dicts (never the plaintext) so they ride the park across
@@ -764,6 +769,7 @@ CONFIRMATION_REGISTRY = ConfirmationRegistry()
 if TYPE_CHECKING:  # pragma: no cover - typing only, avoids a runtime cycle
     from agent_service.services.orchestration import (
         DiagnosisProfile,
+        DiagnosisResult,
         RemediationPlan,
     )
 
@@ -813,6 +819,13 @@ class ActivePlan:
     # answer path can correlate the owner's revision to this diverged plan and
     # recompose (a genuine agent ``AskUser`` clarification never matches).
     replan_confirm_id: str | None = None
+    # An advisory review is not a step park and can never advance the chain.
+    review_confirm_id: str | None = None
+    review_diagnosis: DiagnosisResult | None = None
+    # Export history is separate from the mutable cursor and never read to resume.
+    export_plan: RemediationPlan | None = None
+    export_session: SessionRecord | None = None
+    step_outcomes: dict[int, dict[str, str]] = field(default_factory=dict)
 
 
 class PlanRegistry:
@@ -841,12 +854,25 @@ class PlanRegistry:
         parked_step_index: int = 1,
     ) -> ActivePlan:
         """Register the active plan as step ``parked_step_index`` parks."""
+        self.clear(session_id, outcome="superseded")
+        export_session = None
+        try:
+            from agent_service.services.session_service import SESSION_STORE
+
+            session = SESSION_STORE.get_session(session_id)
+            if session is not None and session.user_id:
+                export_session = session.model_copy(deep=True)
+                export_session.plan_exports = []
+        except Exception:
+            logging.getLogger(__name__).warning("plan export birth unavailable")
         active = ActivePlan(
             session_id=session_id,
             plan=plan,
             profile=profile,
             goal=goal,
             parked_step_index=parked_step_index,
+            export_plan=deepcopy(plan),
+            export_session=export_session,
         )
         self._by_session[session_id] = active
         return active
@@ -854,6 +880,16 @@ class PlanRegistry:
     def get(self, session_id: str) -> ActivePlan | None:
         """The session's in-flight plan, or ``None`` when no plan is active."""
         return self._by_session.get(session_id)
+
+    def await_review(
+        self, session_id: str, *, confirm_id: str, diagnosis: DiagnosisResult
+    ) -> None:
+        """Retain the proposal without staging any step (SPEC-081 R-1)."""
+        active = self._by_session[session_id]
+        active.parked_step_index = 0
+        active.parked_confirm_id = None
+        active.review_confirm_id = confirm_id
+        active.review_diagnosis = diagnosis
 
     def set_parked_step(
         self, session_id: str, step_index: int, *, confirm_id: str | None = None
@@ -893,10 +929,52 @@ class PlanRegistry:
             active.divergence_evidence = evidence
             active.replan_confirm_id = replan_confirm_id
             active.parked_confirm_id = None
+            self._retain_export(active, "diverged")
 
-    def clear(self, session_id: str) -> None:
-        """Drop the active plan (completion, abort, or expiry — R-6)."""
-        self._by_session.pop(session_id, None)
+    def record_execution(
+        self, session_id: str, *, plan_id: str, confirm_id: str, completed: bool,
+    ) -> None:
+        """Called only by the resume/evidence boundary, never by plan approval."""
+        active = self.get(session_id)
+        if (active is not None and active.plan.plan_id == plan_id
+                and active.parked_confirm_id == confirm_id
+                and 1 <= active.parked_step_index <= active.plan.step_count):
+            state = active.step_outcomes.setdefault(active.parked_step_index, {})
+            if state.get("execution") != "completed":
+                state["execution"] = "completed" if completed else "unknown"
+
+    def record_postcondition(
+        self, session_id: str, step_index: int, met: bool, *,
+        plan_id: str, confirm_id: str,
+    ) -> None:
+        active = self.get(session_id)
+        if (active is not None and active.plan.plan_id == plan_id
+                and active.parked_confirm_id == confirm_id
+                and active.parked_step_index == step_index):
+            state = active.step_outcomes.get(step_index, {})
+            if state.get("execution") == "completed":
+                state["postcondition"] = "confirmed" if met else "not_confirmed"
+
+    def _retain_export(self, active: ActivePlan, outcome: PlanOutcome) -> None:
+        if active.export_session is None:
+            return
+        try:
+            from agent_service.services.plan_exports import build_plan_export
+            from agent_service.services.session_service import SESSION_STORE
+
+            snapshot = build_plan_export(active, outcome)
+            if not SESSION_STORE.save_plan_export(active.export_session, snapshot):
+                logging.getLogger(__name__).warning("plan export session no longer available")
+        except Exception:
+            # Export failure never holds an approval/cursor alive, retries an
+            # execution, or leaks raw plan data into logs.
+            logging.getLogger(__name__).warning("plan export retention unavailable")
+
+    def clear(self, session_id: str, *, outcome: PlanOutcome | None = None) -> None:
+        """Drop the cursor; only explicit terminal dispositions retain history."""
+        active = self._by_session.pop(session_id, None)
+        if active is not None and outcome is not None:
+            self._retain_export(active, outcome)
 
 
 # Process-wide singleton beside CONFIRMATION_REGISTRY; tests may clear it

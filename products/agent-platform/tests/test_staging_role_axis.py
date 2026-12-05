@@ -62,6 +62,7 @@ from agent_service.services.runbooks import get_profile
 from test_conversational_remediation import (
     ChainingFakeKernel,
     _CANDIDATES,
+    _continue_plan_review,
     _fake_discover,
 )
 
@@ -379,6 +380,8 @@ class TestPerStepRoleAxisOnPlanPath:
                 bearer_token="tok",
             )
         )
+        assert kernel.staging_calls == []
+        result = _continue_plan_review(kernel, session)
         step1_confirm_id = PLAN_REGISTRY.get(session).parked_confirm_id
         outcome = _run(
             chain_next_plan_step(
@@ -477,6 +480,8 @@ class TestPerStepRoleAxisOnPlanPath:
                 bearer_token="tok",
             )
         )
+        assert calls["n"] == 0
+        _continue_plan_review(kernel, "ses-r5-deny")
         assert len(kernel.staging_calls) == 1
         step1_confirm_id = PLAN_REGISTRY.get("ses-r5-deny").parked_confirm_id
         # Step 2's staging denies: the chain propagates the fail-closed denial.
@@ -492,9 +497,7 @@ class TestPerStepRoleAxisOnPlanPath:
         # plan never advanced to a step-2 park slot.
         assert len(kernel.staging_calls) == 1
         assert kernel.dispatches == []
-        active = PLAN_REGISTRY.get("ses-r5-deny")
-        assert active.parked_step_index == 1
-        assert active.parked_confirm_id == step1_confirm_id
+        assert PLAN_REGISTRY.get("ses-r5-deny") is None
 
     def test_both_plan_staging_seams_route_through_stage_remediation(self):
         # Structural complement to the runtime count: BOTH the step-1 composition
@@ -502,8 +505,9 @@ class TestPerStepRoleAxisOnPlanPath:
         # (the single axis-firing seam), so the per-step axis cannot be bypassed
         # on either seam without this test failing — and ``stage_remediation``
         # itself still calls the axis.
-        assert "stage_remediation(" in inspect.getsource(
-            run_conversational_remediation
-        )
-        assert "stage_remediation(" in inspect.getsource(chain_next_plan_step)
+        assert "_stage_composed_plan(" in inspect.getsource(run_conversational_remediation)
+        assert "_stage_composed_plan(" in inspect.getsource(orchestration.stage_reviewed_plan)
+        assert "stage_remediation(" in inspect.getsource(orchestration._stage_composed_plan)
+        assert "_chain_next_plan_step(" in inspect.getsource(chain_next_plan_step)
+        assert "stage_remediation(" in inspect.getsource(orchestration._chain_next_plan_step)
         assert "_enforce_staging_role_axis()" in inspect.getsource(stage_remediation)

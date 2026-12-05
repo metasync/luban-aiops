@@ -64,6 +64,63 @@ def _candidate(tool="k8s.delete_pod", **over) -> dict:
 # ---------------------------------------------------------------------------
 # Tier 1 — the runbook-declared stageable profile is preferred.
 # ---------------------------------------------------------------------------
+@pytest.mark.parametrize("case", ["match", "no_match", "partial", "masked", "forbidden", "unadmitted", "malformed"])
+def test_published_template_preference_requires_fresh_evidence(monkeypatch, case):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+    from agent_service.services import orchestration as orch, skills_client
+    from agent_service.services.hitl_confirmations import PLAN_REGISTRY
+
+    candidates = [_candidate(), _candidate("k8s.restart_deploy")]
+    if case == "masked":
+        candidates[0]["arguments"]["pod"] = "***"
+    if case == "forbidden":
+        candidates[0]["arguments"] = {"script": "do something"}
+    if case == "unadmitted":
+        candidates[0]["tool_name"] = "unknown.action"
+    if case == "malformed":
+        candidates[0]["retry"] = True
+    published = {"skill_id": "team/recovery", "kind": "knowledge",
+                 "remediation_plan": {"profile": "test-profile", "steps": candidates}}
+    lookup = AsyncMock(return_value=[published])
+    monkeypatch.setattr(skills_client, "find_remediation_templates", lookup)
+    monkeypatch.setattr(orch, "_resolve_admitted_tools", AsyncMock(return_value=_ADMITTED))
+    diagnosis = _diagnosis(budget_limited=case == "partial")
+    fresh = AsyncMock(return_value=diagnosis)
+    monkeypatch.setattr(orch, "run_bounded_diagnosis", fresh)
+    freeform = AsyncMock(return_value=[])
+    monkeypatch.setattr(orch, "compose_remediation_candidates", freeform)
+    kernel = SimpleNamespace(
+        settings=RuntimeSettings(skills_service_url="http://skills.test", skills_client_secret="fixture",
+                                 remediation_plan_freeform_enabled=True),
+        reply_text=AsyncMock(return_value=("", {"applicable": case == "match"})),
+        build_plan_review_frame=Mock(return_value={"clarification_id": "review-template"}),
+    )
+    staging = AsyncMock(return_value=SimpleNamespace())
+    monkeypatch.setattr(orch, "_stage_composed_plan", staging)
+    result = asyncio.run(orch.run_conversational_remediation(
+        kernel, profile=_profile("restart"), goal="restore checkout", session_id="template-case",
+        user_name="alice", bearer_token="delegated",
+    ))
+    try:
+        fresh.assert_awaited_once()
+        if case == "match":
+            assert result.plan.source == "template"
+            assert [s.tool_name for s in result.plan.steps] == [c["tool_name"] for c in candidates]
+            assert result.clarification_request == {"clarification_id": "review-template"}
+            freeform.assert_not_called()
+            staging.assert_not_called()
+            assert kernel.reply_text.call_args.kwargs["read_only"] is True
+            assert kernel.reply_text.call_args.kwargs["bearer_token"] == "delegated"
+        else:
+            freeform.assert_awaited_once()
+            assert staging.call_args.kwargs["plan"].source == "declared"
+            kernel.build_plan_review_frame.assert_not_called()
+    finally:
+        PLAN_REGISTRY.clear("template-case")
+
+
 class TestDeclaredTier:
     def test_declared_shape_yields_a_single_step_plan(self) -> None:
         plan = synthesize_remediation_plan(

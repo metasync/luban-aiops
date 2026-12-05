@@ -321,12 +321,14 @@ class TestConversationalRemediationContractBoundary:
             jsonschema.validate({"message": "hi", "agent_role": "executor"}, schema)
 
 
-# The closed audit ``event_type`` vocabulary, pinned literally at the 23 values
-# that predate SPEC-080. A clarification is read-only, non-mutating, and carries
-# no security decision, so SPEC-080 R-8 mints **no** new type: its park/resume
-# turn rides the existing ``chat_started`` / ``chat_completed`` bracket. Any
-# widening (the deferred OQ-3 ``clarification_asked`` / ``clarification_answered``
-# leaking in unnamed) fails here first.
+# The closed audit ``event_type`` vocabulary, pinned literally at its 24 values:
+# 23 predate SPEC-080 and SPEC-081 R-10 added exactly one
+# (``remediation_skill_draft_generated``, a plan-draft export). A clarification
+# is read-only, non-mutating, and carries no security decision, so SPEC-080 R-8
+# mints **no** new type: its park/resume turn rides the existing
+# ``chat_started`` / ``chat_completed`` bracket. Any widening (the deferred OQ-3
+# ``clarification_asked`` / ``clarification_answered`` leaking in unnamed) fails
+# here first.
 _AUDIT_EVENT_TYPES = {
     "tool_invoked",
     "policy_decision",
@@ -348,6 +350,7 @@ _AUDIT_EVENT_TYPES = {
     "document_read",
     "skill_draft_generated",
     "incident_skill_draft_generated",
+    "remediation_skill_draft_generated",
     "skill_graduated",
     "secret_delivered",
     "target_authorization",
@@ -357,23 +360,24 @@ _AUDIT_EVENT_TYPES = {
 class TestClarificationRidesTheClosedAuditEnum:
     """SPEC-080 R-8: the clarification park/resume turn is audited through the
     **existing** ``chat_started`` / ``chat_completed`` bracket and mints **no**
-    new ``event_type`` — the closed enum stays at 23, mirroring the SPEC-077 R-5
-    diagnose→act precedent. Governance attribution
-    (``clarification_asked`` / ``clarification_answered``) is deferred (OQ-3)
-    pending a named need. The runtime emission is pinned gateway-side
-    (``test_clarification_answer.py::ClarificationAnswerAuditTests``); these
-    assertions pin the *contract* the emitter draws from, so the enum cannot
-    silently widen underneath the deferral.
+    new ``event_type`` — mirroring the SPEC-077 R-5 diagnose→act precedent.
+    Governance attribution (``clarification_asked`` / ``clarification_answered``)
+    is deferred (OQ-3) pending a named need. The runtime emission is pinned
+    gateway-side (``test_clarification_answer.py::ClarificationAnswerAuditTests``);
+    these assertions pin the *contract* the emitter draws from, so the enum
+    cannot silently widen underneath the deferral. The closed vocabulary is now
+    24 values: SPEC-081 R-10 added exactly one (``remediation_skill_draft_
+    generated``, a plan-draft export) — a clarification turn still mints none.
     """
 
     def _enum(self) -> list[str]:
         doc = json.loads((_SCHEMA_DIR / "audit-event.schema.json").read_text())
         return doc["properties"]["event_type"]["enum"]
 
-    def test_audit_event_type_enum_is_unchanged_at_23(self) -> None:
+    def test_audit_event_type_enum_adds_only_plan_draft_at_24(self) -> None:
         enum = self._enum()
         assert set(enum) == _AUDIT_EVENT_TYPES
-        assert len(enum) == len(_AUDIT_EVENT_TYPES) == 23
+        assert len(enum) == len(_AUDIT_EVENT_TYPES) == 24
 
     def test_the_chat_turn_brackets_a_clarification_rides_are_present(self) -> None:
         # The two types a parked/resumed clarification turn is bracketed by must

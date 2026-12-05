@@ -889,6 +889,14 @@ class AgentKernel:
             run_id=run_id,
         )
 
+    def build_plan_review_frame(
+        self, session_id: str, user_name: str, *, plan, goal: str
+    ) -> dict[str, object] | None:
+        """SPEC-081 R-1: platform-owned advisory park, with no SDK resume."""
+        return self._confirm.build_plan_review_frame(
+            session_id, user_name, plan=plan, goal=goal
+        )
+
     def build_replan_clarification_frame(
         self,
         session_id: str,

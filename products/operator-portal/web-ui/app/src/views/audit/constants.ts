@@ -33,6 +33,7 @@ export const EVENT_TYPES = [
   "document_read",
   "skill_draft_generated",
   "incident_skill_draft_generated",
+  "remediation_skill_draft_generated",
   "skill_graduated",
   "secret_delivered",
   "target_authorization",

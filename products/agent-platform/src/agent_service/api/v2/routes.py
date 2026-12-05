@@ -910,6 +910,7 @@ async def chat_confirm(
         # or the final step yields the buffered frame unchanged (byte-identical
         # to v0.62.x).
         terminal_event: AgentStreamEvent | None = None
+        plan_resume_failed = False
         async for chunk in kernel.resume_confirmation(
             session_id=session.session_id,
             pending=pending,
@@ -929,7 +930,14 @@ async def chat_confirm(
             owner_user_name=session.user_id,
             routing_allowed=resume_selected_by in _ROUTING_SELECTED_BY,
         ):
+            if pending.plan_id and chunk.get("type") == "error":
+                plan_resume_failed = True
+                terminal_event = None
             if chunk.get("event") in ("message_end", "reply_end"):
+                if plan_resume_failed:
+                    continue
+                if pending.plan_id and chunk.get("event") == "reply_end":
+                    chunk = {**chunk, "event": "message_end"}
                 terminal_event = _normalize_stream_event(
                     chunk, session.session_id, request_id
                 )
@@ -1009,6 +1017,20 @@ async def answer_clarification(
                 "answer it via the confirmation endpoint",
             )
         _validate_clarification_answers(candidate.questions, body.answers)
+    from agent_service.services.hitl_confirmations import PLAN_REGISTRY
+
+    review_plan = PLAN_REGISTRY.get(session.session_id)
+    is_review = (
+        review_plan is not None
+        and review_plan.review_confirm_id == body.clarification_id
+    )
+    # Validate advisory choices before claiming, so malformed retries do not
+    # consume the proposal. A lost synthetic cursor cannot resume an SDK turn.
+    review_choice = _plan_review_choice(body.answers) if is_review else None
+    if (candidate is not None and candidate.confirm_id == body.clarification_id
+            and not candidate.reply_id and not is_review
+            and not (review_plan and review_plan.replan_confirm_id == body.clarification_id)):
+        raise HTTPException(status_code=409, detail="plan context is no longer available")
     try:
         pending = registry.claim(
             session.session_id,
@@ -1067,14 +1089,64 @@ async def answer_clarification(
     # from the owner's revision (fresh diagnosis + fresh per-step gates) or stops.
     # Correlate it to the diverged plan off the in-process PLAN_REGISTRY — a
     # genuine agent clarification never matches, so it keeps the resume path.
-    from agent_service.services.hitl_confirmations import PLAN_REGISTRY
-
     diverged_plan = PLAN_REGISTRY.get(session.session_id)
     is_replan = (
         diverged_plan is not None
         and diverged_plan.diverged
         and diverged_plan.replan_confirm_id == body.clarification_id
     )
+
+    async def _plan_review_events(resume_model: str | None) -> AsyncIterator[str]:
+        try:
+            event = _normalize_stream_event({
+                "type": "clarification_result", "clarification_id": pending.confirm_id,
+                "status": "answered", "answers": answers,
+            }, session.session_id, request_id)
+            yield f"data: {event.model_dump_json(exclude_none=True)}\n\n"
+            choice, revision = review_choice
+            if choice == "continue":
+                result = await stage_reviewed_plan(
+                    kernel, session_id=session.session_id,
+                    review_confirm_id=pending.confirm_id, user_name=user_id,
+                    bearer_token=_bearer_token(authorization), model_id=resume_model,
+                )
+            else:
+                registry.resolve(session.session_id, pending.confirm_id)
+                PLAN_REGISTRY.clear(
+                    session.session_id, outcome="aborted" if choice == "abort" else "superseded",
+                )
+                if choice == "abort":
+                    async for chunk in kernel.fallback_stream(
+                        request_id, session.session_id, "Plan aborted. No step was staged."
+                    ):
+                        event = _normalize_stream_event(chunk, session.session_id, request_id)
+                        yield f"data: {event.model_dump_json(exclude_none=True)}\n\n"
+                    return
+                # Revision/reordering is a new proposal with a new id and a new
+                # review, even if it composes down to a single step. Never stage
+                # a model-rewritten plan without showing it to the owner first.
+                result = await run_conversational_remediation(
+                    kernel, profile=review_plan.profile,
+                    goal=f"{review_plan.goal}\n\nPlan revision/reordering: {revision}",
+                    session_id=session.session_id, user_name=user_id,
+                    bearer_token=_bearer_token(authorization), model_id=resume_model,
+                    require_plan_review=True, prior_plan=review_plan.plan,
+                )
+            async for frame in _project_remediation_result(
+                kernel, result, request_id, session.session_id, resume_model
+            ):
+                yield frame
+        except Exception:
+            event = _normalize_stream_event({
+                "type": "error",
+                "message": "Plan review could not continue. Start a new remediation turn.",
+            }, session.session_id, request_id)
+            yield f"data: {event.model_dump_json(exclude_none=True)}\n\n"
+        finally:
+            registry.resolve(session.session_id, pending.confirm_id)
+            if (PLAN_REGISTRY.get(session.session_id) is review_plan
+                    and review_plan.parked_step_index == 0):
+                PLAN_REGISTRY.clear(session.session_id, outcome="failed")
 
     async def _replan_events(
         resume_model: str | None,
@@ -1099,7 +1171,7 @@ async def answer_clarification(
         plan = PLAN_REGISTRY.get(session.session_id)
         if choice == "stop" or plan is None:
             # Abort: clear plan state; nothing further stages (R-2/R-6).
-            PLAN_REGISTRY.clear(session.session_id)
+            PLAN_REGISTRY.clear(session.session_id, outcome="aborted")
             async for chunk in kernel.fallback_stream(
                 request_id, session.session_id, REPLAN_STOP_NARRATIVE
             ):
@@ -1151,6 +1223,10 @@ async def answer_clarification(
         resume_model, resume_selected_by = _resolve_model(
             None, session.model, kernel.routing_available()
         )
+        if is_review:
+            async for frame in _plan_review_events(resume_model):
+                yield frame
+            return
         if is_replan:
             async for frame in _replan_events(resume_model):
                 yield frame
@@ -1171,6 +1247,21 @@ async def answer_clarification(
             yield f"data: {event.model_dump_json(exclude_none=True)}\n\n"
 
     return StreamingResponse(_events(), media_type="text/event-stream")
+
+
+def _plan_review_choice(answers: list[AgentClarificationAnswer]) -> tuple[str, str]:
+    """Only an unambiguous Continue stages; Other always requests a revision."""
+    if len(answers) != 1:
+        raise HTTPException(status_code=422, detail="answer exactly one plan-review question")
+    answer = answers[0]
+    revision = (answer.other or "").strip()
+    if answer.selected == ["Abort"] and not revision:
+        return "abort", ""
+    if answer.selected == ["Continue"] and not revision:
+        return "continue", ""
+    if not answer.selected and revision:
+        return "revise", revision
+    raise HTTPException(status_code=422, detail="choose Continue, Abort, or Other with revision instructions")
 
 
 def _validate_clarification_answers(
@@ -1232,11 +1323,20 @@ async def get_pending_confirmation(
     get_session(session_id)
     pending = get_confirmation_registry().peek_parked(session_id)
     if pending is not None:
+        from agent_service.services.hitl_confirmations import PLAN_REGISTRY
+
+        plan = PLAN_REGISTRY.get(session_id)
+        # Trusted internal metadata for the gateway's widening check when a
+        # review answer is about to stage step 1. Never accept a client hint.
+        reviewing = plan is not None and plan.review_confirm_id == pending.confirm_id
         return {
             "session_id": session_id,
             "confirm_id": pending.confirm_id,
             "owner_user_id": pending.user_id,
-            "action": pending.highest_action(),
+            "action": "remediate:stage" if reviewing else pending.highest_action(),
+            **({"plan_id": pending.plan_id, "step_index": pending.step_index,
+                "step_count": pending.step_count, "stage": pending.plan_stage}
+               if pending.plan_id else {}),
             # SPEC-055 R-7: redact the live batch so this bridge stays
             # consistent with the durable-record branch below (redacted at
             # park time). The gateway tier check reads only ``action`` +
@@ -1260,6 +1360,8 @@ async def get_pending_confirmation(
         "owner_user_id": record["owner_user_id"],
         "action": record["action"],
         "pending_calls": record["pending_calls"],
+        **({key: record[key] for key in ("plan_id", "step_index", "step_count")}
+           if record.get("plan_id") else {}),
     }
 
 
@@ -1504,7 +1606,9 @@ async def _project_remediation_result(
         request_id, session_id, result.narrative
     ):
         if chunk.get("event") == "message_end":
-            if result.staging_reply.confirmation_request:
+            if result.clarification_request:
+                chunk = result.clarification_request
+            elif result.staging_reply.confirmation_request:
                 chunk = result.staging_reply.confirmation_request
             else:
                 if result.staging_reply.authorization_required:
@@ -2043,6 +2147,63 @@ async def _validate_skill_markdown(
         raise HTTPException(status_code=502, detail=str(exc)) from None
     except SkillsClientRejected as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from None
+
+
+def _plan_export_session(session_id: str, user_id: str, request_id: str | None):
+    session = SESSION_STORE.get_session(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    if session.user_id != user_id:
+        emit_audit_event(get_settings(), build_audit_event(
+            "policy_decision", request_id, "deny", subject=user_id, username=user_id,
+            details={"action": "remediation:skill_draft", "reason": "session_owner_required",
+                     "session_id": session_id},
+        ))
+        raise HTTPException(status_code=403, detail="session owner required")
+    return session
+
+
+@router.get("/sessions/{session_id}/plans")
+async def list_plan_exports(
+    session_id: str, x_user_id: str | None = Header(None),
+    x_request_id: str | None = Header(None),
+) -> dict:
+    session = _plan_export_session(session_id, _user_id(x_user_id), x_request_id)
+    return {"plans": [{
+        "plan_id": row["plan_id"], "summary": row["summary"], "outcome": row["outcome"],
+        "stage": row["stage"], "step_count": len(row["steps"]), "recorded_at": row["recorded_at"],
+    } for row in SESSION_STORE.load_plan_exports(session)]}
+
+
+@router.post("/sessions/{session_id}/plans/{plan_id}/skill-draft")
+async def create_plan_skill_draft(
+    session_id: str, plan_id: str, x_user_id: str | None = Header(None),
+    x_request_id: str | None = Header(None),
+) -> dict:
+    from agent_service.services.plan_exports import build_plan_skill_draft
+
+    user_id = _user_id(x_user_id)
+    session = _plan_export_session(session_id, user_id, x_request_id)
+    snapshot = next((row for row in SESSION_STORE.load_plan_exports(session)
+                     if row["plan_id"] == plan_id), None)
+    if snapshot is None:
+        raise HTTPException(status_code=404, detail="retained plan not found")
+    try:
+        markdown, slug = build_plan_skill_draft(snapshot)
+    except ValueError:
+        raise HTTPException(status_code=409, detail="plan cannot be exported within draft bounds") from None
+    valid, _ = await _validate_skill_markdown(get_settings(), x_request_id, markdown)
+    if not valid:
+        raise HTTPException(status_code=502, detail="plan draft failed skills validation")
+    # Recheck the exact session birth after validation; deletion cannot release a draft.
+    if not any(row["plan_id"] == plan_id for row in SESSION_STORE.load_plan_exports(session)):
+        raise HTTPException(status_code=404, detail="retained plan no longer available")
+    _emit_document_audit("remediation_skill_draft_generated", user_id, x_request_id, {
+        "session_id": session_id, "plan_id": plan_id, "step_count": len(snapshot["steps"]),
+        "plan_outcome": snapshot["outcome"], "mode": "plan", "validation": "passed",
+    })
+    return {"markdown": markdown, "mode": "plan", "validation": "passed",
+            "suggested_filename": f"{slug}.md"}
 
 
 @router.post("/sessions/{session_id}/skill-draft")

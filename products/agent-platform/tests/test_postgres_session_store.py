@@ -346,3 +346,49 @@ class TestBuildSessionStorePostgres:
         monkeypatch.setenv("SESSION_STORE_BACKEND", "sqlite")
         with pytest.raises(ValueError, match="Unknown SESSION_STORE_BACKEND"):
             build_session_store()
+
+
+def test_plan_export_sql_uses_existing_row_lock_and_birth_fence():
+    import json
+    from agent_service.schemas.api import SessionRecord
+    from agent_service.services.session_store import _SESSIONS_DDL, _INSERT_SESSION
+
+    session = SessionRecord(session_id="ses-history", user_id="alice", created_at=NOW)
+    snapshot = {"version": 1, "plan_id": "plan-1", "profile": "k8s-pod-degradation",
+                "summary": "restore", "stage": 1, "outcome": "aborted",
+                "recorded_at": NOW.isoformat(), "steps": [{
+                    "step_index": 1, "in_stage": True, "tool_name": "k8s.delete_pod",
+                    "arguments": {"name": "checkout"}, "intent": "restart",
+                    "expected_postcondition": "ready", "execution": "not_executed",
+                    "postcondition": "not_checked"}]}
+    calls = []
+    store = PostgresSessionStore("postgresql://fake", connect=_fake_connect(calls, rows=[([],)]))
+    assert store.save_plan_export(session, snapshot)
+    assert "FOR UPDATE" in calls[0]["sql"]
+    assert "UPDATE sessions SET plan_exports" in calls[1]["sql"]
+    for call in calls:
+        assert "created_at = %(created_at)s" in call["sql"]
+        assert "user_id IS NOT DISTINCT FROM %(user_id)s" in call["sql"]
+        assert "last_accessed_at > now()" in call["sql"]
+        assert call["params"]["created_at"] == NOW
+    stored = json.loads(calls[1]["params"]["plan_exports"])
+    # Driver-boundary unit evidence, not a real database restart proof.
+    fresh = PostgresSessionStore("postgresql://fake", connect=_fake_connect([], rows=[(stored,)]))
+    assert fresh.load_plan_exports(session) == stored
+    assert "ADD COLUMN IF NOT EXISTS plan_exports JSONB" in _SESSIONS_DDL
+    assert "plan_exports = '[]'::jsonb" in _INSERT_SESSION
+
+
+def test_plan_export_missing_birth_never_upserts():
+    from agent_service.schemas.api import SessionRecord
+    from agent_service.services.plan_exports import build_plan_export
+    from test_plan_registry import _plan, _profile
+    from agent_service.services.hitl_confirmations import PlanRegistry
+
+    active = PlanRegistry().start("unused", plan=_plan(), profile=_profile(), goal="g")
+    calls = []
+    store = PostgresSessionStore("postgresql://fake", connect=_fake_connect(calls))
+    session = SessionRecord(session_id="gone", user_id="alice", created_at=NOW)
+    assert not store.save_plan_export(session, build_plan_export(active, "aborted"))
+    assert len(calls) == 1 and "SELECT plan_exports" in calls[0]["sql"]
+    assert store.load_plan_exports(session) == []

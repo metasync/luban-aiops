@@ -485,11 +485,13 @@ class ExecutionDispatcher:
         ``confirmation_decided`` → ``execution_requested`` →
         ``tool_invoked`` → ``execution_completed`` (SPEC-037 R-5).
         """
+        from agent_service.services.plan_context import plan_audit_details
+
         event = build_audit_event(
             event_type,
             request_id,
             outcome,
-            details=details,
+            details={**details, **plan_audit_details()},
             subject=decider_user_id,
             username=decider_user_id,
             session_id=session_id,

@@ -27,6 +27,8 @@ class SessionRecord(BaseModel):
     # turn; null when the session never selected a model. Lives on the
     # session record so affinity survives restarts (Q-4).
     model: str | None = None
+    # SPEC-081: backend-only export history, never part of the session wire model.
+    plan_exports: list[dict] = Field(default_factory=list, exclude=True, repr=False)
     # SPEC-070: backend-only birth metadata, never inferred for legacy sessions.
     requester_namespace: str | None = Field(default=None, min_length=1, max_length=256, frozen=True)
     requester_sub: str | None = Field(default=None, min_length=1, max_length=256, frozen=True)

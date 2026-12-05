@@ -155,3 +155,184 @@ class TestProcessSingleton:
         assert PLAN_REGISTRY.get("ses-x") is not None
         PLAN_REGISTRY.clear("ses-x")
         assert PLAN_REGISTRY.get("ses-x") is None
+
+
+@pytest.fixture(params=["memory", "redis"])
+def export_store(request, monkeypatch):
+    import fakeredis
+    from agent_service.services import session_service
+    from agent_service.services.session_store import InMemorySessionStore, RedisSessionStore
+
+    store = (InMemorySessionStore() if request.param == "memory" else
+             RedisSessionStore(fakeredis.FakeRedis()))
+    monkeypatch.setattr(session_service, "SESSION_STORE", store)
+    return store
+
+
+def test_terminal_exports_are_bounded_and_do_not_restore_cursor(export_store):
+    from dataclasses import replace
+
+    session = export_store.create_session("alice")
+    registry = PlanRegistry()
+    for index in range(12):
+        registry.start(session.session_id, plan=replace(_plan(), plan_id=f"plan-{index}"),
+                       profile=_profile(), goal="restore checkout")
+        registry.clear(session.session_id, outcome="aborted")
+    snapshots = export_store.load_plan_exports(session)
+    assert [s["plan_id"] for s in snapshots] == [f"plan-{i}" for i in range(2, 12)]
+    assert all(s["outcome"] == "aborted" for s in snapshots)
+    assert all(step["execution"] == "not_executed" for s in snapshots for step in s["steps"])
+    assert PlanRegistry().get(session.session_id) is None
+    assert "plan_exports" not in export_store.get_session(session.session_id).model_dump()
+    snapshots[0]["steps"].clear()
+    assert len(export_store.load_plan_exports(session)[0]["steps"]) == 3
+
+
+def test_export_requires_original_birth_and_delete_removes_history(export_store):
+    session = export_store.create_session("alice", session_id="reuse")
+    registry = PlanRegistry()
+    registry.start(session.session_id, plan=_plan(), profile=_profile(), goal="g")
+    export_store.delete_session(session.session_id)
+    replacement = export_store.create_session("alice", session_id="reuse")
+    registry.clear(session.session_id, outcome="aborted")
+    assert export_store.load_plan_exports(replacement) == []
+    assert export_store.load_plan_exports(session) == []
+    registry.start(replacement.session_id, plan=_plan(), profile=_profile(), goal="g")
+    registry.clear(replacement.session_id, outcome="expired")
+    assert len(export_store.load_plan_exports(replacement)) == 1
+    export_store.delete_session(replacement.session_id)
+    assert export_store.load_plan_exports(replacement) == []
+
+
+def test_internal_clear_is_not_a_terminal_archive(export_store):
+    session = export_store.create_session("alice")
+    registry = PlanRegistry()
+    registry.start(session.session_id, plan=_plan(), profile=_profile(), goal="g")
+    registry.clear(session.session_id)
+    assert export_store.load_plan_exports(session) == []
+
+
+def test_export_has_independent_execution_and_postcondition_facts(export_store):
+    session = export_store.create_session("alice")
+    registry = PlanRegistry()
+    active = registry.start(session.session_id, plan=_plan(2), profile=_profile(), goal="g")
+    registry.set_parked_step(session.session_id, 1, confirm_id="first")
+    registry.record_execution(session.session_id, plan_id="plan-1", confirm_id="stale", completed=True)
+    registry.record_postcondition(session.session_id, 1, True, plan_id="plan-1", confirm_id="first")
+    assert active.step_outcomes == {}
+    registry.record_execution(session.session_id, plan_id="plan-1", confirm_id="first", completed=False)
+    registry.record_postcondition(session.session_id, 1, True, plan_id="plan-1", confirm_id="first")
+    assert active.step_outcomes[1] == {"execution": "unknown"}
+    registry.record_execution(session.session_id, plan_id="plan-1", confirm_id="first", completed=True)
+    registry.record_postcondition(session.session_id, 1, True, plan_id="old-plan", confirm_id="first")
+    registry.record_postcondition(session.session_id, 1, True, plan_id="plan-1", confirm_id="stale")
+    assert active.step_outcomes[1] == {"execution": "completed"}
+    registry.record_postcondition(session.session_id, 1, True, plan_id="plan-1", confirm_id="first")
+    registry.set_parked_step(session.session_id, 2, confirm_id="second")
+    registry.record_execution(session.session_id, plan_id="plan-1", confirm_id="second", completed=True)
+    registry.clear(session.session_id, outcome="completed")
+    snapshot = export_store.load_plan_exports(session)[0]
+    assert [s["execution"] for s in snapshot["steps"]] == ["completed", "completed"]
+    assert [s["postcondition"] for s in snapshot["steps"]] == ["confirmed", "not_checked"]
+    assert snapshot["outcome"] == "completed"
+
+
+def test_divergence_snapshot_preserves_original_unstaged_remainder(export_store):
+    from dataclasses import replace
+
+    session = export_store.create_session("alice")
+    registry = PlanRegistry()
+    original = _plan(7)
+    plan = replace(original, steps=original.steps[:3], remainder=original.steps[3:])
+    active = registry.start(session.session_id, plan=plan, profile=_profile(), goal="g")
+    active.plan = replace(plan, remainder=plan.steps[1:] + plan.remainder)
+    registry.mark_diverged(session.session_id, evidence="no", replan_confirm_id="replan")
+    snapshot = export_store.load_plan_exports(session)[0]
+    assert len(snapshot["steps"]) == 7
+    assert [s["in_stage"] for s in snapshot["steps"]] == [True] * 3 + [False] * 4
+    registry.clear(session.session_id, outcome="aborted")
+    assert len(export_store.load_plan_exports(session)) == 1
+    assert export_store.load_plan_exports(session)[0]["outcome"] == "aborted"
+
+
+def test_snapshot_redacts_before_durable_write_without_changing_proposal(export_store):
+    import json
+    from dataclasses import replace
+
+    session = export_store.create_session("alice")
+    registry = PlanRegistry()
+    raw = "fixture-sensitive-value"
+    step = replace(_plan().steps[0], tool_name="k8s.delete_pod",
+                   arguments={"namespace": "ops", "name": "checkout", "opaque": {"value": raw}},
+                   intent=f"restart {raw}", expected_postcondition=f"check {raw}")
+    plan = replace(_plan(), steps=(step,), summary=f"restore {raw}")
+    registry.start(session.session_id, plan=plan, profile=_profile(), goal="g")
+    registry.clear(session.session_id, outcome="aborted")
+    snapshot = export_store.load_plan_exports(session)[0]
+    assert raw not in json.dumps(snapshot)
+    assert snapshot["steps"][0]["arguments"] == {"namespace": "ops", "name": "checkout", "opaque": "***"}
+    assert plan.steps[0].arguments["opaque"]["value"] == raw
+    if export_store.backend_name == "redis":
+        assert raw.encode() not in export_store._client.get(f"session:{session.session_id}")
+
+
+def test_export_store_failure_never_keeps_cursor_or_logs_arguments(export_store, monkeypatch, caplog):
+    session = export_store.create_session("alice")
+    registry = PlanRegistry()
+    registry.start(session.session_id, plan=_plan(), profile=_profile(), goal="g")
+
+    def fail(*args):
+        raise RuntimeError("private payload must not be logged")
+
+    monkeypatch.setattr(export_store, "save_plan_export", fail)
+    registry.clear(session.session_id, outcome="failed")
+    assert registry.get(session.session_id) is None
+    assert "retention unavailable" in caplog.text
+    assert "private payload" not in caplog.text
+
+
+def test_export_expiry_does_not_refresh_or_resurrect_session(export_store):
+    session = export_store.create_session("alice")
+    registry = PlanRegistry()
+    registry.start(session.session_id, plan=_plan(), profile=_profile(), goal="g")
+    if export_store.backend_name == "redis":
+        export_store._client.expire(f"session:{session.session_id}", 0)
+    else:
+        export_store._last_accessed[session.session_id] -= export_store.ttl_seconds + 1
+    registry.clear(session.session_id, outcome="expired")
+    assert export_store.load_plan_exports(session) == []
+    assert export_store.get_session(session.session_id) is None
+
+
+def test_redis_export_survives_new_store_and_bookkeeping():
+    import fakeredis
+    from agent_service.services.session_store import RedisSessionStore
+    from agent_service.services.plan_exports import build_plan_export
+
+    client = fakeredis.FakeRedis()
+    first = RedisSessionStore(client)
+    session = first.create_session("alice")
+    active = PlanRegistry().start("unused", plan=_plan(), profile=_profile(), goal="g")
+    snapshot = build_plan_export(active, "aborted")
+    assert first.save_plan_export(session, snapshot)
+    second = RedisSessionStore(client)
+    second.touch_session(session.session_id)
+    second.set_session_model(session.session_id, "model")
+    assert second.load_plan_exports(second.get_session(session.session_id)) == [snapshot]
+    assert PlanRegistry().get(session.session_id) is None
+
+
+def test_snapshot_size_and_closed_shape_fail_without_partial_retention(export_store):
+    from agent_service.services.plan_exports import build_plan_export
+
+    session = export_store.create_session("alice")
+    active = PlanRegistry().start("unused", plan=_plan(), profile=_profile(), goal="g")
+    snapshot = build_plan_export(active, "aborted")
+    snapshot["steps"][0]["arguments"] = {"large": "x" * 65536}
+    with pytest.raises(ValueError, match="retention bound"):
+        export_store.save_plan_export(session, snapshot)
+    assert export_store.load_plan_exports(session) == []
+    snapshot = build_plan_export(active, "aborted")
+    snapshot["resume_token"] = "not-authority"
+    with pytest.raises(ValueError):
+        export_store.save_plan_export(session, snapshot)

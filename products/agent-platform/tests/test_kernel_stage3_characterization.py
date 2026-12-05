@@ -32,6 +32,9 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import asyncio
+import json
+
+import pytest
 
 from agentscope.message import ToolCallBlock
 
@@ -270,17 +273,16 @@ def test_prepare_executions_routes_emit_and_persist_back_through_kernel(monkeypa
     assert [call[0] for call in emitted] == ["execution_requested"]
 
 
-def test_abort_after_step_one_keeps_one_execution_requested_and_durable_receipt(
+def test_abort_after_step_one_keeps_one_execution_requested_and_durable_request(
     monkeypatch,
 ):
     """SPEC-081 R-6 (the abort-side of the R-3 composite-approval guard).
 
-    A two-step plan whose step 1 is approved and signed dispatches EXACTLY once.
-    Chaining step 2 only PARKS a new card (the chain never dispatches), and an
-    operator abort at step 2 clears the plan cursor so step 2 is never approved
-    and never signed. Across the whole lifecycle ``execution_requested`` fires
-    once and step 1's receipt stays durable — no composite approval, no auto
-    multi-dispatch, no second signed request leaking out of the abort.
+    Step 1 passes through the real signing/request-persistence seam, while the
+    chain uses mocked post-execution state. Aborting step 2 leaves exactly one
+    execution_requested event and one stored request. This does not execute a
+    worker or persist a completed receipt; the separate execution-runtime
+    test_plan_per_step_approval_preserves_completed_receipt covers that proof.
     """
     kernel = _kernel()
     audits = _capture_audits(monkeypatch)
@@ -300,8 +302,7 @@ def test_abort_after_step_one_keeps_one_execution_requested_and_durable_receipt(
     )
     PLAN_REGISTRY.set_parked_step(session, 1, confirm_id=step1.confirm_id)
 
-    # Approve + sign step 1 -> exactly one execution_requested + one durable
-    # execution receipt (the real signed single-dispatch worker seam).
+    # Sign step 1 -> one execution_requested and one stored request, not a receipt.
     requests, rejection = kernel._prepare_executions(
         step1, "bob-approver", True, "req-1", session
     )
@@ -310,9 +311,8 @@ def test_abort_after_step_one_keeps_one_execution_requested_and_durable_receipt(
     assert [event["event_type"] for event in audits] == ["execution_requested"]
     assert len(EXECUTION_RECORD_STORE.load_for_session(session)) == 1
 
-    # The confirm resume path chains step 2 after step 1 executes: it PARKS a new
-    # card and dispatches nothing (dispatch only flows through the signed worker
-    # above on an explicit approval).
+    # Mock the post-execution check to exercise step-2 staging independently of
+    # worker execution. The chain only parks; it does not sign or dispatch.
     chain_kernel = ChainingFakeKernel(_conv_settings(), postcondition_met=True)
     staged = asyncio.run(
         chain_next_plan_step(
@@ -339,11 +339,232 @@ def test_abort_after_step_one_keeps_one_execution_requested_and_durable_receipt(
     assert chain_kernel.dispatches == []
     assert PLAN_REGISTRY.get(session) is None
 
-    # R-6 abort-side guard: step 1's receipt is durable and execution_requested
-    # fired EXACTLY once across the whole two-step-then-abort lifecycle.
+    # Pin the evidence boundary: one request remains; no completed receipt exists.
     assert [event["event_type"] for event in audits] == ["execution_requested"]
-    assert len(EXECUTION_RECORD_STORE.load_for_session(session)) == 1
+    records = EXECUTION_RECORD_STORE.load_for_session(session)
+    assert len(records) == 1
+    assert records[0]["status"] == "requested"
+    assert records[0]["receipt"] is None
     PLAN_REGISTRY.clear(session)
+
+
+class TestPlanApprovalGuard:
+    """SPEC-081 R-3: an SDK proposal cannot widen one reviewed plan step."""
+
+    @pytest.fixture(autouse=True)
+    def isolate(self):
+        CONFIRMATION_REGISTRY._by_session.clear()
+        PLAN_REGISTRY._by_session.clear()
+        yield
+        CONFIRMATION_REGISTRY._by_session.clear()
+        PLAN_REGISTRY._by_session.clear()
+
+    @pytest.mark.parametrize("proposal", ["batch", "empty", "tool", "arguments", "unscheduled",
+                                          "missing-plan", "stale-plan", "skip-step", "invalid-json"])
+    def test_invalid_plan_park_is_rejected_before_any_card(self, proposal):
+        from agentscope.event import RequireUserConfirmEvent
+        from agent_service.services.confirmation_records import CONFIRMATION_RECORD_STORE
+        from agent_service.services.plan_context import PlanStepContext, plan_step_scope
+
+        session = f"plan-guard-{proposal}"
+        plan = _two_step_plan()
+        PLAN_REGISTRY.start(session, plan=plan, profile=get_profile("k8s-pod-degradation"),
+                            goal="fix checkout", parked_step_index=1)
+        step = plan.steps[0]
+        call = ToolCallBlock(id="first", name=step.tool_name, input=json.dumps(step.arguments))
+        calls = [call]
+        if proposal == "batch":
+            calls.append(ToolCallBlock(id="second", name=plan.steps[1].tool_name, input="{}"))
+        elif proposal == "empty":
+            calls = []
+        elif proposal == "tool":
+            call.name = plan.steps[1].tool_name
+        elif proposal == "arguments":
+            call.input = '{"namespace":"other"}'
+        elif proposal == "invalid-json":
+            call.input = "invalid"
+        elif proposal == "missing-plan":
+            PLAN_REGISTRY.clear(session)
+        context = (None if proposal == "unscheduled" else
+                   PlanStepContext("stale" if proposal == "stale-plan" else plan.plan_id,
+                                   2 if proposal == "skip-step" else 1, 2, plan.summary))
+        with plan_step_scope(context), pytest.raises(ValueError, match="plan step"):
+            _kernel()._build_confirmation_frame(
+                RequireUserConfirmEvent(reply_id="reply", tool_calls=calls), session, "alice")
+        assert CONFIRMATION_REGISTRY.peek_parked(session) is None
+        assert CONFIRMATION_RECORD_STORE.load_for_session(session) == []
+        assert EXECUTION_RECORD_STORE.load_for_session(session) == []
+
+    @pytest.mark.parametrize("index", [1, 2])
+    def test_exact_scheduled_step_parks_one_action_with_canonical_tool_name(self, index):
+        from agentscope.event import RequireUserConfirmEvent
+        from agent_service.services.plan_context import PlanStepContext, plan_step_scope
+
+        session = f"plan-valid-{index}"
+        plan = _two_step_plan()
+        active = PLAN_REGISTRY.start(session, plan=plan, profile=get_profile("k8s-pod-degradation"),
+                                     goal="fix checkout")
+        if index == 2:
+            active.parked_confirm_id = "completed-step-1"
+        step = plan.steps[index - 1]
+        name = step.tool_name.replace(".", "_")
+        toolkit = SimpleNamespace(tool_groups=[SimpleNamespace(tools=[SimpleNamespace(
+            name=name, gateway_tool_name=step.tool_name, gateway_risk_level="write")])])
+        with plan_step_scope(PlanStepContext(plan.plan_id, index, 2, plan.summary)):
+            frame = _kernel()._build_confirmation_frame(RequireUserConfirmEvent(
+                reply_id="reply", tool_calls=[ToolCallBlock(id="call", name=name,
+                                                            input=json.dumps(step.arguments))]),
+                session, "alice", toolkit)
+        assert frame["approval_kind"] == "action"
+        assert frame["step_index"] == index
+        assert len(frame["pending_calls"]) == 1
+        assert frame["pending_calls"][0]["tool_name"] == step.tool_name
+        assert EXECUTION_RECORD_STORE.load_for_session(session) == []
+
+    def test_sdk_repark_cannot_bypass_chain_and_clears_cursor(self, monkeypatch):
+        from agentscope.event import RequireUserConfirmEvent
+        from test_hitl_confirmations import FakeAgent, _patch_agent
+
+        session = "plan-unscheduled-resume"
+        kernel = _kernel()
+        plan = _two_step_plan()
+        active = PLAN_REGISTRY.start(session, plan=plan, profile=get_profile("k8s-pod-degradation"),
+                                     goal="fix checkout")
+        pending = _register(session, ToolCallBlock(id="first", name=plan.steps[0].tool_name, input="{}"))
+        pending.plan_id = plan.plan_id
+        active.parked_confirm_id = pending.confirm_id
+        _patch_agent(monkeypatch, kernel, FakeAgent(events=[RequireUserConfirmEvent(
+            reply_id="extra", tool_calls=[ToolCallBlock(id="extra", name=plan.steps[1].tool_name, input="{}")])]))
+        claimed = CONFIRMATION_REGISTRY.claim(session, pending.confirm_id, 600)
+
+        async def resume():
+            return [frame async for frame in kernel.resume_confirmation(
+                session, claimed, "approve", "bob", "req", owner_user_name="alice")]
+
+        frames = asyncio.run(resume())
+        assert frames[-1]["type"] == "error"
+        assert all(f.get("type") != "confirmation_request" for f in frames)
+        assert PLAN_REGISTRY.get(session) is None
+        assert CONFIRMATION_REGISTRY.peek_parked(session) is None
+        assert len(EXECUTION_RECORD_STORE.load_for_session(session)) == 1
+
+    @pytest.mark.parametrize("status,digest_match", [
+        ("requested", None), ("failed", True), ("timeout", True),
+        ("unknown", True), ("succeeded", False),
+    ])
+    def test_sdk_terminal_without_completed_matching_receipt_clears_plan(self, monkeypatch, status, digest_match):
+        from test_hitl_confirmations import FakeAgent, _patch_agent
+
+        kernel = _kernel()
+        session = f"plan-incomplete-{status}"
+        plan = _two_step_plan()
+        active = PLAN_REGISTRY.start(session, plan=plan, profile=get_profile("k8s-pod-degradation"),
+                                     goal="fix checkout")
+        pending = _register(session, ToolCallBlock(id="call", name=plan.steps[0].tool_name, input="{}"))
+        pending.plan_id, pending.step_index, pending.step_count = plan.plan_id, 1, 2
+        active.parked_confirm_id = pending.confirm_id
+        _patch_agent(monkeypatch, kernel, FakeAgent(events=[{"type": "REPLY_END"}]))
+        monkeypatch.setattr(EXECUTION_RECORD_STORE, "load_for_session", lambda _: [{
+            "confirm_id": pending.confirm_id, "status": status, "digest_match": digest_match,
+            "receipt": {"status": status},
+        }])
+        events = _capture_audits(monkeypatch)
+        claimed = CONFIRMATION_REGISTRY.claim(session, pending.confirm_id, 600)
+
+        async def resume():
+            return [f async for f in kernel.resume_confirmation(
+                session, claimed, "approve", "bob", "req", owner_user_name="alice")]
+
+        frames = asyncio.run(resume())
+        assert frames[-1]["type"] == "error"
+        assert PLAN_REGISTRY.get(session) is None
+        requested = [e for e in events if e["event_type"] == "execution_requested"]
+        assert len(requested) == 1
+        assert requested[0]["details"]["plan_id"] == plan.plan_id
+        assert requested[0]["details"]["step_index"] == 1
+        assert requested[0]["agent_role"] == "executor"
+        assert not any(f.get("type") == "confirmation_request" for f in frames)
+
+    @pytest.mark.parametrize("mode", ["absent", "projection", "failed", "stopped", "original"])
+    def test_durable_plan_requires_in_lane_original_not_recovery(self, monkeypatch, mode):
+        from test_hitl_confirmations import FakeAgent, _patch_agent
+        from agent_service.services.execution_protocol import VerifiedOriginal, _ORIGINAL_AUTHORITY
+        from agent_service.tools.gateway_tools import EXECUTION_AUDIT_CONTEXT
+
+        kernel = _kernel()
+        session = f"plan-original-{mode}"
+        plan = _two_step_plan()
+        active = PLAN_REGISTRY.start(session, plan=plan, profile=get_profile("k8s-pod-degradation"), goal="fix")
+        pending = _register(session, ToolCallBlock(id="call", name=plan.steps[0].tool_name, input="{}"))
+        pending.plan_id, pending.run_id = plan.plan_id, "run-test"
+        active.parked_confirm_id = pending.confirm_id
+        envelope = {"call_id": "call"}
+        monkeypatch.setattr(kernel, "_prepare_executions", lambda *a, **k: ({"call": envelope}, None))
+        monkeypatch.setattr(kernel, "_execution_recovery", lambda: object())
+        monkeypatch.setattr(kernel, "_bind_guard", lambda *a: SimpleNamespace(stopped=lambda: mode == "stopped"))
+        monkeypatch.setattr(kernel, "_observe_original_step_origin", lambda *a: None)
+
+        class Agent(FakeAgent):
+            async def reply_stream(self, inputs):
+                if mode != "absent":
+                    payload = {"result": {"status": "error" if mode == "failed" else "success"}}
+                    original = (payload if mode == "projection" else
+                                VerifiedOriginal(_ORIGINAL_AUTHORITY, payload, "req", "req"))
+                    EXECUTION_AUDIT_CONTEXT.get()["observe_original"](envelope, original, "req")
+                yield {"type": "REPLY_END"}
+
+        _patch_agent(monkeypatch, kernel, Agent())
+        claimed = CONFIRMATION_REGISTRY.claim(session, pending.confirm_id, 600)
+
+        async def resume():
+            return [f async for f in kernel.resume_confirmation(
+                session, claimed, "approve", "bob", "req", owner_user_name="alice")]
+
+        frames = asyncio.run(resume())
+        assert any(f.get("type") == "error" for f in frames) is (mode != "original")
+        assert (PLAN_REGISTRY.get(session) is None) is (mode != "original")
+
+    @pytest.mark.parametrize("plan_scoped", [True, False])
+    def test_only_plan_resume_restores_executor_and_withholds_flow_authority(self, monkeypatch, plan_scoped):
+        from agent_service.services.agent_role import current_agent_role_value
+        from agent_service.services.flow_approvals import FLOW_APPROVALS, FLOW_CONTEXTS
+        from test_hitl_confirmations import FakeAgent, _patch_agent
+
+        session = "plan-browser-guard"
+        kernel = _kernel()
+        observed = []
+
+        class Agent(FakeAgent):
+            async def reply_stream(self, inputs):
+                observed.append(current_agent_role_value())
+                await asyncio.sleep(0)
+                observed.append(current_agent_role_value())
+                yield {"type": "REPLY_END"}
+
+        _patch_agent(monkeypatch, kernel, Agent())
+        FLOW_CONTEXTS.record(session, {"skill_id": "sample", "origin": "https://admin.test",
+                                       "title": "Browser flow", "risk_class": "write"})
+        pending = _register(session, ToolCallBlock(id="browser", name="web.click", input='{"ref":1}'))
+        pending.plan_id = "plan-browser" if plan_scoped else None
+        pending.browser_flow = FLOW_CONTEXTS.get(session).summary()
+        pending.staged_by_role = "executor"
+        claimed = CONFIRMATION_REGISTRY.claim(session, pending.confirm_id, 600)
+
+        async def resume():
+            before = current_agent_role_value()
+            frames = [f async for f in kernel.resume_confirmation(
+                session, claimed, "approve", "bob-approver", "req", owner_user_name="alice")]
+            assert current_agent_role_value() == before
+            return frames
+
+        try:
+            frames = asyncio.run(resume())
+            assert frames[0]["status"] == "approved"
+            assert observed == (["executor", "executor"] if plan_scoped else [None, None])
+            assert (FLOW_APPROVALS.get(session) is None) is plan_scoped
+        finally:
+            FLOW_CONTEXTS.clear(session)
+            FLOW_APPROVALS.clear(session)
 
 
 # --- flow-unlock signing site (_sign_flow_execution) ---

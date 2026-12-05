@@ -249,8 +249,340 @@ async def _invoke(data):
     return facts
 
 
+def _plan_product_paths():
+    products = Path(__file__).resolve().parents[4]
+    for product in ("platform-gateway", "audit-service"):
+        sys.path.insert(0, str(products / product / "src"))
+
+
+async def _recover_plan_audit(data):
+    """Reconstruct only from PostgreSQL, with no live plan or captured events."""
+    _plan_product_paths()
+    from audit_service.schemas.audit import AuditQuery
+    from audit_service.services.audit_store import PostgresAuditStore
+
+    store = PostgresAuditStore(data["dsn"])
+    events, cursor = [], None
+    while True:
+        page = await store.query(AuditQuery(session_id=data["session_id"]), cursor, 3)
+        events.extend(e for e in page.events if e.details.get("plan_id") == data["plan_id"])
+        cursor = page.next_cursor
+        if cursor is None:
+            break
+    await store.close()
+    steps = []
+    for index in (1, 2):
+        chain = [e for e in events if e.details.get("step_index") == index]
+        assert chain and all(e.details["step_count"] == 2 and e.details["stage"] == 1 for e in chain)
+        confirmations = {e.details["confirm_id"] for e in chain if e.details.get("confirm_id")}
+        assert len(confirmations) == 1
+        staged = [e for e in chain if e.details.get("phase") == "staging"]
+        assert len(staged) == 1 and staged[0].agent_role == "executor"
+        assert staged[0].username == "alice"
+        decisions = [e for e in chain if e.event_type == "confirmation_decided"]
+        blocked = [e for e in decisions if e.details.get("blocked")]
+        assert len(blocked) == 1 and blocked[0].outcome == "deny"
+        assert blocked[0].details["blocked_reason"] == "self_approval"
+        applied = [e for e in decisions if not e.details.get("blocked")]
+        assert len(applied) == 1 and applied[0].username == "bob"
+        assert all(e.agent_role is None for e in decisions)
+        requested = [e for e in chain if e.event_type == "execution_requested"]
+        completed = [e for e in chain if e.event_type == "execution_completed"]
+        approved = applied[0].details["decision"] == "approve"
+        assert len(requested) == len(completed) == int(approved)
+        if approved:
+            assert requested[0].details["execution_id"] == completed[0].details["execution_id"]
+            assert all(e.agent_role == "executor" and e.username == "bob" for e in requested + completed)
+        diagnosis = [e for e in chain if e.details.get("phase") == "post_execution_diagnosis"]
+        if index == 1:
+            assert {e.event_type for e in diagnosis} == {"chat_started", "chat_completed"}
+            assert all(e.agent_role == "diagnostician" and e.username == "alice" for e in diagnosis)
+        steps.append({"step_index": index, "confirm_id": next(iter(confirmations)),
+                      "decision": applied[0].details["decision"], "executions": len(completed)})
+    assert steps[0]["confirm_id"] != steps[1]["confirm_id"]
+    return {"steps": steps, "audit_reconstructed": True}
+
+
+def _plan(data):
+    """SPEC-081: scripted SDK, real review/confirm routes, signer and worker.
+
+    Discovery and diagnosis are deterministic fixture inputs. Permission ASK,
+    park/claim, per-step orchestration, signed invocation and Postgres receipt
+    acceptance are product code. The gateway approval service bridges to the
+    real internal agent routes via an in-process HTTP transport. Token validation
+    and outer route policy admission remain covered by the gateway product suite.
+    """
+    from unittest.mock import patch
+    from fastapi.testclient import TestClient
+    from fastapi import HTTPException
+    import httpx
+    _plan_product_paths()
+    from agent_service.app import create_app
+    from functools import partial
+    import prometheus_client
+    # These products normally have separate processes and metric registries.
+    # Keep real counters, isolated while importing the gateway into this probe.
+    gateway_metrics = prometheus_client.CollectorRegistry()
+    with (patch.object(prometheus_client, "Counter", partial(prometheus_client.Counter, registry=gateway_metrics)),
+          patch.object(prometheus_client, "Histogram", partial(prometheus_client.Histogram, registry=gateway_metrics))):
+        from platform_gateway.core.config import PlatformGatewaySettings
+        from platform_gateway.schemas.api import IdentityContext
+        from platform_gateway.services import gateway_service
+    from audit_service.schemas.audit import AuditEvent
+    from audit_service.services.audit_store import PostgresAuditStore
+    from agentscope.event import RequireUserConfirmEvent, UserConfirmResultEvent
+    from agentscope.message import ToolCallState
+    from agentscope.permission import PermissionBehavior, PermissionDecision
+    from agent_service.runtime_kernel import AgentKernel
+    from agent_service.runtime_settings import RuntimeSettings
+    from agent_service.services import execution_signing
+    from agent_service.services.agent_role import current_agent_role_value
+    from agent_service.services.hitl_confirmations import CONFIRMATION_REGISTRY, PLAN_REGISTRY
+    from agent_service.services.kernel_middleware import GatewayPermissionMiddleware
+    from agent_service.services.plan_context import current_plan_step
+
+    kernel = AgentKernel(settings=RuntimeSettings(
+        api_key="fixture", tool_gateway_url=data["gateway_url"],
+        remediation_plan_freeform_enabled=True, execution_signing_key=data["key"],
+        execution_worker_url=data["worker_url"], execution_handoff_token=data["key"],
+        execution_worker_timeout_seconds=20, execution_admission_enabled=True,
+        execution_state_db_url=data["dsn"], execution_admission_epoch=data["epoch"]))
+    recovery = kernel._execution_recovery()
+    candidates = [dict(tool_name="test.increment", arguments={"step": i},
+                       intent=f"Increment fixture counter for step {i}",
+                       expected_postcondition=f"Counter increment {i} observed") for i in (1, 2)]
+    tool = SimpleNamespace(name="test_increment", gateway_tool_name="test.increment",
+                           gateway_risk_level="write", is_read_only=False)
+    permission = GatewayPermissionMiddleware(flow_signer=kernel._sign_flow_execution)
+    envelopes, audits, staging_roles = [], [], []
+    kernel_errors = []
+    remember_error = kernel.remember_error
+
+    def capture_error(exc, *args):
+        import traceback
+        location = traceback.extract_tb(exc.__traceback__)[-1]
+        kernel_errors.append((type(exc).__name__, Path(location.filename).name, location.lineno))
+        return remember_error(exc, *args)
+    offset = host_clock.measure(host_clock.dsn_query(data["dsn"]))
+
+    def database_now():
+        # Inject the measured clock only; production build_requests still signs
+        # the complete envelope once, with no post-signature envelope mutation.
+        return iso(datetime.now(timezone.utc) + timedelta(seconds=offset - 2))
+
+    async def discover(*args, **kwargs):
+        return [{"name": "test.increment", "risk_level": "write"}]
+
+    class UserMessage:
+        def __init__(self, name, content):
+            self.name, self.content = name, content
+
+    class ScriptedAgent:
+        toolkit = SimpleNamespace(tool_groups=[SimpleNamespace(tools=[tool])])
+
+        async def reply(self, inputs, structured_schema=None):
+            properties = (structured_schema or {}).get("properties", {})
+            structured = None
+            if "steps" in properties:
+                structured = {"steps": candidates}
+            elif "met" in properties:
+                assert len(envelopes) == 1
+                assert recovery.lookup(envelopes[0]["execution_id"])["receipt"]["status"] == "succeeded"
+                structured = {"met": True, "evidence": "deterministic postcondition fixture"}
+            return SimpleNamespace(content="deterministic diagnosis fixture", structured_output=structured)
+
+        async def reply_stream(self, inputs):
+            if isinstance(inputs, UserConfirmResultEvent):
+                assert current_agent_role_value() == "executor"
+                assert len(inputs.confirm_results) == 1
+                for result in inputs.confirm_results:
+                    if not result.confirmed:
+                        continue
+                    call = result.tool_call
+                    call.state = ToolCallState.ALLOWED
+
+                    async def allowed(**kwargs):
+                        return PermissionDecision(behavior=PermissionBehavior.ALLOW, message="Confirmed fixture call")
+
+                    decision = await permission.on_check_permission(
+                        self, {"tool": tool, "tool_call": call}, allowed)
+                    assert decision.behavior == PermissionBehavior.ALLOW
+                    envelope = EXECUTION_REQUESTS.get()[call.id]
+                    assert envelope["approval_kind"] == "action"
+                    assert envelope["owner_user_id"] == "alice"
+                    assert envelope["decider_user_id"] == "bob"
+                    assert not {"agent_role", "plan_id", "step_index"} & envelope.keys()
+                    envelopes.append(dict(envelope))
+                    fn = _make_tool_fn(data["gateway_url"], "test.increment", "fixture", is_read_only=False)
+
+                    async def execute(**kwargs):
+                        chunk = await fn(**json.loads(call.input))
+                        yield ToolResponse(content=chunk.content, metadata=chunk.metadata)
+
+                    async for _ in ToolEvidenceMiddleware().on_acting(self, {"tool_call": call}, execute):
+                        pass
+                yield {"type": "REPLY_END"}
+            else:
+                context = current_plan_step()
+                assert context is not None
+                staging_roles.append(current_agent_role_value())
+                call = ToolCallBlock(id=str(uuid4()), name=tool.name,
+                                     input=json.dumps(candidates[context.step_index - 1]["arguments"]))
+
+                async def unexpected(**kwargs):
+                    raise AssertionError("fixture write must ASK")
+
+                decision = await permission.on_check_permission(
+                    self, {"tool": tool, "tool_call": call}, unexpected)
+                assert decision.behavior == PermissionBehavior.ASK
+                yield RequireUserConfirmEvent(reply_id=str(uuid4()), tool_calls=[call])
+
+    agent = ScriptedAgent()
+
+    async def ensure(*args, **kwargs):
+        return agent, UserMessage, "fixture"
+
+    app = create_app()
+    client = TestClient(app)
+    headers = {"X-User-ID": "alice", "Authorization": f"Bearer {data['key']}"}
+
+    def frames(response):
+        assert response.status_code == 200
+        return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+
+    def requested_count():
+        return sum(event["event_type"] == "execution_requested" for event in audits)
+
+    phase = "setup"
+    try:
+        with (patch("agent_service.api.v2.routes.get_runtime_kernel", lambda: kernel),
+              patch.object(kernel, "ensure_agent", ensure),
+              patch.object(kernel, "remember_error", capture_error),
+              patch.object(kernel, "_snapshot_state", lambda *a, **k: None),
+              patch("agent_service.tools.gateway_tools.discover_tools", discover),
+              patch.object(execution_signing, "_utc_now_iso", database_now),
+              patch("agent_service.runtime_kernel.emit_audit_event", lambda settings, event: audits.append(event)),
+              patch("agent_service.services.audit_emitter.emit_audit_event", lambda settings, event: audits.append(event)),
+              patch.object(gateway_service, "emit_audit_event", lambda settings, event: audits.append(event))):
+            phase = "review"
+            created = client.post("/api/v2/sessions", headers=headers)
+            assert created.status_code == 201
+            session = created.json()["session_id"]
+            review = frames(client.get("/api/v2/chat/stream", headers=headers, params={
+                "session_id": session, "message": "increment the fixture twice",
+                "remediation_intent": "true", "remediation_profile": "k8s-pod-degradation"}))[-1]
+            assert review["type"] == "clarification_request"
+            assert requested_count() == 0 and envelopes == [] and staging_roles == []
+            phase = "continue"
+            first = frames(client.post(f"/api/v2/sessions/{session}/clarification/answer", headers=headers,
+                json={"clarification_id": review["clarification_id"], "answers": [{
+                    "question": review["questions"][0]["question"], "selected": ["Continue"]}]}))[-1]
+            assert first["type"] == "confirmation_request" and first["step_index"] == 1
+            assert len(first["pending_calls"]) == 1 and requested_count() == 0
+
+            async def fetch_pending(settings, request_id, user_id, session_id):
+                response = client.get("/api/v2/chat/pending-confirmation",
+                                      params={"session_id": session_id},
+                                      headers={**headers, "X-User-ID": user_id})
+                if response.status_code == 404:
+                    return None
+                response.raise_for_status()
+                return response.json()
+
+            async def open_confirm(settings, request_id, user_id, session_id, confirm_id,
+                                   decision, delegated_token, **kwargs):
+                response = client.post("/api/v2/chat/confirm",
+                    headers={**headers, "X-User-ID": user_id, "X-Request-ID": request_id},
+                    json={"session_id": session_id, "confirm_id": confirm_id, "decision": decision})
+                # Starlette may use httpx2; preserve the transport exception
+                # family the product's httpx client maps at this boundary.
+                httpx.Response(response.status_code, content=response.content,
+                    request=httpx.Request("POST", "http://agent.test/api/v2/chat/confirm")).raise_for_status()
+
+                async def stream():
+                    for line in response.text.splitlines():
+                        if line.startswith("data: "):
+                            yield line + "\n\n"
+                return stream()
+
+            def confirm(card, decision, user="bob"):
+                async def bridge():
+                    with (patch.object(gateway_service.agent_client, "fetch_pending_confirmation", fetch_pending),
+                          patch.object(gateway_service.agent_client, "open_chat_confirm_stream", open_confirm)):
+                        try:
+                            response = await gateway_service.chat_confirm(
+                                PlatformGatewaySettings(), str(uuid4()),
+                                IdentityContext(subject=user, username=user, roles=["approver"]),
+                                session, card["confirm_id"], decision, data["key"])
+                            content = "".join([chunk async for chunk in response.body_iterator])
+                            return httpx.Response(200, text=content)
+                        except HTTPException as exc:
+                            return httpx.Response(exc.status_code)
+                return asyncio.run(bridge())
+
+            phase = "approve-first"
+            assert confirm(first, "approve", user="alice").status_code == 403
+            assert requested_count() == 0
+            second = frames(confirm(first, "approve"))[-1]
+            assert second["type"] == "confirmation_request" and second["step_index"] == 2
+            assert second["confirm_id"] != first["confirm_id"]
+            assert second["plan_id"] == first["plan_id"]
+            assert len(second["pending_calls"]) == 1
+            assert requested_count() == len(envelopes) == 1
+            before = recovery.lookup(envelopes[0]["execution_id"])["receipt"]
+            assert before["status"] == "succeeded"
+            phase = "stale-first"
+            assert confirm(first, "approve").status_code == 409
+            assert CONFIRMATION_REGISTRY.peek_parked(session).confirm_id == second["confirm_id"]
+            assert not CONFIRMATION_REGISTRY.peek_parked(session).claimed
+            assert requested_count() == 1
+            phase = "second-decision"
+            assert confirm(second, "approve", user="alice").status_code == 403
+            assert requested_count() == 1
+            decision = data.get("plan_decision", "deny")
+            terminal = frames(confirm(second, decision))[-1]
+            assert terminal["type"] == "message_end"
+            expected = 1 if decision == "deny" else 2
+            assert requested_count() == len(envelopes) == expected
+            assert PLAN_REGISTRY.get(session) is None
+            assert CONFIRMATION_REGISTRY.peek_parked(session) is None
+            assert staging_roles == ["executor", "executor"]
+            assert recovery.lookup(envelopes[0]["execution_id"])["receipt"] == before
+            assert confirm(second, "approve").status_code in (404, 409)
+            views = [recovery.lookup(e["execution_id"]) for e in envelopes]
+            assert all(v["receipt"]["status"] == "succeeded" for v in views)
+            assert all({"claim_committed", "worker_result", "response_accepted"}
+                       <= {f["kind"] for f in v["observations"]} for v in views)
+            phase = "persist-audit"
+
+            async def persist_audit():
+                store = PostgresAuditStore(data["dsn"])
+                await store.initialize()
+                events = [AuditEvent.model_validate(event) for event in audits]
+                assert await store.add(events) == len(events)
+                await store.close()
+            asyncio.run(persist_audit())
+            return {"execution_ids": [e["execution_id"] for e in envelopes],
+                    "session_id": session, "plan_id": first["plan_id"],
+                    "requested_count": requested_count(), "receipt_status": "succeeded",
+                    "receipt_preserved": True, "plan_cleared": True, "staged_steps": len(staging_roles)}
+    except Exception as exc:
+        import traceback
+        # Bounded code location only, never raw exception text or response data.
+        location = traceback.extract_tb(exc.__traceback__)[-1]
+        return {"ok": False, "phase": phase, "error_type": type(exc).__name__,
+                "failure_file": Path(location.filename).name, "failure_line": location.lineno,
+                "kernel_errors": kernel_errors[-3:]}
+    finally:
+        client.close()
+
+
 def main(data):
     operation = data.get("operation", "invoke")
+    if operation == "recover_plan_audit":
+        return asyncio.run(_recover_plan_audit(data))
+    if operation == "plan":
+        return _plan(data)
     if operation == "invoke":
         return asyncio.run(_invoke(data))
     if operation == "recover":

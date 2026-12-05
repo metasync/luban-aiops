@@ -10,9 +10,10 @@ the durable ``agent-session`` card carry the identical ``Step i of N — <summar
 context (the SPEC-054 ``message``-field lesson: a value both surfaces render must
 be captured once, at park time, not re-derived downstream).
 
-The context is **display/correlation-only**: never a security input, never part
-of ``args_digest``, never on the signed execution envelope, and — like the bound
-agent-role — never a wire request field (SPEC-073 R-3). It is unset
+The context grants **no authority**: the park builder cross-checks its correlation
+against the server-owned active plan to reject unscheduled or widened proposals
+(R-3). It is never part of ``args_digest``, never on the signed execution envelope,
+and — like the bound agent-role — never a wire request field (SPEC-073 R-3). It is unset
 (``None``) on the unscoped single-agent path and on a single-proposal
 remediation, so those parks stay byte-identical to v0.62.x.
 """
@@ -41,6 +42,8 @@ class PlanStepContext:
     step_index: int
     step_count: int
     plan_summary: str
+    stage: int = 1
+    confirm_id: str | None = None
 
 
 # The process-local slot the staging turn sets and the park reads. Default
@@ -76,3 +79,15 @@ def current_plan_step() -> PlanStepContext | None:
     exactly as v0.62.x.
     """
     return PLAN_STEP.get()
+
+
+def plan_audit_details() -> dict:
+    """Correlation only, captured before delivery leaves the current context."""
+    context = current_plan_step()
+    if context is None:
+        return {}
+    details = {"plan_id": context.plan_id, "step_index": context.step_index,
+               "step_count": context.step_count, "stage": context.stage}
+    if context.confirm_id is not None:
+        details["confirm_id"] = context.confirm_id
+    return details

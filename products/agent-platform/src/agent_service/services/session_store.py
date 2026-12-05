@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+from copy import deepcopy
 import os
 import time
 from collections.abc import Callable, Iterator
@@ -25,6 +26,7 @@ from agent_service.core.metrics import (
 )
 from agent_service.schemas.api import SessionRecord
 from agent_service.services.delegated_identity import VerifiedHuman, session_birth_fields
+from agent_service.services.plan_exports import merge_plan_exports, validate_plan_export
 
 LOGGER = logging.getLogger(__name__)
 
@@ -83,6 +85,12 @@ class SessionStore(Protocol):
         let the service layer sort before capping.
         """
         ...
+
+    def save_plan_export(self, session: SessionRecord, snapshot: dict) -> bool:
+        """Append bounded history only if the exact session birth still exists."""
+        ...
+
+    def load_plan_exports(self, session: SessionRecord) -> list[dict]: ...
 
     def delete_session(self, session_id: str) -> bool: ...
 
@@ -206,6 +214,21 @@ class InMemorySessionStore:
             and (session_type is None or record.session_type == session_type)
         ]
 
+    def save_plan_export(self, session: SessionRecord, snapshot: dict) -> bool:
+        self._purge_expired(time.monotonic())
+        current = self._sessions.get(session.session_id)
+        if current is None or (current.created_at, current.user_id) != (session.created_at, session.user_id):
+            return False
+        current.plan_exports = merge_plan_exports(current.plan_exports, snapshot)
+        return True
+
+    def load_plan_exports(self, session: SessionRecord) -> list[dict]:
+        self._purge_expired(time.monotonic())
+        current = self._sessions.get(session.session_id)
+        if current is None or (current.created_at, current.user_id) != (session.created_at, session.user_id):
+            return []
+        return deepcopy(current.plan_exports)
+
     def delete_session(self, session_id: str) -> bool:
         record = self._sessions.pop(session_id, None)
         self._last_accessed.pop(session_id, None)
@@ -280,7 +303,9 @@ class RedisSessionStore:
         return f"{_USER_SESSIONS_KEY_PREFIX}{user_id}"
 
     def _serialize(self, record: SessionRecord) -> str:
-        return record.model_dump_json()
+        payload = record.model_dump(mode="json")
+        payload["plan_exports"] = record.plan_exports
+        return json.dumps(payload)
 
     def _deserialize(self, raw: bytes | str) -> SessionRecord | None:
         try:
@@ -375,6 +400,37 @@ class RedisSessionStore:
         except Exception:
             record_session_store_error("list")
             raise
+
+    def save_plan_export(self, session: SessionRecord, snapshot: dict) -> bool:
+        from redis.exceptions import WatchError
+
+        safe = validate_plan_export(snapshot)
+        key = self._session_key(session.session_id)
+        # Bounded optimistic retries handle unrelated bookkeeping, but never
+        # retry a write against a new session birth or recreate a missing key.
+        for _ in range(3):
+            try:
+                with self._client.pipeline() as pipe:
+                    pipe.watch(key)
+                    raw = pipe.get(key)
+                    current = self._deserialize(raw) if raw is not None else None
+                    if current is None or (current.created_at, current.user_id) != (session.created_at, session.user_id):
+                        return False
+                    current.plan_exports = merge_plan_exports(current.plan_exports, safe)
+                    pipe.multi()
+                    pipe.set(key, self._serialize(current), xx=True, keepttl=True)
+                    result = pipe.execute()
+                    return bool(result[0])
+            except WatchError:
+                continue
+        raise RuntimeError("plan export store busy")
+
+    def load_plan_exports(self, session: SessionRecord) -> list[dict]:
+        raw = self._client.get(self._session_key(session.session_id))
+        current = self._deserialize(raw) if raw is not None else None
+        if current is None or (current.created_at, current.user_id) != (session.created_at, session.user_id):
+            return []
+        return deepcopy(current.plan_exports)
 
     def delete_session(self, session_id: str) -> bool:
         key = self._session_key(session_id)
@@ -560,6 +616,8 @@ UPDATE sessions SET session_type = 'operation' WHERE session_type IS NULL;
 -- SPEC-070: no identity backfill; legacy rows remain unbound.
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS requester_namespace TEXT;
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS requester_sub TEXT;
+-- SPEC-081: historical export only, never loaded into the execution cursor.
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS plan_exports JSONB NOT NULL DEFAULT '[]'::jsonb;
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint
@@ -602,7 +660,8 @@ ON CONFLICT (session_id) DO UPDATE
        last_accessed_at = EXCLUDED.last_accessed_at,
        session_type = EXCLUDED.session_type,
        requester_namespace = EXCLUDED.requester_namespace,
-       requester_sub = EXCLUDED.requester_sub
+       requester_sub = EXCLUDED.requester_sub,
+       plan_exports = '[]'::jsonb
  WHERE sessions.last_accessed_at <= now() - make_interval(secs => %(ttl_seconds)s)
 """
 
@@ -631,6 +690,19 @@ SELECT session_id, user_id, created_at, title, last_active_at, model,
         OR COALESCE(session_type, 'operation') = %(session_type)s::text)
  ORDER BY COALESCE(last_active_at, created_at) DESC
  LIMIT %(limit)s
+"""
+
+_LOAD_PLAN_EXPORTS = f"""
+SELECT plan_exports FROM sessions
+ WHERE session_id = %(session_id)s AND created_at = %(created_at)s
+   AND user_id IS NOT DISTINCT FROM %(user_id)s AND {_NOT_EXPIRED}
+"""
+
+_SAVE_PLAN_EXPORTS = f"""
+UPDATE sessions SET plan_exports = %(plan_exports)s::jsonb
+ WHERE session_id = %(session_id)s AND created_at = %(created_at)s
+   AND user_id IS NOT DISTINCT FROM %(user_id)s AND {_NOT_EXPIRED}
+RETURNING session_id
 """
 
 _DELETE_SESSION = """
@@ -840,6 +912,35 @@ class PostgresSessionStore:
             )
             for row in rows
         ]
+
+    def _export_params(self, session: SessionRecord) -> dict:
+        return {"session_id": session.session_id, "created_at": session.created_at,
+                "user_id": session.user_id, **self._ttl_params()}
+
+    def save_plan_export(self, session: SessionRecord, snapshot: dict) -> bool:
+        safe = validate_plan_export(snapshot)
+        params = self._export_params(session)
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                # Serialize concurrent writers; the predicate fences delete,
+                # idle expiry, and named-session rebirth without an upsert.
+                cur.execute(_LOAD_PLAN_EXPORTS + " FOR UPDATE", params)
+                row = cur.fetchone()
+                if row is None:
+                    return False
+                params["plan_exports"] = json.dumps(merge_plan_exports(row[0], safe))
+                cur.execute(_SAVE_PLAN_EXPORTS, params)
+                saved = cur.fetchone() is not None
+            conn.commit()
+        return saved
+
+    def load_plan_exports(self, session: SessionRecord) -> list[dict]:
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(_LOAD_PLAN_EXPORTS, self._export_params(session))
+                row = cur.fetchone()
+            conn.commit()
+        return deepcopy(row[0]) if row is not None else []
 
     def delete_session(self, session_id: str) -> bool:
         try:

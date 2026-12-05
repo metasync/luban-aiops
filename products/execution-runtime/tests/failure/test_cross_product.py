@@ -76,6 +76,46 @@ from test_admission import ledger, outcome
 from test_agent_storage import agent, prepared
 
 
+@pytest.mark.parametrize("case,decision,expected", [
+    pytest.param("abort_after_first", "deny", 1,
+                 marks=pytest.mark.scenario("SPEC-081-R3", "abort_after_first")),
+    pytest.param("approve_each", "approve", 2,
+                 marks=pytest.mark.scenario("SPEC-081-R3", "approve_each")),
+])
+def test_plan_per_step_approval_preserves_completed_receipt(
+    services, ledger_database, evidence, case, decision, expected,
+):
+    db, key = ledger_database, services.token
+    target = services.http()
+    gateway = services.http(upstream=target.url)
+    worker = services.worker(gateway=gateway, database=db)
+    facts = invoke_agent(db, key, operation="plan", plan_decision=decision,
+                         gateway_url=gateway.url, worker_url=worker.url, watchdog=90)
+    assert facts["ok"], str(facts)
+    assert facts["requested_count"] == len(facts["execution_ids"]) == expected
+    assert facts["receipt_status"] == "succeeded" and facts["receipt_preserved"]
+    assert facts["plan_cleared"] and facts["staged_steps"] == 2
+    counts = services.facts(gateway, target)
+    assert counts == {"gateway_attempts": expected, "target_accepted": expected, "target_effects": expected}
+    for execution_id in facts["execution_ids"]:
+        assert claim_count(db, execution_id) == 1
+        # The plan process has exited: receipt recovery cannot depend on its
+        # ephemeral cursor, SDK state, or presentation execution-record store.
+        recovered = invoke_agent(db, key, operation="recover", execution_id=execution_id)
+        assert recovered["recovery_availability"] == "available"
+        assert recovered["recovery_state"] == "result_recorded"
+        assert recovered["receipt_status"] == "succeeded"
+        assert {"claim_committed", "worker_result", "response_accepted"} <= set(recovered["observation_kinds"])
+    audit = invoke_agent(db, key, operation="recover_plan_audit",
+                         session_id=facts["session_id"], plan_id=facts["plan_id"])
+    assert audit["ok"] and audit["audit_reconstructed"] and audit["pid"] != facts["pid"]
+    assert [step["step_index"] for step in audit["steps"]] == [1, 2]
+    assert [step["decision"] for step in audit["steps"]] == ["approve", decision]
+    assert sum(step["executions"] for step in audit["steps"]) == expected
+    evidence(**counts, claim_count=expected, worker_pids=[worker.pid], observer_pid=audit["pid"], mode=case,
+             asserted="advisory review dispatches zero; separate single-call parks; self-approval blocked per step; stale decision cannot consume next park; completed receipts and correlated audit chain survive plan exit")
+
+
 def _unreachable_dsn(db):
     """The same store pointed at a refused port: down, not absent.
 

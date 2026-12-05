@@ -142,6 +142,7 @@ _FEATURE_FLAG_NAMES = [
     "kernel_tracing",
     "task_tools",
     "askuser",
+    "remediation_plan_freeform",
     "reply_token_budget",
     "hitl_bridging",
     "signed_execution",
@@ -173,6 +174,7 @@ def test_feature_flags_report_each_knob():
         "kernel_tracing",
         "task_tools",
         "askuser",
+        "remediation_plan_freeform",
         "reply_token_budget",
         "signed_execution",
     ):
@@ -195,6 +197,7 @@ def test_feature_flags_report_each_knob():
             kernel_tracing=True,
             task_tools_enabled=True,
             askuser_enabled=True,
+            remediation_plan_freeform_enabled=True,
             reply_token_budget=1024.0,
             hitl_confirm_timeout=0,
             execution_signing_key="hmac-key",
@@ -207,6 +210,7 @@ def test_feature_flags_report_each_knob():
     assert on["kernel_tracing"] is True
     assert on["task_tools"] is True
     assert on["askuser"] is True
+    assert on["remediation_plan_freeform"] is True
     assert on["reply_token_budget"] is True
     assert on["hitl_bridging"] is False  # a 0 timeout disables the bridge
     assert on["signed_execution"] is True

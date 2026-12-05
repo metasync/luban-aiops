@@ -301,3 +301,246 @@ def test_conversational_remediation_livecheck_pipeline(
         if scenario == "failclosed-open":
             assert "4xx" in err or "fail-closed" in err
         assert TOKEN not in err and DENIED_TOKEN not in err  # secret-free failure
+
+
+@pytest.mark.parametrize("receipt_mode,postcondition_met,second_decision", [
+    ("succeeded", True, "deny"), ("missing", True, "deny"), ("failed", True, "deny"),
+    ("digest_mismatch", True, "deny"), ("succeeded", False, "deny"),
+    ("succeeded", True, "approve"),
+])
+def test_local_two_step_plan_requires_receipt_and_fresh_postcondition(
+    monkeypatch, receipt_mode, postcondition_met, second_decision,
+):
+    """SPEC-081 R-11: real routes/parks/signing, test-only legacy receipt fixture.
+
+    No worker or network mutation runs here. Receipt persistence is the mocked
+    worker boundary, not proof of receipt verification or durable acceptance;
+    the execution-runtime cross-product campaign supplies that separate proof.
+    Only explicit fixture decisions approve a step. Step 2 remains independently
+    parked until its own denial or approval; an SDK terminal cannot advance it.
+    """
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    from agentscope.event import RequireUserConfirmEvent, UserConfirmResultEvent
+    from agentscope.message import ToolCallBlock
+    from agentscope.permission import PermissionBehavior
+    from fastapi.testclient import TestClient
+
+    from agent_service.api.v2 import routes
+    from agent_service.app import create_app
+    from agent_service.runtime_kernel import AgentKernel
+    from agent_service.runtime_settings import RuntimeSettings
+    from agent_service.services import execution_records, kernel_executions
+    from agent_service.services.agent_role import current_agent_role_value
+    from agent_service.services.confirmation_records import CONFIRMATION_RECORD_STORE
+    from agent_service.services.hitl_confirmations import CONFIRMATION_REGISTRY, PLAN_REGISTRY
+    from agent_service.services.kernel_middleware import GatewayPermissionMiddleware
+    from agent_service.services.plan_context import current_plan_step
+    from agent_service.tools.gateway_tools import EXECUTION_REQUESTS
+
+    kernel = AgentKernel(settings=RuntimeSettings(
+        api_key="fixture", tool_gateway_url="http://gateway.invalid",
+        remediation_plan_freeform_enabled=True, execution_signing_key="fixture-key",
+        execution_admission_enabled=False, target_authorization_enabled=False,
+    ))
+    records = execution_records.InMemoryExecutionRecordStore()
+    monkeypatch.setattr(execution_records, "EXECUTION_RECORD_STORE", records)
+    monkeypatch.setattr(kernel_executions, "EXECUTION_RECORD_STORE", records)
+    candidates = [dict(
+        tool_name="test.increment", arguments={"step": i},
+        intent=f"Increment fixture counter for step {i}",
+        expected_postcondition=f"Counter increment {i} observed",
+    ) for i in (1, 2)]
+    tool = SimpleNamespace(name="test_increment", gateway_tool_name="test.increment",
+                           gateway_risk_level="write", is_read_only=False)
+    permission = GatewayPermissionMiddleware(flow_signer=kernel._sign_flow_execution)
+    audits, staged, approved, postchecks, diagnoses = [], [], [], [], []
+
+    class UserMessage:
+        def __init__(self, name, content):
+            self.name, self.content = name, content
+
+    class ScriptedAgent:
+        toolkit = SimpleNamespace(tool_groups=[SimpleNamespace(tools=[tool])])
+
+        async def reply(self, inputs, structured_schema=None):
+            properties = (structured_schema or {}).get("properties", {})
+            structured = None
+            if "steps" in properties:
+                structured = {"steps": candidates}
+            elif "met" in properties:
+                assert len(approved) == 1
+                assert records.load_for_session(session)[0]["status"] == "succeeded"
+                postchecks.append(current_plan_step())
+                structured = {"met": postcondition_met,
+                              "evidence": "Deterministic post-execution observation"}
+            elif current_agent_role_value() == "diagnostician":
+                diagnoses.append(len(approved))
+            return SimpleNamespace(content="Deterministic diagnosis fixture",
+                                   structured_output=structured)
+
+        async def reply_stream(self, inputs):
+            assert current_agent_role_value() == "executor"
+            if isinstance(inputs, UserConfirmResultEvent):
+                assert len(inputs.confirm_results) == 1
+                for result in inputs.confirm_results:
+                    if not result.confirmed:
+                        assert not EXECUTION_REQUESTS.get()
+                        continue
+                    envelope = EXECUTION_REQUESTS.get()[result.tool_call.id]
+                    assert envelope["owner_user_id"] == "alice"
+                    assert envelope["decider_user_id"] == "bob"
+                    assert envelope["approval_kind"] == "action"
+                    assert not {"agent_role", "plan_id", "step_index"} & envelope.keys()
+                    approved.append(dict(envelope))
+                    if receipt_mode != "missing":
+                        # This test-only fixture substitutes for a completed worker
+                        # result. It is never exposed through an API or runtime flag.
+                        records.save_receipt(envelope["confirm_id"], envelope["call_id"], {
+                            "status": "failed" if receipt_mode == "failed" else "succeeded",
+                            "completed_at": datetime.now(timezone.utc).isoformat(),
+                        }, digest_match=receipt_mode != "digest_mismatch")
+                # Even this terminal must be withheld if receipt validation fails.
+                yield {"type": "REPLY_END"}
+                return
+            context = current_plan_step()
+            assert context is not None
+            assert CONFIRMATION_REGISTRY.peek_parked(session) is None
+            staged.append(context.step_index)
+            call = ToolCallBlock(id=str(uuid4()), name=tool.name,
+                                 input=json.dumps(candidates[context.step_index - 1]["arguments"]))
+
+            async def unexpected(**kwargs):
+                raise AssertionError("staging must ASK without invoking a mutation")
+
+            decision = await permission.on_check_permission(
+                self, {"tool": tool, "tool_call": call}, unexpected)
+            assert decision.behavior == PermissionBehavior.ASK
+            yield RequireUserConfirmEvent(reply_id=str(uuid4()), tool_calls=[call])
+
+    agent = ScriptedAgent()
+
+    async def ensure(*args, **kwargs):
+        return agent, UserMessage, "fixture"
+
+    async def discover(*args, **kwargs):
+        return [{"name": "test.increment", "risk_level": "write"}]
+
+    monkeypatch.setattr(kernel, "ensure_agent", ensure)
+    monkeypatch.setattr(kernel, "_snapshot_state", lambda *a, **k: None)
+    monkeypatch.setattr(routes, "get_runtime_kernel", lambda: kernel)
+    monkeypatch.setattr("agent_service.tools.gateway_tools.discover_tools", discover)
+    for module in ("agent_service.runtime_kernel", "agent_service.services.audit_emitter"):
+        monkeypatch.setattr(module + ".emit_audit_event", lambda settings, event: audits.append(event))
+
+    def frames(response):
+        assert response.status_code == 200, response.text
+        result = [json.loads(line[6:]) for line in response.text.splitlines()
+                  if line.startswith("data: ")]
+        assert result and all("agent_role" not in frame for frame in result)
+        return result
+
+    def requested():
+        return [event for event in audits if event["event_type"] == "execution_requested"]
+
+    client = TestClient(create_app())
+    headers = {"X-User-ID": "alice", "Authorization": "Bearer fixture-owner"}
+    created = client.post("/api/v2/sessions", headers=headers)
+    assert created.status_code == 201
+    session = created.json()["session_id"]
+
+    def history():
+        return routes.SESSION_STORE.load_plan_exports(routes.get_session(session))
+
+    try:
+        review = frames(client.get("/api/v2/chat/stream", headers=headers, params={
+            "session_id": session, "message": "increment the fixture twice",
+            "remediation_intent": "true", "remediation_profile": STAGEABLE,
+        }))[-1]
+        assert review["type"] == "clarification_request"
+        assert approved == staged == requested() == []
+        first = frames(client.post(f"/api/v2/sessions/{session}/clarification/answer",
+            headers=headers, json={"clarification_id": review["clarification_id"], "answers": [{
+                "question": review["questions"][0]["question"], "selected": ["Continue"],
+            }]}))[-1]
+        assert first["type"] == "confirmation_request" and first["step_index"] == 1
+        assert first["step_count"] == 2 and len(first["pending_calls"]) == 1
+        assert staged == [1] and approved == requested() == []
+        assert records.load_for_session(session) == []
+        pending = CONFIRMATION_RECORD_STORE.load_pending_for_session(session)
+        assert pending["confirm_id"] == first["confirm_id"] and pending["decision"] is None
+        assert diagnoses and set(diagnoses) == {0}
+        assert history() == [], "review/Continue/park are not terminal exports"
+
+        def confirm(card, decision):
+            return client.post("/api/v2/chat/confirm", headers={"X-User-ID": "bob"}, json={
+                "session_id": session, "confirm_id": card["confirm_id"], "decision": decision,
+            })
+
+        resumed = frames(confirm(first, "approve"))
+        assert len(approved) == len(requested()) == len(records.load_for_session(session)) == 1
+        assert approved[0]["confirm_id"] == first["confirm_id"]
+        if receipt_mode != "succeeded":
+            assert resumed[-1]["type"] == "error"
+            assert not any(f["type"] in {"confirmation_request", "message_end"} for f in resumed)
+            assert postchecks == [] and set(diagnoses) == {0} and staged == [1]
+            assert PLAN_REGISTRY.get(session) is None
+            assert CONFIRMATION_REGISTRY.peek_parked(session) is None
+            snapshot = history()[0]
+            assert snapshot["outcome"] == "failed"
+            assert [s["execution"] for s in snapshot["steps"]] == ["unknown", "not_executed"]
+            assert all(s["postcondition"] == "not_checked" for s in snapshot["steps"])
+            return
+
+        assert len(postchecks) == 1 and postchecks[0].step_index == 1
+        assert set(diagnoses) == {0, 1}, "fresh diagnosis must follow the receipt"
+        if not postcondition_met:
+            assert resumed[-1]["type"] == "clarification_request"
+            assert not any(f["type"] == "confirmation_request" for f in resumed)
+            assert staged == [1] and PLAN_REGISTRY.get(session).diverged
+            replan = resumed[-1]
+            assert history()[0]["outcome"] == "diverged"
+            frames(client.post(f"/api/v2/sessions/{session}/clarification/answer", headers=headers,
+                json={"clarification_id": replan["clarification_id"], "answers": [{
+                    "question": replan["questions"][0]["question"], "selected": ["Stop"],
+                }]}))
+        else:
+            second = resumed[-1]
+            assert second["type"] == "confirmation_request" and second["step_index"] == 2
+            assert second["plan_id"] == first["plan_id"] and second["step_count"] == 2
+            assert second["confirm_id"] != first["confirm_id"] and len(second["pending_calls"]) == 1
+            assert staged == [1, 2]
+            pending = CONFIRMATION_RECORD_STORE.load_pending_for_session(session)
+            assert pending["confirm_id"] == second["confirm_id"]
+            assert pending["decision"] is None and pending["decider_user_id"] is None
+            before = records.load_for_session(session)
+            assert confirm(first, "approve").status_code == 409
+            park = CONFIRMATION_REGISTRY.peek_parked(session)
+            assert park.confirm_id == second["confirm_id"] and not park.claimed
+            assert records.load_for_session(session) == before
+            assert history() == []
+            resolved = frames(confirm(second, second_decision))
+            assert resolved[-1]["type"] == "message_end"
+            if second_decision == "deny":
+                assert records.load_for_session(session) == before
+            else:
+                assert len(records.load_for_session(session)) == 2
+        assert PLAN_REGISTRY.get(session) is None
+        assert CONFIRMATION_REGISTRY.peek_parked(session) is None
+        expected_count = 2 if second_decision == "approve" else 1
+        assert len(approved) == len(requested()) == expected_count
+        snapshot, = history()
+        assert snapshot["plan_id"] == first["plan_id"]
+        assert snapshot["outcome"] == ("aborted" if not postcondition_met else
+                                       "completed" if second_decision == "approve" else "denied")
+        assert [s["execution"] for s in snapshot["steps"]] == [
+            "completed", "completed" if second_decision == "approve" else "not_executed"]
+        assert [s["postcondition"] for s in snapshot["steps"]] == [
+            "confirmed" if postcondition_met else "not_confirmed", "not_checked"]
+        assert len(postchecks) == 1, "final execution must not invent a postcondition check"
+    finally:
+        CONFIRMATION_REGISTRY._by_session.pop(session, None)
+        PLAN_REGISTRY.clear(session)
+        client.delete("/api/v2/sessions/" + session, headers=headers)
+        client.close()

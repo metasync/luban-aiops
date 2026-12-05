@@ -4,6 +4,8 @@ from __future__ import annotations
 # This register is a gate, not evidence. Cases enter evidence only after actual
 # asserting nodes run. F-35 belongs to separately authorized live acceptance.
 CASES = {
+    # SPEC-081 extends this real-worker harness without relabeling SPEC-063 facts.
+    "SPEC-081-R3": ("abort_after_first", "approve_each"),
     "F-01": ("action",),
     "F-02": ("auth_missing", "auth_invalid", "signing_missing", "schema", "signature",
              "args_digest", "gateway_missing", "credential_missing", "provenance"),

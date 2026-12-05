@@ -495,13 +495,47 @@ class TestSameTokenIdentity:
                 assert forbidden not in lowered, f"orchestration imported {module}"
 
     def test_role_is_never_forwarded_as_a_wire_field(self):
-        # The bound role stays process-local: run_bounded_diagnosis never passes
-        # agent_role= into reply_text (which has no such parameter) and never
-        # writes it to a header/claim. A source scan proves the only role use is
-        # the process-local bracket.
-        text = _ORCH_SRC.read_text()
-        assert "agent_role=" not in text
-        assert "agent_role_scope(" in text  # the only role mechanism
+        # Role binding and policy evaluation stay process-local. SPEC-081 adds
+        # audit attribution, not an SDK argument, header, claim, or stream field.
+        import ast
+
+        tree = ast.parse(_ORCH_SRC.read_text())
+        parents = {child: node for node in ast.walk(tree)
+                   for child in ast.iter_child_nodes(node)}
+        audit_roles = []
+        role_scopes = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                if isinstance(node.func, ast.Name) and node.func.id == "agent_role_scope":
+                    role_scopes.append(node)
+                for keyword in node.keywords:
+                    if keyword.arg != "agent_role":
+                        continue
+                    assert isinstance(node.func, ast.Name)
+                    assert node.func.id == "build_audit_event"
+                    assert ast.unparse(keyword.value) == "current_agent_role_value()"
+                    audit_roles.append(keyword.value)
+                if isinstance(node.func, ast.Name) and node.func.id == "current_agent_role_value":
+                    parent = parents[node]
+                    if isinstance(parent, ast.Assign):
+                        assert ast.unparse(parent.targets[0]) == "role"
+                        assert isinstance(parents[parent], ast.FunctionDef)
+                        assert parents[parent].name == "_enforce_staging_role_axis"
+                    else:
+                        assert isinstance(parent, ast.keyword) and parent.arg == "agent_role"
+                if isinstance(node.func, ast.Attribute) and node.func.attr == "reply_text":
+                    assert {kw.arg for kw in node.keywords} <= {
+                        "message", "session_id", "user_name", "bearer_token",
+                        "model_id", "response_schema", "read_only",
+                    }
+                if isinstance(node.func, ast.Name) and node.func.id == "_enforce_staging_role_axis":
+                    assert isinstance(parents[node], ast.Expr)
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                assert node.value.lower().replace("-", "_") not in {
+                    "agent_role", "x_agent_role",
+                }
+        assert len(audit_roles) == 1
+        assert role_scopes
 
 
 # ---------------------------------------------------------------------------

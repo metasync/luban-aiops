@@ -284,17 +284,14 @@ class TestFailClosedAndInertness:
         assert AGENT_ROLE.get() is None
         assert current_agent_role() is None
 
-    def test_only_the_orchestration_frame_binds_a_role(self):
-        # Reachability guard (SPEC-073 R-5, updated by SPEC-076 R-2): phase 2
-        # asserted *no* caller binds a role; phase 5 wires exactly one producer.
-        # The only sources that may open a role scope are agent_role.py (which
-        # *defines* the bracket) and services/orchestration.py (the bounded
-        # read-only orchestration frame). No other deployed path — chat, triage,
-        # documents, skills, the kernel turn runner — may bind a role, so the
-        # unscoped single-agent turn stays byte-identical and current_agent_role()
-        # is None everywhere off the orchestration path.
+    def test_only_orchestration_and_plan_continuation_bind_a_role(self):
+        # SPEC-081 R-3 adds one scoped continuation: a plan approval restores
+        # executor restrictions so browser-flow reuse cannot widen that step.
+        # Ordinary confirmation resume remains unscoped (characterization
+        # tests cover both paths). No other producer may bind an agent role.
         src_root = Path(__file__).resolve().parents[1] / "src" / "agent_service"
-        allowed = {"agent_role.py", str(Path("services") / "orchestration.py")}
+        allowed = {"agent_role.py", str(Path("services") / "orchestration.py"),
+                   str(Path("services") / "kernel_confirmations.py")}
         offenders = []
         binders = []
         for path in src_root.rglob("*.py"):
@@ -307,9 +304,7 @@ class TestFailClosedAndInertness:
             if "agent_role_scope(" in text or "AGENT_ROLE.set(" in text:
                 offenders.append(rel)
         assert offenders == []
-        # The orchestration frame is wired (phase 5 is live), and it is the only
-        # non-definition binder.
-        assert binders == [str(Path("services") / "orchestration.py")]
+        assert set(binders) == allowed - {"agent_role.py"}
 
 
 # ---------------------------------------------------------------------------

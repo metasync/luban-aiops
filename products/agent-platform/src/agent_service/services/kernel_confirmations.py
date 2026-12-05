@@ -40,6 +40,7 @@ Three invariants hold the move byte-identical:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import AsyncIterator
 
@@ -107,6 +108,41 @@ class ConfirmationCoordinator:
     def settings(self) -> RuntimeSettings:
         return self._kernel.settings
 
+    def _validate_plan_park(self, session_id, tool_calls, gateway_names) -> None:
+        """Narrow SDK proposals to the server's next scheduled step before parking."""
+        active = PLAN_REGISTRY.get(session_id)
+        context = current_plan_step()
+        if active is None and context is None:
+            return
+        # Correlation does not grant authority: missing/stale context can only
+        # reject. The server plan supplies the exact tool and arguments; the
+        # ordinary per-call human/policy/signing gates still apply afterwards.
+        expected_index = (
+            active.parked_step_index + int(active.parked_confirm_id is not None)
+            if active is not None else 0
+        )
+        if (active is None or context is None or active.diverged
+                or active.review_confirm_id is not None
+                or context.plan_id != active.plan.plan_id
+                or context.step_count != len(active.plan.steps)
+                or context.step_index != expected_index
+                or not 1 <= expected_index <= len(active.plan.steps)
+                or CONFIRMATION_REGISTRY.has_pending(session_id)
+                or len(tool_calls) != 1):
+            raise ValueError("Invalid scheduled plan step proposal")
+        step = active.plan.steps[expected_index - 1]
+        call = tool_calls[0]
+        name = str(getattr(call, "name", "") or "")
+        from agent_service.services.execution_signing import canonical_digest
+
+        try:
+            arguments = json.loads(call.input)
+        except (ValueError, TypeError, AttributeError):
+            raise ValueError("Invalid plan step arguments") from None
+        if (gateway_names.get(name, name) != step.tool_name
+                or canonical_digest(arguments) != canonical_digest(step.arguments)):
+            raise ValueError("SDK proposal differs from the scheduled plan step")
+
     def _build_confirmation_frame(
         self,
         event: object,
@@ -151,10 +187,12 @@ class ConfirmationCoordinator:
         # reset-password headline leaking onto a k8s.delete_pod card).
         tool_calls = list(getattr(event, "tool_calls", None) or [])
         gateway_names = self._kernel._toolkit_gateway_name_map(toolkit)
+        self._validate_plan_park(session_id, tool_calls, gateway_names)
         flow_context = FLOW_CONTEXTS.get(session_id)
         browser_flow = (
             flow_context.summary()
             if flow_context is not None
+            and current_plan_step() is None
             and self._kernel._tool_names_have_browser_write(
                 [str(getattr(tc, "name", "") or "") for tc in tool_calls],
                 gateway_names,
@@ -208,6 +246,7 @@ class ConfirmationCoordinator:
             pending.step_index = plan_step.step_index
             pending.step_count = plan_step.step_count
             pending.plan_summary = plan_step.plan_summary
+            pending.plan_stage = plan_step.stage
         pending.email_recipient_allowlist = self.settings.email_recipient_allowlist
         # SPEC-062 R-3 reveal-on-commit: attach this stream's held portal_copy
         # deliveries so they ride the park across resume and are released only
@@ -419,6 +458,62 @@ class ConfirmationCoordinator:
         # The wire projects the shared park's ``confirm_id`` as the
         # ``clarification_id`` correlator (R-1): no separate id field is needed,
         # so registry get/claim/resolve stay byte-identical across both kinds.
+        return {
+            "type": "clarification_request",
+            "clarification_id": pending.confirm_id,
+            "questions": questions,
+        }
+
+    def build_plan_review_frame(
+        self, session_id: str, user_name: str, *, plan, goal: str
+    ) -> dict[str, object] | None:
+        """Park a live-only advisory proposal, never an execution approval.
+
+        Like the deterministic re-plan card, this uses the shared clarification
+        slot but has no SDK reply to resume. Its proposal cursor is process-local;
+        expiry/restart stops it. Other supplies revision or reordering directions.
+        """
+        import json
+        from agent_service.services.prose_redaction import credential_literals
+        from agent_service.services.secret_params import redact_parameters
+
+        if self.settings.hitl_confirm_timeout <= 0:
+            return None
+        if CONFIRMATION_REGISTRY.has_pending(session_id):
+            raise ValueError("session already has a parked card")
+        lines = [
+            f"Stage {plan.stage} — plan {plan.plan_id}: {plan.summary}",
+            "Cumulative executed-step summary:\n" + ("\n".join(plan.executed_summary) or "None."),
+        ]
+        if plan.remainder:
+            lines.append("Unexecuted remainder (must be re-planned after this stage):\n" +
+                         "\n".join(f"{step.intent} — expected: {step.expected_postcondition}"
+                                   for step in plan.remainder))
+        for step in plan.steps:
+            args = json.dumps(redact_parameters(step.tool_name or "", step.arguments or {}))
+            lines.append(
+                f"{step.step_index}. {step.intent}\n"
+                f"Tool: {step.tool_name}; arguments: {args}\n"
+                f"Expected: {step.expected_postcondition}"
+            )
+        questions = redact_structure([{
+            "question": (
+                "Review this proposed plan. Continue stages only step 1 for a "
+                "separate human approval; it executes nothing. Use Other to "
+                "revise or reorder the steps, or Abort to stop."
+            ),
+            "header": "Plan review",
+            "multi_select": False,
+            "context": "\n\n".join(lines),
+            "options": [
+                {"label": "Continue", "description": "Stage step 1 for separate approval"},
+                {"label": "Abort", "description": "Stop without staging any step"},
+            ],
+        }], credential_literals(goal))
+        pending = CONFIRMATION_REGISTRY.register(
+            session_id, user_name, "", [], self.settings.hitl_confirm_timeout,
+            park_kind="clarification", questions=questions,
+        )
         return {
             "type": "clarification_request",
             "clarification_id": pending.confirm_id,
@@ -770,7 +865,7 @@ class ConfirmationCoordinator:
         still renders the read-class binding's headline; only the auto-signing
         authority is withheld, and each write keeps parking.
         """
-        if not self._kernel._batch_has_browser_write(pending):
+        if pending.plan_id is not None or not self._kernel._batch_has_browser_write(pending):
             return
         browser_flow = pending.browser_flow or {}
         skill_id = str(browser_flow.get("skill_id") or "")
@@ -806,16 +901,36 @@ class ConfirmationCoordinator:
         routing_allowed: bool = False,
     ) -> AsyncIterator[dict[str, object]]:
         """Own the claimed park's cleanup, including setup failure and disconnect."""
-        from contextlib import aclosing
+        from contextlib import aclosing, nullcontext
+        from agent_service.services.agent_role import AgentRole, agent_role_scope
 
+        from agent_service.services.plan_context import PlanStepContext, plan_step_scope
+
+        context = (PlanStepContext(pending.plan_id, pending.step_index, pending.step_count,
+                                   pending.plan_summary or "", pending.plan_stage, pending.confirm_id)
+                   if pending.plan_id else None)
+        completed = False
+        failed = False
+        if pending.plan_id and decision == "approve":
+            PLAN_REGISTRY.record_execution(
+                session_id, plan_id=pending.plan_id, confirm_id=pending.confirm_id,
+                completed=False,
+            )
         try:
-            async with aclosing(self._kernel._resume_confirmation(
-                session_id, pending, decision, user_name, request_id,
-                bearer_token, model_id, owner_user_name, routing_allowed,
-            )) as stream:
-                async for frame in stream:
-                    yield frame
+            # A plan approval buys one call, never a reusable browser flow.
+            # Restore the executor restriction throughout SDK continuation.
+            with (agent_role_scope(AgentRole.EXECUTOR) if pending.plan_id else nullcontext(),
+                  plan_step_scope(context)):
+                async with aclosing(self._kernel._resume_confirmation(
+                    session_id, pending, decision, user_name, request_id,
+                    bearer_token, model_id, owner_user_name, routing_allowed,
+                )) as stream:
+                    async for frame in stream:
+                        completed |= frame.get("event") in {"message_end", "reply_end"}
+                        failed |= frame.get("type") == "error"
+                        yield frame
         except Exception:
+            failed = True
             LOGGER.warning("confirmation resume unavailable")
             yield {"type": "error", "message": "The resumed turn failed. Start a new turn.",
                    "request_id": request_id, "session_id": pending.session_id}
@@ -830,6 +945,13 @@ class ConfirmationCoordinator:
                 pending.requester_identity = None
                 pending.pending_deliveries = ()
                 CONFIRMATION_REGISTRY.resolve(pending.session_id, pending.confirm_id)
+                if pending.plan_id and (failed or not completed or decision != "approve"):
+                    active = PLAN_REGISTRY.get(pending.session_id)
+                    if active is not None and active.plan.plan_id == pending.plan_id:
+                        PLAN_REGISTRY.clear(
+                            pending.session_id,
+                            outcome="denied" if decision != "approve" else "failed",
+                        )
 
     async def _resume_confirmation(
         self,
@@ -996,6 +1118,20 @@ class ConfirmationCoordinator:
         owner_token_var = GENERATION_OWNER_TOKEN.set((pending.requester_delegated_token,))
         requests_var = EXECUTION_REQUESTS.set(execution_requests or None)
         rejection_var = EXECUTION_REJECTION.set(execution_rejection)
+        accepted_plan_calls: set[str] = set()
+
+        def observe_original(envelope, original, current_request_id):
+            # This callback runs only after in-lane durable acceptance. Recovery
+            # projections and SDK terminal frames cannot authorize continuation.
+            from agent_service.services.execution_protocol import VerifiedOriginal
+
+            if (pending.plan_id and isinstance(original, VerifiedOriginal)
+                    and envelope == execution_requests.get(envelope.get("call_id"))
+                    and original.result.get("status") == "success"
+                    and resume_guard is not None and not resume_guard.stopped()):
+                accepted_plan_calls.add(envelope["call_id"])
+            self._kernel._observe_original_step_origin(envelope, original, current_request_id)
+
         audit_var = EXECUTION_AUDIT_CONTEXT.set(
             {
                 "settings": self.settings,
@@ -1003,7 +1139,7 @@ class ConfirmationCoordinator:
                 "session_id": session_id,
                 "request_id": request_id,
                 "decider_user_id": user_name,
-                "observe_original": self._kernel._observe_original_step_origin,
+                "observe_original": observe_original,
             }
             if confirmed
             else None
@@ -1076,6 +1212,10 @@ class ConfirmationCoordinator:
                 # self-approval rule blocks that same approver from deciding
                 # the next unbound per-action card. ``user_name`` (the
                 # decider) still attributes this card's own resolution above.
+                from agentscope.event import RequireUserConfirmEvent
+
+                if pending.plan_id and isinstance(event, RequireUserConfirmEvent):
+                    raise ValueError("An SDK continuation cannot schedule a plan step")
                 frame = self._kernel._build_confirmation_frame(
                     event,
                     session_id,
@@ -1138,6 +1278,28 @@ class ConfirmationCoordinator:
                 execution_requests,
             ):
                 yield decorated
+            if pending.plan_id and confirmed:
+                if resume_recovery is not None:
+                    succeeded = (len(execution_requests) == 1
+                                 and accepted_plan_calls == set(execution_requests)
+                                 and resume_guard is not None and not resume_guard.stopped())
+                else:
+                    # Legacy worker mode still needs a completed signed receipt,
+                    # never merely the requested row or an SDK end-of-reply.
+                    from agent_service.services.execution_records import EXECUTION_RECORD_STORE
+
+                    records = [r for r in EXECUTION_RECORD_STORE.load_for_session(session_id)
+                               if r["confirm_id"] == pending.confirm_id]
+                    succeeded = (len(execution_requests) == len(records) == 1
+                                 and records[0].get("status") == "succeeded"
+                                 and records[0].get("digest_match") is True
+                                 and (records[0].get("receipt") or {}).get("status") == "succeeded")
+                if not succeeded:
+                    raise ValueError("Plan step execution was not confirmed; no continuation")
+                PLAN_REGISTRY.record_execution(
+                    session_id, plan_id=pending.plan_id, confirm_id=pending.confirm_id,
+                    completed=True,
+                )
             # SPEC-062 R-3 deny-path hardening: actively discard the deliveries
             # that burned — never released because the gate was denied, or because
             # an approved gate's mutation failed/never committed — so the handle is
@@ -1538,6 +1700,10 @@ class ConfirmationCoordinator:
         # interrupt single-flight against confirms and concurrent expiries.
         pending = CONFIRMATION_REGISTRY.take_for_expiry(session_id, confirm_id)
         try:
+            if not pending.reply_id:
+                # Platform-owned reviews have no SDK reply to interrupt. Cleanup
+                # still runs in finally, without constructing a fresh agent turn.
+                return
             agent, _user_msg_cls, _bound_model_id = await self._kernel.ensure_agent(
                 session_id, None, model_id, False, routing_allowed
             )
@@ -1577,7 +1743,7 @@ class ConfirmationCoordinator:
             # further step can stage on a later turn (which then starts a fresh
             # plan id). Fail-safe: the durable trail already recorded this
             # parked step as expired above; only the live cursor is cleared.
-            PLAN_REGISTRY.clear(session_id)
+            PLAN_REGISTRY.clear(session_id, outcome="expired")
         LOGGER.info(
             "kernel confirmation expired",
             extra={"session_id": session_id, "confirm_id": confirm_id},
