@@ -22,6 +22,7 @@ from platform_gateway.services.gateway_service import (
     get_session,
     graduate_session_skill,
     list_sessions,
+    plan_export_request,
     resolve_request_identity,
     update_session_title,
 )
@@ -31,6 +32,7 @@ from platform_gateway.services.policy_engine import (
     ACTION_SESSION_LIST,
     ACTION_SESSION_READ,
     ACTION_SESSION_SKILL_DRAFT,
+    ACTION_REMEDIATION_SKILL_DRAFT,
     ACTION_SESSION_SKILL_GRADUATE,
     ACTION_SESSION_UPDATE,
 )
@@ -321,6 +323,30 @@ async def graduate_session_skill_route(
         roles=identity.roles,  # type: ignore[union-attr]
     )
     return response
+
+
+@router.get("/api/v1/sessions/{session_id}/plans")
+async def list_plan_exports_route(
+    request: Request, session_id: str,
+    x_request_id: str | None = Header(default=None),
+    settings: PlatformGatewaySettings = Depends(get_settings),
+) -> dict:
+    request_id = resolve_request_id(x_request_id)
+    identity = await resolve_request_identity(settings, request, request_id)
+    enforce_policy(settings, identity, ACTION_REMEDIATION_SKILL_DRAFT, request_id)
+    return await plan_export_request(settings, request_id, session_id, identity.username)
+
+
+@router.post("/api/v1/sessions/{session_id}/plans/{plan_id}/skill-draft")
+async def create_plan_skill_draft_route(
+    request: Request, session_id: str, plan_id: str,
+    x_request_id: str | None = Header(default=None),
+    settings: PlatformGatewaySettings = Depends(get_settings),
+) -> dict:
+    request_id = resolve_request_id(x_request_id)
+    identity = await resolve_request_identity(settings, request, request_id)
+    enforce_policy(settings, identity, ACTION_REMEDIATION_SKILL_DRAFT, request_id)
+    return await plan_export_request(settings, request_id, session_id, identity.username, plan_id)
 
 
 @router.post("/api/v1/sessions/{session_id}/skill-draft")

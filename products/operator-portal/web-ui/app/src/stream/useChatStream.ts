@@ -13,6 +13,7 @@ import type {
   DecodedEvent,
   ExecutionReceipt,
   FlowSummary,
+  PlanContext,
   PendingCall,
   SecretDeliveryFrame,
   ToolCallFrame,
@@ -27,6 +28,7 @@ import {
 } from "./transport";
 
 export interface ConfirmationCard {
+  planContext?: PlanContext;
   confirmId: string;
   message?: string;
   pendingCalls: PendingCall[];
@@ -295,6 +297,7 @@ export function useChatStream(): ChatStreamApi {
             status: "pending",
             sessionId: sessionIdRef.current,
             flowSummary: frame.flowSummary,
+            planContext: frame.planContext,
             approvalKind: frame.approvalKind,
           });
           turn.confirmationPending = true;

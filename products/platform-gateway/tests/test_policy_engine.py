@@ -345,6 +345,7 @@ class ContractAlignmentTests(unittest.TestCase):
                 "chat", "chat:confirm", "session:create", "session:read",
                 "session:list", "session:delete", "session:update",
                 "session:skill_draft",
+                "remediation:skill_draft",
                 "incident:skill_draft",
                 "session:skill_graduate",
                 "audit:read",

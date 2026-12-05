@@ -920,6 +920,35 @@ class SessionBirthTargetProxyTests(DocumentsProxyBase):
         upstream.assert_called_once()
 
 
+class PlanDraftProxyTests(DocumentsProxyBase):
+    UPSTREAM = "platform_gateway.services.gateway_service.agent_client.plan_export_request"
+
+    def test_policy_gate_precedes_history_or_draft_access(self):
+        for role in ("operator", "approver", "platform-admin", "developer", "read-only-observer", "auditor"):
+            for method, suffix in (("GET", ""), ("POST", "/plan-1/skill-draft")):
+                with self.subTest(role=role, method=method):
+                    upstream = AsyncMock(return_value={"plans": []})
+                    with self._patch_identity(role, route_module="sessions"), patch(self.UPSTREAM, upstream):
+                        response = self.client.request(method, "/api/v1/sessions/ses-1/plans" + suffix)
+                    if role in ("operator", "approver", "platform-admin"):
+                        self.assertEqual(response.status_code, 200)
+                        self.assertEqual(upstream.call_args.args[3], f"{role}.user")
+                        self.assertEqual(upstream.call_args.args[4], "plan-1" if suffix else None)
+                    else:
+                        self.assertEqual(response.status_code, 403)
+                        self.assertEqual(response.json()["detail"]["action"], "remediation:skill_draft")
+                        upstream.assert_not_called()
+
+    def test_owner_denial_and_validation_errors_pass_through(self):
+        for status in (403, 404, 409, 502, 503):
+            with self.subTest(status=status):
+                upstream = AsyncMock(side_effect=_status_error_json(status, {"detail": "refused"}))
+                with self._patch_identity("operator", route_module="sessions"), patch(self.UPSTREAM, upstream):
+                    response = self.client.post("/api/v1/sessions/ses-1/plans/plan-1/skill-draft")
+                self.assertEqual(response.status_code, status)
+                self.assertEqual(response.json()["detail"], "refused")
+
+
 class SkillDraftProxyTests(DocumentsProxyBase):
     """SPEC-044 R-3/R-4: skill-draft pass-through behind session:skill_draft."""
 

@@ -93,6 +93,7 @@ function renderedView(markdown: string): string {
 const MODE_BADGES: Record<string, { color: string; label: string }> = {
   skeleton: { color: "orange", label: "facts-only skeleton" },
   generated: { color: "green", label: "generated" },
+  plan: { color: "purple", label: "plan template · proposal only" },
   graduated: { color: "blue", label: "graduated · no model" },
 };
 

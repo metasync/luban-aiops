@@ -110,6 +110,10 @@ export interface ConfirmationClarificationQuestion {
 }
 
 export interface ConfirmationRecord {
+  plan_id?: string | null;
+  step_index?: number | null;
+  step_count?: number | null;
+  plan_summary?: string | null;
   confirm_id: string;
   session_id: string;
   owner_user_id: string;
@@ -402,6 +406,24 @@ export interface SkillDraftResponse {
   mode: "generated" | "skeleton" | (string & {});
   validation: "passed" | (string & {});
   suggested_filename: string;
+}
+
+export interface RetainedPlan {
+  plan_id: string;
+  summary: string;
+  outcome: string;
+  stage: number;
+  step_count: number;
+  recorded_at: string;
+}
+
+export function listPlanExports(sessionId: string, signal?: AbortSignal): Promise<{ plans: RetainedPlan[] }> {
+  return requestJson(`/api/v1/sessions/${encodeURIComponent(sessionId)}/plans`, { signal });
+}
+
+export function createPlanSkillDraft(sessionId: string, planId: string, signal?: AbortSignal): Promise<SkillDraftResponse> {
+  return requestJson(`/api/v1/sessions/${encodeURIComponent(sessionId)}/plans/${encodeURIComponent(planId)}/skill-draft`,
+    { method: "POST", signal });
 }
 
 export async function createSkillDraft(

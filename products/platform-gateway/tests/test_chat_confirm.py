@@ -513,6 +513,7 @@ class ApprovalTierBridgeTests(unittest.TestCase):
         parked: dict | None,
         decision: str = "approve",
         emit_mock=None,
+        confirm_id="cf-1",
     ):
         identity = _identity(role)
 
@@ -530,6 +531,7 @@ class ApprovalTierBridgeTests(unittest.TestCase):
             async def _iter():
                 frame = dict(
                     CONFIRM_RESULT_FRAME,
+                    confirm_id=confirm_id,
                     status="approved" if decision_arg == "approve" else "denied",
                 )
                 yield _sse(frame)
@@ -562,7 +564,7 @@ class ApprovalTierBridgeTests(unittest.TestCase):
                 CONFIRM_PATH,
                 json={
                     "session_id": "ses-1",
-                    "confirm_id": "cf-1",
+                    "confirm_id": confirm_id,
                     "decision": decision,
                 },
             )
@@ -608,6 +610,60 @@ class ApprovalTierBridgeTests(unittest.TestCase):
         self.assertEqual(detail["reason"], "self_approval")
         self.assertEqual(detail["requirement"], "require_approval")
         self.assertEqual(self.calls, [])
+
+    def test_each_plan_step_rechecks_distinct_human_approval(self) -> None:
+        for index in (1, 2):
+            with self.subTest(step=index):
+                confirm_id = f"plan-step-{index}"
+                parked = dict(self._parked("tools:mutate", owner="approver.user"),
+                              confirm_id=confirm_id, plan_id="plan-1",
+                              step_index=index, step_count=2)
+                response = self._post("approver", parked, confirm_id=confirm_id)
+                self.assertEqual(response.status_code, 403)
+                self.assertEqual(response.json()["detail"]["reason"], "self_approval")
+                self.assertEqual(self.calls, [])
+                response = self._post("platform-admin", parked, confirm_id=confirm_id)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(self.calls, ["approve"])
+                response = self._post("approver", parked, "deny", confirm_id=confirm_id)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(self.calls, ["deny"])
+
+    def test_plan_decision_audit_uses_exact_trusted_park(self) -> None:
+        for decision in ("approve", "deny"):
+            emitted = MagicMock()
+            parked = dict(self._parked("tools:mutate", owner="operator.user"),
+                          plan_id="plan-1", step_index=2, step_count=3, stage=4)
+            response = self._post("approver", parked, decision, emit_mock=emitted)
+            self.assertEqual(response.status_code, 200)
+            events = [call.args[1] for call in emitted.call_args_list
+                      if call.args[1]["event_type"] == "confirmation_decided"]
+            self.assertEqual(len(events), 1)
+            for key in ("plan_id", "step_index", "step_count", "stage"):
+                self.assertEqual(events[0]["details"][key], parked[key])
+            self.assertNotIn("agent_role", events[0])
+
+    def test_blocked_plan_audit_never_borrows_a_different_park(self) -> None:
+        parked = dict(self._parked("tools:mutate", owner="approver.user"),
+                      plan_id="plan-1", step_index=2, step_count=3, stage=4)
+        for requested_id in (parked["confirm_id"], "stale-confirmation"):
+            with self.subTest(confirm_id=requested_id):
+                emitted = MagicMock()
+                response = self._post("approver", parked, confirm_id=requested_id, emit_mock=emitted)
+                self.assertEqual(response.status_code, 403)
+                self.assertEqual(self.calls, [])
+                events = [call.args[1] for call in emitted.call_args_list
+                          if call.args[1]["event_type"] == "confirmation_decided"]
+                self.assertEqual(len(events), 1)
+                details = events[0]["details"]
+                self.assertTrue(details["blocked"])
+                self.assertEqual(details["confirm_id"], requested_id)
+                for key in ("plan_id", "step_index", "step_count", "stage"):
+                    if requested_id == parked["confirm_id"]:
+                        self.assertEqual(details[key], parked[key])
+                    else:
+                        self.assertNotIn(key, details)
+                self.assertNotIn("agent_role", events[0])
 
     def test_tier2_distinct_decider_approves_and_audits_tier(self) -> None:
         emit_mock = MagicMock()

@@ -719,6 +719,24 @@ async def graduate_session_skill(
     return response.json()
 
 
+async def plan_export_request(
+    settings: PlatformGatewaySettings, request_id: str, session_id: str,
+    user_id: str, plan_id: str | None = None,
+) -> dict:
+    from urllib.parse import quote
+
+    path = f"/api/v2/sessions/{quote(session_id, safe='')}/plans"
+    if plan_id is not None:
+        path += f"/{quote(plan_id, safe='')}/skill-draft"
+    async with httpx.AsyncClient(timeout=httpx.Timeout(60.0, connect=5.0)) as client:
+        response = await client.request(
+            "GET" if plan_id is None else "POST", settings.agent_service_url + path,
+            headers=_headers(request_id, user_id),
+        )
+    response.raise_for_status()
+    return response.json()
+
+
 async def create_skill_draft(
     settings: PlatformGatewaySettings,
     request_id: str,

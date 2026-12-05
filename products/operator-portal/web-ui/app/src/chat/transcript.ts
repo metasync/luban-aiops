@@ -6,6 +6,7 @@
 // SPEC-031 R-2: durable confirmation records merge into the turn timeline
 // so cards survive re-login; decided records render read-only with
 // decider attribution.
+import { toPlanContext } from "../stream/decoder";
 import type {
   ConfirmationCallPayload,
   ConfirmationRecord,
@@ -256,6 +257,7 @@ export function confirmationRecordToCard(
     // the same workflow framing the live card showed; absent for
     // non-browser cards and records that predate the field.
     flowSummary: toFlowSummary(record.flow_summary),
+    planContext: toPlanContext(record),
     // SPEC-054 R-1/R-4: replay the declared kind and the persisted top-line
     // message so the durable card matches the live one; absent for records
     // that predate the fields.

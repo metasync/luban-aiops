@@ -51,6 +51,21 @@ afterEach(() => {
 });
 
 describe("useChatStream", () => {
+  it("retains live plan context without sending plan approval authority", async () => {
+    const calls = queueFetch(okStream(sse({ type: "confirmation_request", confirm_id: "cf-plan",
+      session_id: "s-plan", pending_calls: [], plan_id: "plan-1", step_index: 2, step_count: 3,
+      plan_summary: "Repair checkout" })), okStream(sse({ type: "message_end" })));
+    const { result } = renderHook(() => useChatStream());
+    await act(async () => { await result.current.send("repair"); });
+    expect(result.current.turns[0].confirmations[0].planContext).toEqual({
+      planId: "plan-1", stepIndex: 2, stepCount: 3, summary: "Repair checkout",
+    });
+    await act(async () => { await result.current.decide("cf-plan", "deny"); });
+    expect(JSON.parse(String(calls[1].init?.body))).toEqual({
+      session_id: "s-plan", confirm_id: "cf-plan", decision: "deny",
+    });
+  });
+
   it("keeps authorization metadata inert without approval, navigation, or follow-up requests", async () => {
     const location = { href: "https://portal.test/" };
     vi.stubGlobal("location", location);

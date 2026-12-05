@@ -90,6 +90,9 @@ class ClarificationAnswerRouteTests(unittest.TestCase):
             require_auth=True
         )
         self.client = TestClient(app)
+        fetch = patch(FETCH_PATCH, new=AsyncMock(return_value=None))
+        self.pending_fetch = fetch.start()
+        self.addCleanup(fetch.stop)
 
     def tearDown(self) -> None:
         reset_policy_state()
@@ -164,21 +167,24 @@ class ClarificationAnswerRouteTests(unittest.TestCase):
         self.assertEqual(actions, ["chat"])
 
     def test_no_approval_tier_bridge_runs(self) -> None:
-        """SPEC-080 R-4: the owner answers in-line (OQ-5) — there is no approver,
-        so the confirm path's parked-state tier lookup never runs. The parked
-        clarification is not fetched and no tier/self-approval gate is applied."""
-        fetch_mock = MagicMock()
+        """Owner answers never run the approval-tier/self-approval bridge.
+
+        SPEC-081 reads trusted metadata only to distinguish a plan review's
+        staging admission from an ordinary read-only clarification.
+        """
+        tier_mock = MagicMock()
         calls: list = []
         with (
             self._patch_identity("operator"),
             self._patch_delegation(),
-            patch(FETCH_PATCH, fetch_mock),
+            patch("platform_gateway.services.gateway_service._enforce_approval_tier", tier_mock),
             self._patch_open_stream([CLARIFICATION_RESULT_FRAME, END_FRAME], calls),
         ):
             response = self.client.post(ANSWER_PATH, json=ANSWER_BODY)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(calls), 1)
-        fetch_mock.assert_not_called()
+        tier_mock.assert_not_called()
+        self.pending_fetch.assert_awaited_once()
 
     def test_observer_owner_is_admitted_at_chat_level(self) -> None:
         """The ``chat`` action is broadly held (a read-only observer may chat);
@@ -195,6 +201,55 @@ class ClarificationAnswerRouteTests(unittest.TestCase):
             response = self.client.post(ANSWER_PATH, json=ANSWER_BODY)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(calls), 1)
+
+    def test_plan_review_rechecks_stage_permission(self) -> None:
+        self.pending_fetch.return_value = {"confirm_id": "cl-1", "action": "remediate:stage"}
+        for role, expected in [("operator", 200), ("read-only-observer", 403), ("approver", 403)]:
+            with self.subTest(role=role):
+                calls = []
+                with (self._patch_identity(role), self._patch_delegation(),
+                      self._patch_open_stream([REPARK_FRAME], calls)):
+                    response = self.client.post(ANSWER_PATH, json={
+                        "clarification_id": "cl-1",
+                        "answers": [{"question": "Review plan?", "selected": ["Continue"]}],
+                    })
+                self.assertEqual(response.status_code, expected, response.text)
+                self.assertEqual(len(calls), 1 if expected == 200 else 0)
+
+    def test_plan_review_abort_needs_no_stage_permission_but_revision_does(self) -> None:
+        self.pending_fetch.return_value = {"confirm_id": "cl-1", "action": "remediate:stage"}
+        for answer, expected in [
+            ({"selected": ["Abort"]}, 200),
+            ({"selected": [], "other": "reorder steps"}, 403),
+            ({"selected": ["Abort"], "other": "actually continue"}, 403),
+        ]:
+            with self.subTest(answer=answer):
+                calls = []
+                with (self._patch_identity("read-only-observer"), self._patch_delegation(),
+                      self._patch_open_stream([END_FRAME], calls)):
+                    response = self.client.post(ANSWER_PATH, json={
+                        "clarification_id": "cl-1", "answers": [{"question": "Review?", **answer}],
+                    })
+                self.assertEqual(response.status_code, expected)
+                self.assertEqual(len(calls), 1 if expected == 200 else 0)
+
+    def test_review_metadata_failure_is_closed_before_answer(self) -> None:
+        self.pending_fetch.side_effect = httpx.ConnectError("unavailable")
+        with (self._patch_identity("operator"), self._patch_delegation(),
+              patch(OPEN_PATCH) as upstream):
+            response = self.client.post(ANSWER_PATH, json=ANSWER_BODY)
+        self.assertEqual(response.status_code, 502)
+        upstream.assert_not_called()
+
+    def test_ordinary_continue_label_does_not_grant_or_require_staging(self) -> None:
+        self.pending_fetch.return_value = {"confirm_id": "cl-1", "action": "tools:invoke"}
+        with (self._patch_identity("read-only-observer"), self._patch_delegation(),
+              self._patch_open_stream([END_FRAME])):
+            response = self.client.post(ANSWER_PATH, json={
+                "clarification_id": "cl-1",
+                "answers": [{"question": "Continue reading?", "selected": ["Continue"]}],
+            })
+        self.assertEqual(response.status_code, 200)
 
     # --- Proxying ---
 
@@ -423,6 +478,9 @@ class ClarificationAnswerAuditTests(unittest.TestCase):
             require_auth=True
         )
         self.client = TestClient(app)
+        fetch = patch(FETCH_PATCH, new=AsyncMock(return_value=None))
+        self.pending_fetch = fetch.start()
+        self.addCleanup(fetch.stop)
 
     def tearDown(self) -> None:
         reset_policy_state()

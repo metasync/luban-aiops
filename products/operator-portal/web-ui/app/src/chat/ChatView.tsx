@@ -7,6 +7,7 @@ import {
   Button,
   Checkbox,
   Collapse,
+  Dropdown,
   Input,
   Modal,
   Radio,
@@ -39,6 +40,9 @@ import { ApiError, copyDeliveredSecret, secretDeliveryAttempted } from "../api/c
 import { getModelCatalog, type ModelCatalogResponse } from "../api/models";
 import {
   createSkillDraft,
+  createPlanSkillDraft,
+  listPlanExports,
+  type RetainedPlan,
   declareSkillTarget,
   getSession,
   graduateSessionSkill,
@@ -747,6 +751,14 @@ export function ConfirmationCardView({
           <Tag color="blue">operator confirmation</Tag>
         )}
       </div>
+      {card.planContext ? (
+        <div className="confirm-plan-context" style={{
+          fontWeight: 600, margin: "6px 0", overflow: "hidden",
+          textOverflow: "ellipsis", whiteSpace: "nowrap",
+        }}>
+          Step {card.planContext.stepIndex} of {card.planContext.stepCount} — {card.planContext.summary}
+        </div>
+      ) : null}
       {/* SPEC-051 R-6: a bound browser flow headlines the card with the
           workflow intent (skill title/description + origin) so the operator
           approves "reset a user's password on <origin>", not a bare
@@ -1582,6 +1594,58 @@ export function CopyIdButton({ id }: { id: string }) {
 // generated/skeleton distinction is the modal's mode badge — and only
 // downloads client-side (SPEC-040 R-4 Blob pattern) on explicit
 // Download .md; Discard drops the in-memory response.
+export function PlanSkillDraftButton({ sessionId, settling, refreshKey }: {
+  sessionId: string; settling: boolean; refreshKey?: unknown;
+}) {
+  const { username, roles } = useAuth();
+  const allowed = Boolean(username) && hasAnyRole(roles, SKILL_DRAFT_ROLES);
+  const [plans, setPlans] = useState<RetainedPlan[]>([]);
+  const [draft, setDraft] = useState<SkillDraftResponse | null>(null);
+  const [busy, setBusy] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    setPlans([]);
+    if (allowed && !settling) {
+      void listPlanExports(sessionId, controller.signal).then((result) => {
+        if (!controller.signal.aborted) setPlans(result.plans);
+      }).catch(() => {});
+    }
+    return () => controller.abort();
+  }, [sessionId, username, allowed, settling, refreshKey]);
+  useEffect(() => {
+    setDraft(null);
+    setBusy(false);
+    return () => { request.current?.abort(); request.current = null; };
+  }, [sessionId, username, allowed]);
+  const generate = async (planId: string) => {
+    if (!allowed || request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true);
+    try {
+      const result = await createPlanSkillDraft(sessionId, planId, controller.signal);
+      if (!controller.signal.aborted) setDraft(result);
+    } catch {
+      if (!controller.signal.aborted) message.error("Plan draft unavailable. Ownership and skill validation are required.");
+    } finally {
+      if (!controller.signal.aborted) { setBusy(false); request.current = null; }
+    }
+  };
+  if (!allowed || (!plans.length && !draft)) return null;
+  return <>
+    <Dropdown trigger={["click"]} disabled={busy || settling} menu={{
+      items: [...plans].reverse().map((plan) => ({ key: plan.plan_id,
+        label: `${plan.summary} — ${plan.outcome} · ${plan.step_count} steps` })),
+      onClick: ({ key }) => void generate(key),
+    }}>
+      <Button size="small" type="text" loading={busy} icon={<FileTextOutlined />}>Save as skill draft</Button>
+    </Dropdown>
+    {draft && <SkillDraftPreviewModal draft={draft} onClose={() => setDraft(null)} />}
+  </>;
+}
+
+
 export function DraftAsSkillButton({ sessionId }: { sessionId: string }) {
   const { roles } = useAuth();
   const [busy, setBusy] = useState(false);
@@ -2489,7 +2553,12 @@ export default function ChatView({
                 graduating it would deterministically refuse; offering the
                 button would only manufacture a refusal. */}
             {mode === "operation" ? (
-              <DraftAsSkillButton sessionId={activeSummary.session_id} />
+              <>
+                <DraftAsSkillButton sessionId={activeSummary.session_id} />
+                <PlanSkillDraftButton key={`${username}:${activeSummary.session_id}`}
+                  sessionId={activeSummary.session_id} settling={chat.streaming || settling}
+                  refreshKey={chat.turns} />
+              </>
             ) : (
               /* Order reads as the workflow: scope the session, graduate it. */
               <>

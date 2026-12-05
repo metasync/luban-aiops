@@ -40,6 +40,8 @@ EXPECTED_ROUTES = {
     # Skill-draft export (SPEC-044 R-1): validated Markdown handover,
     # ephemeral by construction.
     ("POST", "/api/v1/sessions/{session_id}/skill-draft"),
+    ("GET", "/api/v1/sessions/{session_id}/plans"),
+    ("POST", "/api/v1/sessions/{session_id}/plans/{plan_id}/skill-draft"),
     ("POST", "/api/v1/chat"),
     ("GET", "/api/v1/chat/stream"),
     # HITL confirmation bridging (SPEC-020): answers a parked kernel ASK.

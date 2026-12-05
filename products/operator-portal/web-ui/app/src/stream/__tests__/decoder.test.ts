@@ -8,6 +8,22 @@ function sseBlock(payload: Record<string, unknown>): string {
 }
 
 describe("decodeEventBlock", () => {
+  it("validates and bounds optional plan context (SPEC-081)", () => {
+    const payload = { type: "confirmation_request", confirm_id: "cf-plan", pending_calls: [],
+      plan_id: "plan-1", step_index: 2, step_count: 3, plan_summary: "repair\n  checkout" };
+    const decode = (value: Record<string, unknown>) => {
+      const frame = decodeEventBlock(sseBlock(value))?.frame;
+      return frame?.kind === "confirmation_request" ? frame.planContext : undefined;
+    };
+    expect(decode(payload)).toEqual({ planId: "plan-1", stepIndex: 2, stepCount: 3, summary: "repair checkout" });
+    expect(decode({ ...payload, plan_summary: "x".repeat(500) })?.summary).toHaveLength(240);
+    for (const override of [{ plan_id: null }, { step_index: 0 }, { step_index: 1.5 },
+      { step_count: 1 }, { step_count: 6 }, { step_index: "2" }, { plan_summary: null }]) {
+      expect(decode({ ...payload, ...override })).toBeUndefined();
+    }
+    expect(decode({ type: "confirmation_request", confirm_id: "old", pending_calls: [] })).toBeUndefined();
+  });
+
   it("decodes authorization metadata without navigation or approval fields", () => {
     const payload = { type: "authorization_required",
       auth_challenge_id: "11111111-1111-4111-8111-111111111111",

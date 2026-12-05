@@ -10,6 +10,7 @@ import type {
   DecodedEvent,
   FlowSummary,
   PendingCall,
+  PlanContext,
   StreamFrame,
 } from "./models";
 
@@ -39,6 +40,18 @@ function asRecord(value: unknown): RawPayload | undefined {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as RawPayload)
     : undefined;
+}
+
+// One projection for SSE, re-login, and inbox cards; incomplete context adds no DOM.
+export function toPlanContext(payload: {
+  plan_id?: unknown; step_index?: unknown; step_count?: unknown; plan_summary?: unknown;
+}): PlanContext | undefined {
+  const { plan_id: id, step_index: index, step_count: count, plan_summary: summary } = payload;
+  if (typeof id !== "string" || !id || typeof index !== "number" ||
+      typeof count !== "number" || !Number.isInteger(index) || !Number.isInteger(count) ||
+      index < 1 || count < index || count > 5 || typeof summary !== "string") return undefined;
+  return { planId: id, stepIndex: index, stepCount: count,
+    summary: summary.replace(/\s+/g, " ").slice(0, 240) };
 }
 
 function isMutating(calls: PendingCall[]): boolean {
@@ -201,6 +214,7 @@ function toFrame(payload: RawPayload): StreamFrame | null {
       // SPEC-051 R-6: the browser-flow headline rides the frame when the
       // parked batch belongs to a bound web-check flow; absent otherwise.
       flowSummary: toFlowSummary(payload.flow_summary),
+      planContext: toPlanContext(payload),
       approvalKind:
         approvalKind === "flow" || approvalKind === "action"
           ? approvalKind

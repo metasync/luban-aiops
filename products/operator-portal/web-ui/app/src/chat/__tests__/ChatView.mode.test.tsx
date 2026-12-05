@@ -59,6 +59,11 @@ vi.mock("../../api/sessions", () => ({
   createSkillDraft: vi.fn(),
   declareSkillTarget: vi.fn(),
   graduateSessionSkill: vi.fn(),
+  // SPEC-081 R-10: the plan-draft history lookup and draft generation the
+  // operation-mode header button consumes; both stubbed so the mode suite
+  // never touches the network and renders deterministically.
+  listPlanExports: vi.fn(async () => ({ plans: [] })),
+  createPlanSkillDraft: vi.fn(),
 }));
 
 vi.mock("../../api/models", () => ({

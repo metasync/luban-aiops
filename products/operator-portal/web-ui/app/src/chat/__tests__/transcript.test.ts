@@ -28,6 +28,15 @@ function turnOf(replyText: string, userMessage = "run it"): ChatTurn {
 }
 
 describe("transcriptToTurns", () => {
+  it("preserves plan context on replayed confirmations", () => {
+    const record: ConfirmationRecord = { confirm_id: "cf-plan", session_id: "s-1", owner_user_id: "alice", status: "approved",
+      pending_calls: [], plan_id: "plan-1", step_index: 1, step_count: 2, plan_summary: "Repair checkout" };
+    const turns = transcriptToTurns([{ role: "user", content: "repair" }], [], [record]);
+    expect(turns[0].confirmations[0].planContext).toEqual({
+      planId: "plan-1", stepIndex: 1, stepCount: 2, summary: "Repair checkout",
+    });
+  });
+
   it("attaches a validated authorization challenge once without creating a confirmation", () => {
     const frame = { type: "authorization_required", auth_challenge_id: "11111111-1111-4111-8111-111111111111",
       target: "fixture", expires_at: "2099-01-01T00:00:00Z", browser_secret: "must-not-survive" };

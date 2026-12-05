@@ -21,6 +21,7 @@ from platform_gateway.schemas.api import IdentityContext
 from platform_gateway.services import agent_client
 from platform_gateway.services.audit_emitter import build_audit_event, emit_audit_event
 from platform_gateway.services.policy_engine import (
+    ACTION_REMEDIATE_STAGE,
     PolicyDecision,
     PolicyLoadError,
     bundle_metadata,
@@ -700,6 +701,22 @@ async def graduate_session_skill(
         ) from exc
 
 
+async def plan_export_request(
+    settings: PlatformGatewaySettings, request_id: str, session_id: str,
+    user_id: str, plan_id: str | None = None,
+) -> dict:
+    try:
+        return await agent_client.plan_export_request(settings, request_id, session_id, user_id, plan_id)
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        raise HTTPException(
+            status_code=status if 400 <= status < 500 or status in (502, 503) else 502,
+            detail=_upstream_detail(exc, "agent service rejected the plan export"),
+        ) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail="agent service unavailable") from exc
+
+
 async def create_skill_draft(
     settings: PlatformGatewaySettings,
     request_id: str,
@@ -1303,16 +1320,25 @@ async def chat_confirm(
         async for chunk in upstream:
             if not audited:
                 frame = _extract_confirmation_result(chunk)
-                if frame is not None:
+                if frame is not None and frame.get("confirm_id") == confirm_id:
                     audited = True
                     _emit_confirmation_decided(
                         settings, request_id, identity,
                         session_id, confirm_id, decision, frame,
                         approval_context,
+                        _plan_correlation(parked, confirm_id),
                     )
             yield chunk
 
     return StreamingResponse(_stream(), media_type="text/event-stream")
+
+
+def _plan_correlation(parked: dict | None, confirm_id: str) -> dict:
+    """Audit metadata from the exact trusted park, never request-supplied authority."""
+    if not parked or parked.get("confirm_id") != confirm_id or not parked.get("plan_id"):
+        return {}
+    return {key: parked[key] for key in ("plan_id", "step_index", "step_count", "stage")
+            if parked.get(key) is not None}
 
 
 async def answer_clarification(
@@ -1332,8 +1358,9 @@ async def answer_clarification(
     so there is no approver, no distinct-human routing, and no self-approval
     concern to enforce (a clarification carries no authority and admits no
     action). The route gates admission on the existing ``chat`` action (no new
-    policy action); this proxy just relays the answers and streams the resumed
-    SAME turn.
+    policy action). SPEC-081 plan-review continuation additionally rechecks
+    remediate:stage from trusted park metadata before relaying the answer.
+    This still grants no execution approval; the mutation parks separately.
 
     Upstream 4xx (unknown/expired/parked, an answer that fails validation, a
     mis-routed confirmation park, a structured ``already_resolved`` race) passes
@@ -1345,6 +1372,23 @@ async def answer_clarification(
     (``clarification_request`` / ``confirmation_request``) or produces no
     completion stays unattributed, exactly as the chat stream tee does.
     """
+    # SPEC-081 R-1: a synthetic plan review can widen into staging. Read the
+    # trusted park, never a client action hint, and recheck the current identity.
+    # This is staging admission, not an approval-tier or execution grant.
+    try:
+        pending = await agent_client.fetch_pending_confirmation(
+            settings, request_id, identity.username, session_id
+        )
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail="plan review check unavailable") from exc
+    abort_only = (
+        len(answers) == 1
+        and answers[0].get("selected") == ["Abort"]
+        and not (answers[0].get("other") or "").strip()
+    )
+    if (pending and pending.get("confirm_id") == clarification_id
+            and pending.get("action") == ACTION_REMEDIATE_STAGE and not abort_only):
+        enforce_policy(settings, identity, ACTION_REMEDIATE_STAGE, request_id)
     try:
         upstream = await agent_client.open_clarification_answer_stream(
             settings,
@@ -1469,6 +1513,7 @@ def _enforce_approval_tier(
             result.matched_rule_ids[0] if result.matched_rule_ids else None
         ),
         "approval_tier": approval.tier,
+        **_plan_correlation(parked, confirm_id),
     }
     roles = identity.roles or []
     if not set(roles) & set(approval.decided_by_roles):
@@ -1541,6 +1586,8 @@ def _emit_confirmation_blocked(
                 "decision": "approve",
                 "blocked": True,
                 "blocked_reason": reason,
+                **{key: approval_context[key] for key in ("plan_id", "step_index", "step_count", "stage")
+                   if key in approval_context},
                 "approval_rule_id": approval_context.get("approval_rule_id"),
                 "approval_tier": approval_context.get("approval_tier"),
             },
@@ -1651,6 +1698,7 @@ def _emit_confirmation_decided(
     decision: str,
     frame: dict,
     approval_context: dict | None = None,
+    plan_correlation: dict | None = None,
 ) -> None:
     """Record the applied decision in the durable audit trail (SPEC-020 R-3).
 
@@ -1669,6 +1717,8 @@ def _emit_confirmation_decided(
         "decision": decision,
         "tool_names": tool_names,
     }
+    if plan_correlation:
+        details.update(plan_correlation)
     if approval_context:
         details["approval_rule_id"] = approval_context.get("approval_rule_id")
         details["approval_tier"] = approval_context.get("approval_tier")

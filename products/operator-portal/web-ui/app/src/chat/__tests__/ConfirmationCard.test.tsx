@@ -52,6 +52,28 @@ afterEach(() => {
   cleanup();
 });
 
+describe("ConfirmationCardView plan context (SPEC-081)", () => {
+  it("renders escaped context above the body without changing approval gates", () => {
+    mockUseAuth.mockReturnValue({ roles: ["operator"] });
+    const view = renderCard({ ...tier2Card, planContext: {
+      planId: "plan-1", stepIndex: 2, stepCount: 3, summary: "<script>repair</script>",
+    } });
+    expect(screen.getByText("Step 2 of 3 — <script>repair</script>")).toBeTruthy();
+    expect(view.container.querySelector("script")).toBeNull();
+    expect(screen.queryByText("Approve")).toBeNull();
+  });
+
+  it("adds no DOM for field-less cards", () => {
+    mockUseAuth.mockReturnValue({ roles: ["approver"] });
+    const view = renderCard(tier2Card);
+    const original = view.container.innerHTML;
+    view.rerender(<ConfirmationCardView card={{ ...tier2Card, planContext: undefined }}
+      canDecide busy={false} onDecide={() => {}} />);
+    expect(view.container.innerHTML).toBe(original);
+    expect(view.container.querySelector(".confirm-plan-context")).toBeNull();
+  });
+});
+
 describe("ConfirmationCardView email warning (SPEC-062)", () => {
   it("requires an unchecked acknowledgment for approval, not denial", () => {
     mockUseAuth.mockReturnValue({ roles: ["approver"] });

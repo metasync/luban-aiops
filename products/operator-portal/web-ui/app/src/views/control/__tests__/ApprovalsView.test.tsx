@@ -102,6 +102,24 @@ afterEach(() => {
   cleanup();
 });
 
+describe("ApprovalsView plan context (SPEC-081)", () => {
+  it("projects the same durable context in pending and history without policy access", () => {
+    const fields = { plan_id: "plan-1", step_count: 2, plan_summary: "Repair\n checkout" };
+    render(<ApprovalsView inbox={inboxOf([
+      { ...pendingRecord, ...fields, step_index: 2 },
+      { ...historyRecord, ...fields, step_index: 1 },
+    ])} />);
+    expect(screen.getByText("Step 2 of 2 — Repair checkout")).toBeTruthy();
+    fireEvent.click(screen.getByText("History (1)"));
+    expect(screen.getByText("Step 1 of 2 — Repair checkout")).toBeTruthy();
+  });
+
+  it("does not render partial plan context", () => {
+    const view = render(<ApprovalsView inbox={inboxOf([{ ...pendingRecord, plan_id: "plan-1" }])} />);
+    expect(view.container.querySelector(".confirm-plan-context")).toBeNull();
+  });
+});
+
 describe("ApprovalsView tabs (SPEC-034 R-3)", () => {
   it("defaults to Pending and hides history entries", () => {
     render(<ApprovalsView inbox={inboxOf([pendingRecord, historyRecord])} />);

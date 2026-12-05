@@ -124,7 +124,15 @@ export interface FlowSummary {
   riskClass?: string;
 }
 
+export interface PlanContext {
+  planId: string;
+  stepIndex: number;
+  stepCount: number;
+  summary: string;
+}
+
 export interface ConfirmationRequestFrame {
+  planContext?: PlanContext;
   kind: "confirmation_request";
   confirmId: string;
   message?: string;

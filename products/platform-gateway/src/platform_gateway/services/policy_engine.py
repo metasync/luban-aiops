@@ -73,6 +73,7 @@ ACTION_SESSION_UPDATE = "session:update"
 # skills is an operational act, so developer and read-only-observer are
 # denied by default (documents-create grant pattern).
 ACTION_SESSION_SKILL_DRAFT = "session:skill_draft"
+ACTION_REMEDIATION_SKILL_DRAFT = "remediation:skill_draft"
 # Incident-anchored skill drafts (SPEC-045 R-3): the incident is the
 # anchor, so the action names the incident; the route dual-gates it with
 # incident:read so the skill-draft surface never bypasses the incident
@@ -131,6 +132,7 @@ PROTECTED_ACTIONS = frozenset(
         ACTION_DOCUMENTS_READ,
         ACTION_SESSION_UPDATE,
         ACTION_SESSION_SKILL_DRAFT,
+        ACTION_REMEDIATION_SKILL_DRAFT,
         ACTION_INCIDENT_SKILL_DRAFT,
         ACTION_SESSION_SKILL_GRADUATE,
         ACTION_RUNTIME_FLAGS,
