@@ -2,7 +2,7 @@
 
 ## Status
 
-- status: `approved`
+- status: `delivered`
 - owner: chi
 - created: 2026-11-30
 - revised: **2026-12-02** — operator review of the draft resolved **all six Open Questions** by
@@ -17,6 +17,15 @@
   SPEC-066/069/076/077/078/080 pattern. Approval authorizes implementation to *begin* — **not** to
   merge, commit/push, deploy, or version-bump (each a separate gate). Target version **v0.63.0**
   (a MINOR bump over v0.62.2) is **pinned on this approval**.
+- delivered: **2026-12-05 as v0.63.0** — the delivery gate closed: root `make verify` green
+  (`VERIFY_EXIT=0`, incl. the SPEC-063 execution-failure campaign **797 passed**), the L3 deep
+  security review clean (**0 findings**), and the R-11 real-cluster live acceptance **PASSED** on
+  both legs — the read-only pre-flight (both tool tiers gated **401**, zero model call) plus the
+  gated billable one-turn park-and-deny (`PAID_EXIT=0`, exactly one pending mutating card,
+  `mutation_calls=1`, **zero** dispatch, throwaway proposal/session disposed without approval). A
+  free-form-refusal defect the live gate surfaced (an uncaught `FreeFormStepRejected` leaking as a
+  500/502) was fixed to a graceful fail-closed at the HTTP boundary (JSON **422** / bounded SSE
+  refusal narrative). Committed, annotated-tagged `v0.63.0`, and pushed.
 - promoted from: the **named fast-follow** recorded in
   [SPEC-078](../SPEC-078-conversational-agentic-remediation/spec.md) R-6 / Non-Goals ("**R2**
   multi-step remediation plans — a named fast-follow after R1 ships", operator 2026-11-18) and in
@@ -595,3 +604,21 @@ reference gains both knobs (`AGENT_REMEDIATION_PLAN_MAX_STEPS`,
   increment: agent **2180**, skills **296**, gateway **564**, audit **150**, emitter parity **5**,
   portal **622** + clean build, policy **25 rules / 169 api / 42 tools**, local live-check **30**.
   R-11 live two-step and the delivery/release gates stay open (separate gates).
+- 2026-12-05: **Delivered as v0.63.0.** The delivery gate closed — root `make verify` green
+  (`VERIFY_EXIT=0`, SPEC-063 execution-failure campaign **797 passed**), the L3 deep security review
+  clean (**0 findings**), and the R-11 real-cluster live acceptance **PASSED** on both legs (the
+  `--live` read-only pre-flight, both tool tiers gated **401** with zero model call; and the gated
+  billable one-turn park-and-deny, `PAID_EXIT=0`, exactly one pending mutating card,
+  `mutation_calls=1`, **zero** dispatch, throwaway proposal/session disposed without approval). The
+  first billable attempt — free-form knob **ON** against the real model — surfaced a genuine defect:
+  the guardrail correctly refused a step naming a non-admitted tool (`FreeFormStepRejected`), but the
+  exception was uncaught at the HTTP boundary and leaked as a **502**. Fixed to a graceful
+  **fail-closed** (JSON `chat` → **422** `remediation plan refused: …`; the two SSE routes project a
+  bounded `PLAN_REFUSED_NARRATIVE` via `fallback_stream`) plus two route regressions (agent-platform
+  2180 → **2182 passed**); the orchestration-layer propagation contract is unchanged. The
+  deterministic park-and-deny proof then ran on the shipped-default free-form-knob **OFF**
+  declared-step path; free-form multi-step stays covered by the green mocked leg, and the two-step
+  continuation proof rides the `--local` real-route leg (test-only receipts, approve step 1 / deny
+  step 2, no auto-approval). v0.63.0 committed (7 split commits), annotated-tagged, and pushed;
+  `origin/main` = `1a198200`. The dev-k8s source overlay knob stays `true`; the running cluster
+  remains at the accepted knob-off config until the next `make deploy`.

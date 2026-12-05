@@ -219,7 +219,7 @@ postcondition `not_checked` and graduation must never mark it verified.
   advisory review, per-step gating), `test_contract_parity.py` (additive plan fields + the 24-value
   audit enum); portal `DraftAsSkillButton.test.tsx` / `ChatView.mode.test.tsx`; skills-hub
   `test_routes.py::RemediationTemplateSearchTests`. Full agent-platform suite **2180 passed**
-- [ ] Extend the gated live-check to drive one authorized two-step plan asserting park → **zero**
+- [x] Extend the gated live-check to drive one authorized two-step plan asserting park → **zero**
   dispatch → re-diagnose → park → **zero** dispatch → **no** auto-approval on either gate; keep the
   mocked-I/O leg collected by `make test`
   (`shared/platform-ops/e2e/conversational-remediation-livecheck.sh` + its mocked leg).
@@ -227,13 +227,19 @@ postcondition `not_checked` and graduation must never mark it verified.
   approve step 1, then prove step 2 remains pending with no further request or automatic approval.
   Missing/failed/mismatched receipts and divergence prevent step-2 staging. The existing live leg
   remains a deny-only single-proposal rehearsal; no production mock-receipt bypass was added.
+  **Delivered posture (v0.63.0):** the two-step continuation proof rides the `--local` real-route leg
+  (test-only receipts; approve step 1 / deny step 2; no auto-approval), and the gated `--live` leg
+  intentionally stays a deny-only single-proposal park-and-deny rehearsal (zero live mutation
+  dispatched) — the R-11 acceptance the operator authorized. The R-11 live gate PASSED on both legs.
 - [x] Record the SPEC-018 four-point-gate mapping for the plan path in this file's evidence at
   delivery (deny-by-default + audit; delegated-token identity per step; human-approved ceiling per
   step; no agentscope types on the wire)
-- [ ] Reconcile living docs: `authorization-matrix.md` (plan steps reuse `remediate:stage`; the new
+- [x] Reconcile living docs: `authorization-matrix.md` (plan steps reuse `remediate:stage`; the new
   `remediation:skill_draft` action), `configuration-reference.md` (**both** new knobs),
   `delivery-roadmap.md` (R2 promoted/delivered), `docs/specs/README.md`, `CHANGELOG.md`, and a dated
-  release note
+  release note — **all reconciled at the v0.63.0 gate**: the roadmap records R2 delivered as v0.63.0,
+  the spec index + spec `status` are flipped to `delivered`, `CHANGELOG.md` is closed into `## 0.63.0`,
+  and the dated release note is written + indexed.
 
 ## Stage 3c2 verification (2026-12-04)
 
@@ -339,16 +345,19 @@ acceptance is claimed.
 
 ## Delivery Gate
 
-- [ ] all acceptance criteria in `spec.md` verified (each `R-x` maps to ≥1 asserting test — ADR-0008)
-- [ ] living state docs updated (see spec `Impact`: authorization matrix, configuration reference,
+- [x] all acceptance criteria in `spec.md` verified (each `R-x` maps to ≥1 asserting test — ADR-0008)
+- [x] living state docs updated (see spec `Impact`: authorization matrix, configuration reference,
   delivery roadmap, spec index, `CHANGELOG.md`, dated release note)
-- [ ] `CHANGELOG.md` entry added referencing SPEC-081 (accumulated under `## Unreleased`, closed into
+- [x] `CHANGELOG.md` entry added referencing SPEC-081 (accumulated under `## Unreleased`, closed into
   `## 0.63.0` at the release gate)
-- [ ] spec index in `docs/specs/README.md` flipped to `delivered` at the release gate
-- [ ] spec status set to `delivered`; target version **v0.63.0** bumped at the release gate across
+- [x] spec index in `docs/specs/README.md` flipped to `delivered` at the release gate
+- [x] spec status set to `delivered`; target version **v0.63.0** bumped at the release gate across
   the 27-file lockstep surface (`make validate-version` + `make sync` green)
-- [ ] root `make verify` green across every leg (incl. `validate-policy`,
+- [x] root `make verify` green across every leg (incl. `validate-policy`,
   `validate-policy-scenarios`, the emitter-parity + contract-parity checks, `portal-test`, and the
   SPEC-063 `execution-failure-test` campaign)
-- [ ] **v0.63.0 release committed** at the release gate — push / tag / deploy remain separate gates
-  (a push is gated behind an offered L3 deep security review)
+- [x] **v0.63.0 release committed** at the release gate — push / tag / deploy remain separate gates
+  (a push is gated behind an offered L3 deep security review). **All closed:** committed as 7 split
+  commits, the offered L3 deep security review ran clean (**0 findings**), the annotated tag
+  `v0.63.0` was created, and `main` + tag were pushed (`origin/main` = `1a198200`, 0 ahead/behind);
+  the dev-k8s deploy landed earlier in the gate.
