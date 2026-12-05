@@ -11,6 +11,75 @@ portal is enforced by `make validate-version`.
 Versions prior to 0.1.0 were not numbered; Release 0 foundation work and
 Release 1 entries are grouped retrospectively under 0.1.0.
 
+## 0.63.0 — 2026-12-05
+
+A feature release: **multi-step remediation plans** (SPEC-081) — a bounded,
+human-requested remediation plan that stages *N individually gated* proposals
+through the conversational turn, opt-in behind
+`AGENT_REMEDIATION_PLAN_FREEFORM_ENABLED` (default **off**). Additive only: the
+`agent-stream-event` contract bumps **v14 → v15** (four display/correlation
+fields on `confirmation_request`), the Skill schema bumps **v3 → v4** (an
+optional proposal-only `remediation_plan` template), and the closed audit
+`event_type` enum grows **23 → 24** (`remediation_skill_draft_generated`); the
+signed `execution-request` envelope stays **byte-unchanged**. ADR-0011's
+invariant holds end to end — a plan is *N* individually gated proposals, every
+mutation needs its own distinct-human approval, and nothing composes into a batch
+approval, an automatic multi-dispatch, or reusable cross-step authority. With the
+free-form knob off (the default) the deployed single-step path is unchanged.
+
+### Added
+
+- **Multi-step remediation plans (SPEC-081).** Behind the opt-in
+  `AGENT_REMEDIATION_PLAN_FREEFORM_ENABLED` flag (default **off**), a
+  remediation-intent chat turn for a *stageable* profile can synthesize a bounded
+  ordered plan of guarded free-form steps — each with complete diagnosis,
+  discovered admitted tools, bounded arguments, and a declared postcondition —
+  instead of the single declared step. Plans are capped by
+  `AGENT_REMEDIATION_PLAN_MAX_STEPS` (default **3**, startup range 1..5); a longer
+  proposal splits into reviewed *stages* carrying cumulative executed-step context
+  with a fresh diagnosis at each boundary. Steps are staged **just-in-time**: step
+  *i+1* is proposed only after step *i*'s receipt and a re-diagnosis, and
+  **every** step parks for an independent distinct-human approval with **zero**
+  auto-dispatch and **no** auto-approval on any gate (the SPEC-030 self-approval
+  block is unchanged). Conversational revision (advisory clarification / re-plan on
+  divergence) always yields **new** proposals with fresh gates — parked and
+  approved steps are immutable behind single-use claim fences. Plan steps reuse the
+  existing `remediate:stage` action; **no** new gate, worker, claim type, dispatch
+  path, or portal view is introduced. The live chat card and the durable
+  approver-inbox record both render `Step i of N — <summary>` from the additive
+  **v14 → v15** `confirmation_request` fields (`plan_id`, `step_index`,
+  `step_count`, `plan_summary`), which are display/correlation-only — never a
+  security input, never part of `args_digest`, and never on the signed execution
+  envelope.
+- **Plan-anchored skill-draft graduation (SPEC-081 R-10).** A *completed* plan
+  exposes an owner-gated **Save as skill draft** affordance — gated by the new
+  `remediation:skill_draft` policy action (which gates a *draft*, never a
+  mutation) — producing a **published** `remediation_plan` template on a
+  `kind=knowledge` Skill (**v3 → v4**). The template is proposal-only historical
+  export material: a profile plus ordered `tool_name`/`arguments`/`intent`/
+  `expected_postcondition` steps with masked argument values, carrying **no**
+  execution authority and deliberately excluding
+  `steps`/`sub_skills`/`web_target`/`risk_class`/`flow_intent`. Replaying it
+  requires fresh diagnosis, advisory review, admission, and an independent
+  distinct-human approval per step. Each generation is recorded once as the new
+  `remediation_skill_draft_generated` audit event (the enum's 24th value). Terminal
+  plans are retained as bounded, redacted, **export-only** snapshots in the
+  **existing** durable session backends — no new table, never a resumable cursor or
+  execution authority.
+
+### Changed
+
+- Two configuration knobs are documented in the configuration reference and
+  surfaced in the Settings ▸ Platform feature-flag inventory (`runtime:flags`):
+  `AGENT_REMEDIATION_PLAN_MAX_STEPS` (default `3`) and
+  `AGENT_REMEDIATION_PLAN_FREEFORM_ENABLED` (default `false`; `true` in the dev-k8s
+  source overlay, deployment separately gated). No default flips: free-form plan
+  composition stays **off**.
+- Version lockstep bumped to 0.63.0 (VERSION, 8× `pyproject.toml`, 8× `metadata.py`
+  `SERVICE_VERSION`, 2× `__version__`, 8× `uv.lock` self-version) with per-product
+  locks refreshed. The canonical policy bundle stays byte-identical across all four
+  copies (`make sync-policy`).
+
 ## 0.62.2 — 2026-11-29
 
 Portal sidebar repair patch for an antd 6.7.2 cssinjs batch-cleanup defect.
