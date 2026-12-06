@@ -10,6 +10,29 @@ waves and validation outcomes rather than published product releases.
 
 ## Available Notes
 
+- `2026-12-06-spec-082-postcondition-targeted-verification.md`
+  - feature (v0.64.0) — makes the SPEC-081 between-step verification seam
+    postcondition-targeted: a bounded, read-only, postcondition-scoped probe
+    (`observe_step_postcondition`) whose evidence is graded alongside the generic
+    re-diagnosis, so a successful action is no longer failed closed merely because
+    the generic diagnosis does not surface that specific condition. Flag-gated
+    (`AGENT_REMEDIATION_POSTCHECK_PROBE_ENABLED`, default **off**; on in dev-k8s),
+    drawn from the shared `AGENT_ORCHESTRATION_MAX_STEPS` budget, strict
+    fail-closed on contradiction. Adds the `post_execution_verification` audit
+    (`met`/`evidence`/`probe_contributed`), structured probe start/result/fallback
+    logs, and the bundled Option-C free-form refusal-code WARNING; bundles the R-5
+    live-check stageable-prompt fix (a single admitted `k8s.delete_pod`, dropping
+    the inspect/report preamble that induced a `tool_not_admitted` refusal). No
+    contract or audit-`event_type` change.
+- `2026-12-05-spec-081-multi-step-remediation-plans.md`
+  - feature (v0.63.0) — multi-step remediation plans: a bounded, human-requested
+    plan stages *N individually gated* proposals through the conversational turn
+    (opt-in behind `AGENT_REMEDIATION_PLAN_FREEFORM_ENABLED`, default **off**),
+    each step parking for its own distinct-human approval with zero new
+    mutation-path machinery. Additive `agent-stream-event` v14 → v15, Skill schema
+    v3 → v4, one new `remediation:skill_draft` policy action, and one additive
+    audit `event_type` (23 → 24); the signed `execution-request` stays
+    byte-unchanged.
 - `2026-11-28-spec-080-clarification-park-patch.md`
   - patch (v0.62.1) — follow-up to the v0.62.0 SPEC-080 agent-initiated
     clarification, from the billable live-check and an L3 deep security review.

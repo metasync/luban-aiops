@@ -11,6 +11,64 @@ portal is enforced by `make validate-version`.
 Versions prior to 0.1.0 were not numbered; Release 0 foundation work and
 Release 1 entries are grouped retrospectively under 0.1.0.
 
+## 0.64.0 — 2026-12-06
+
+A feature release: **postcondition-targeted step verification** (SPEC-082) — the
+SPEC-081 between-step verification seam now grades an executed step's declared
+postcondition against a bounded, read-only, postcondition-scoped *probe* in
+addition to the generic profile re-diagnosis, so a successful action is no longer
+failed closed merely because the generic diagnosis does not surface that specific
+condition. Additive and flag-gated only: no contract changes (the signed
+`execution-request` envelope and `agent-stream-event` stay **byte-unchanged**, and
+the closed audit `event_type` enum is unchanged — the verdict rides the existing
+`chat_completed` type with a `post_execution_verification` phase). Plans stay
+mutating-only (no read steps added), and ADR-0011's invariant holds — the probe
+reads only, dispatches nothing, and never widens authority.
+
+### Added
+
+- **Postcondition-targeted verification probe (SPEC-082 R-1).** On the
+  resume/chain path, after an approved step's execution completes, the seam runs
+  one additional read-only `diagnostician` turn
+  (`observe_step_postcondition` over a derived `::orch::postcheck::probe`
+  sub-session, same delegated token, no dispatch) scoped to the executed step's
+  declared action + postcondition. Its evidence is appended to the generic
+  re-diagnosis and `verify_step_postcondition` grades the postcondition over the
+  combined evidence.
+- **`AGENT_REMEDIATION_POSTCHECK_PROBE_ENABLED` flag (SPEC-082 R-3/OQ-3).** Code
+  default **off** (byte-identical to the v0.63.0 generic-only verdict); default-on
+  in the dev-k8s overlay. The probe is drawn from the shared
+  `AGENT_ORCHESTRATION_MAX_STEPS` budget — no new step-count knob — and is skipped
+  when that budget is already exhausted, adding at most one read-only billable
+  turn per executed step.
+- **Verification observability (SPEC-082 R-4).** The `post_execution_verification`
+  audit phase now records `met`, `evidence`, and a `probe_contributed` flag; a
+  not-met verdict audits as `outcome="error"` so the fail-closed signal is durable.
+  Structured probe start/result/fallback logs are emitted (the result log records
+  only the evidence *length*, never its text, so a probe that surfaces a secret
+  cannot leak it into logs). Bundled **Option-C**: the R-1 free-form guardrail's
+  stable refusal `code` (e.g. `tool_not_admitted`) is now WARNING-logged with the
+  `session_id` at the `routes.py` 422 boundary, so a refused plan is diagnosable
+  without re-spending a billable call.
+
+### Changed
+
+- **Strict fail-closed on contradiction (SPEC-082 R-1/OQ-4).** The postcondition
+  verdict prompt now weighs the combined generic + probe evidence and treats
+  self-contradiction as *not met*: absent clear confirmation the verdict is
+  `met=false`, aligning with the R-2 fail-closed posture.
+
+### Fixed
+
+- **Conversational-remediation live-check stageable prompt (SPEC-082 R-5).** The
+  `STAGEABLE_MESSAGE` in `conversational-remediation-livecheck.sh` embedded an
+  "inspect first / report pod health" preamble that led the model to compose a
+  non-admitted leading read step, which the R-1 guardrail correctly rejected
+  (`tool_not_admitted`, observed as three HTTP 422 refusals at v0.63.0), so the
+  live-check could not demonstrate a clean tier-2 park. The prompt now requests
+  exactly one admitted mutating action (a single `k8s.delete_pod`); park-and-deny
+  behavior and safe cleanup are unchanged.
+
 ## 0.63.0 — 2026-12-05
 
 A feature release: **multi-step remediation plans** (SPEC-081) — a bounded,
