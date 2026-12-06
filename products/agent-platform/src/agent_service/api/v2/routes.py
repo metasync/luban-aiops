@@ -452,6 +452,17 @@ async def chat(
             # dispatch (never a silent declared-step fallback). Surface it as a
             # bounded 422 (mirroring the diagnosis-only fail-closed above), so a
             # refused plan is a clean client answer, never an uncaught 500.
+            # SPEC-082 R-4 (Option C): log the machine-readable refusal code at
+            # this boundary so a refused free-form plan is observable in logs
+            # without widening the client-facing 422 detail.
+            LOGGER.warning(
+                "free-form remediation plan refused",
+                extra={
+                    "session_id": session.session_id,
+                    "request_id": request_id,
+                    "refusal_code": exc.code,
+                },
+            )
             raise HTTPException(
                 status_code=422,
                 detail=f"remediation plan refused: {exc.code}",

@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import logging
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -55,6 +56,7 @@ from agent_service.services.orchestration import (
     RemediationStep,
     _resolve_admitted_tools,
     chain_next_plan_step,
+    observe_step_postcondition,
     run_conversational_remediation,
     stage_reviewed_plan,
     verify_step_postcondition,
@@ -576,20 +578,24 @@ class TestChatRouteBranch:
         assert response.status_code == 422
         assert "diagnosis-only" in response.json()["detail"]
 
-    def test_chat_intent_refused_freeform_plan_fails_closed_422(self):
+    def test_chat_intent_refused_freeform_plan_fails_closed_422(self, caplog):
         # SPEC-081 R-1 (live-gate regression): a free-form step that violates the
         # guardrail package refuses the WHOLE plan with ZERO parks/dispatch. The
         # route must surface that fail-closed refusal as a bounded 422 — never an
         # uncaught FreeFormStepRejected propagating to a 500.
         client = _client()
         session_id = _new_session(client)
+        # create_app() runs configure_logging() -> basicConfig(force=True), which
+        # strips pytest's caplog handler off the root logger; re-attach it so the
+        # route's WARNING is captured.
+        logging.getLogger().addHandler(caplog.handler)
 
         async def rejected(kernel, **kwargs):
             raise FreeFormStepRejected("tool_not_admitted")
 
         with patch(
             "agent_service.api.v2.routes.run_conversational_remediation", rejected
-        ):
+        ), caplog.at_level("WARNING", logger="agent_service.api.v2.routes"):
             response = client.post(
                 "/api/v2/chat",
                 json={
@@ -604,6 +610,13 @@ class TestChatRouteBranch:
         assert response.status_code == 422
         assert "tool_not_admitted" in response.json()["detail"]
         assert CONFIRMATION_REGISTRY.peek_parked(session_id) is None
+        # SPEC-082 R-4 (Option C): the machine-readable refusal code is logged at
+        # the 422 boundary so a refused free-form plan is observable server-side.
+        refusals = [r for r in caplog.records
+                    if r.getMessage() == "free-form remediation plan refused"]
+        assert len(refusals) == 1
+        assert refusals[0].refusal_code == "tool_not_admitted"
+        assert refusals[0].session_id == session_id
 
 
 class TestChatStreamRouteBranch:
@@ -1567,6 +1580,8 @@ class ChainingFakeKernel(_PlanReviewKernel):
         postcondition_evidence="observed healthy",
         postcondition_valid=True,
         plan_steps=None,
+        probe_evidence="",
+        probe_raises=False,
     ):
         self.settings = settings
         self.calls: list[_PlanConvCall] = []
@@ -1577,6 +1592,10 @@ class ChainingFakeKernel(_PlanReviewKernel):
         self._park_seq = 0
         self.replan_frames: list[dict] = []
         self._plan_steps = list(plan_steps or [])
+        # SPEC-082 R-1: canned evidence for the read-only postcondition-scoped
+        # probe turn (or a raise, to prove the fail-safe fallback).
+        self._probe_evidence = probe_evidence
+        self._probe_raises = probe_raises
 
     def build_replan_clarification_frame(
         self,
@@ -1670,6 +1689,20 @@ class ChainingFakeKernel(_PlanReviewKernel):
                 else None
             )
             return BlockingReply("postcheck", structured)
+        if session_id.endswith("::orch::postcheck::probe"):
+            # SPEC-082 R-1: the read-only postcondition-scoped probe turn. It is a
+            # diagnostician read (no schema, read_only) that would otherwise be
+            # indistinguishable from a diagnosis member, so key it off the derived
+            # probe sub-session and record it distinctly.
+            self.calls.append(
+                _PlanConvCall(
+                    role, session_id, read_only, message, bearer_token, None,
+                    current_plan_step(), response_schema,
+                )
+            )
+            if self._probe_raises:
+                raise RuntimeError("probe turn failed")
+            return BlockingReply(self._probe_evidence)
         pending = None
         frame = None
         if not read_only:
@@ -1712,6 +1745,13 @@ class ChainingFakeKernel(_PlanReviewKernel):
     @property
     def postcheck_calls(self):
         return [c for c in self.calls if c.response_schema is POSTCONDITION_SCHEMA]
+
+    @property
+    def probe_calls(self):
+        return [
+            c for c in self.calls
+            if c.session_id.endswith("::orch::postcheck::probe")
+        ]
 
     @property
     def staging_calls(self):
@@ -1829,10 +1869,22 @@ class TestStageSplitting:
         assert len({e["details"]["confirm_id"] for e in staged}) == 2
         assert all(e["details"]["plan_id"] == result.plan.plan_id for e in events)
         assert all(e["details"]["stage"] == 1 for e in events)
-        fanout = [e for e in events if e["event_type"] == "chat_completed"]
+        fanout = [e for e in events if e["event_type"] == "chat_completed"
+                  and e["details"].get("phase") == "post_execution_diagnosis"]
         assert fanout and all(e["agent_role"] == "diagnostician" for e in fanout)
         assert all(e["details"]["confirm_id"] == first_id for e in fanout)
         assert all(e["agent_role"] == "executor" for e in staged)
+        # SPEC-082 R-4: the post-execution verdict is audited once for step k,
+        # carrying met/evidence and whether the targeted probe contributed
+        # (False here: the probe flag is off, so the generic verdict stands).
+        verif = [e for e in events
+                 if e["details"].get("phase") == "post_execution_verification"]
+        assert len(verif) == 1
+        assert verif[0]["event_type"] == "chat_completed"
+        assert verif[0]["outcome"] == "success"
+        assert verif[0]["details"]["step_index"] == 1
+        assert verif[0]["details"]["met"] is True
+        assert verif[0]["details"]["probe_contributed"] is False
         for event in events:
             jsonschema.validate(event, load_schema("audit-event.schema.json"))
         assert current_plan_step() is None
@@ -1921,6 +1973,76 @@ class TestVerifyStepPostcondition:
         assert check.met is False
 
 
+class TestObserveStepPostcondition:
+    """SPEC-082 R-1: the bounded read-only postcondition-scoped probe."""
+
+    def test_probe_reads_only_as_diagnostician_on_derived_session(self, caplog):
+        kernel = ChainingFakeKernel(
+            _settings(), probe_evidence="checkout-7d9 replaced; new pod Running/Ready"
+        )
+        step = _two_step_plan().steps[0]
+        with caplog.at_level("INFO", logger="agent_service.services.orchestration"):
+            evidence = _run(
+                observe_step_postcondition(
+                    kernel, goal="fix checkout", step=step,
+                    session_id="ses-pc", user_name="alice", bearer_token="tok",
+                )
+            )
+        assert evidence == "checkout-7d9 replaced; new pod Running/Ready"
+        # Exactly ONE read-only diagnostician turn on the derived probe sub-session.
+        assert len(kernel.probe_calls) == 1
+        call = kernel.probe_calls[0]
+        assert call.read_only is True
+        assert call.role == AgentRole.DIAGNOSTICIAN.value
+        assert call.session_id == "ses-pc::orch::postcheck::probe"
+        # The probe prompt targets the declared post-condition; nothing dispatches.
+        assert "checkout pods are Running and Ready" in call.message
+        assert kernel.dispatches == []
+        # SPEC-082 R-4: structured start/result logs fire, and the result log
+        # records only the evidence LENGTH (never the text) so a probe that
+        # surfaces a secret cannot leak it into logs.
+        msgs = [r.getMessage() for r in caplog.records]
+        assert "postcondition probe starting" in msgs
+        completed = [r for r in caplog.records
+                     if r.getMessage() == "postcondition probe completed"]
+        assert len(completed) == 1
+        assert completed[0].probe_contributed is True
+        assert completed[0].evidence_chars == len(evidence)
+        assert evidence not in caplog.text
+
+    def test_probe_error_returns_empty_and_never_raises(self, caplog):
+        # A failing probe fails safe to "" so the caller grades the generic
+        # diagnosis alone (R-1.4) — it never crashes the chain or widens authority.
+        kernel = ChainingFakeKernel(_settings(), probe_raises=True)
+        step = _two_step_plan().steps[0]
+        with caplog.at_level("WARNING", logger="agent_service.services.orchestration"):
+            evidence = _run(
+                observe_step_postcondition(
+                    kernel, goal="fix checkout", step=step,
+                    session_id="ses-pc", user_name="alice", bearer_token="tok",
+                )
+            )
+        assert evidence == ""
+        assert kernel.dispatches == []
+        # SPEC-082 R-4: the fallback is logged at WARNING so an unavailable probe
+        # is diagnosable without a billable re-run.
+        assert any(
+            r.getMessage().startswith("postcondition probe unavailable")
+            for r in caplog.records
+        )
+
+    def test_probe_blank_result_returns_empty(self):
+        kernel = ChainingFakeKernel(_settings(), probe_evidence="   ")
+        step = _two_step_plan().steps[0]
+        evidence = _run(
+            observe_step_postcondition(
+                kernel, goal="fix checkout", step=step,
+                session_id="ses-pc", user_name="alice", bearer_token="tok",
+            )
+        )
+        assert evidence == ""
+
+
 class TestChainNextPlanStep:
     """SPEC-081 R-2/R-3/R-6: the just-in-time loop advance after step k executes."""
 
@@ -1970,7 +2092,10 @@ class TestChainNextPlanStep:
         assert active.parked_confirm_id == outcome.frame["confirm_id"]
         assert active.parked_confirm_id != "cf1"
 
-    def test_divergence_offers_replan_card_and_retains_diverged_plan(self):
+    def test_divergence_offers_replan_card_and_retains_diverged_plan(self, monkeypatch):
+        events = []
+        monkeypatch.setattr("agent_service.services.audit_emitter.emit_audit_event",
+                            lambda settings, event: events.append(event))
         self._register()
         kernel = ChainingFakeKernel(
             _settings(), postcondition_met=False,
@@ -2002,6 +2127,15 @@ class TestChainNextPlanStep:
         assert "execution completed; postcondition NOT confirmed" in active.plan.executed_summary[0]
         assert "CrashLoopBackOff" in active.plan.executed_summary[0]
         assert active.plan.remainder == active.plan.steps[1:]
+        # SPEC-082 R-4: a not-met verdict audits as ``error`` so the fail-closed
+        # signal is durable, carrying the observed evidence.
+        verif = [e for e in events
+                 if e["details"].get("phase") == "post_execution_verification"]
+        assert len(verif) == 1
+        assert verif[0]["details"]["met"] is False
+        assert verif[0]["details"]["probe_contributed"] is False
+        assert verif[0]["outcome"] == "error"
+        assert "CrashLoopBackOff" in verif[0]["details"]["evidence"]
 
     def test_diverged_plan_never_chains_another_step(self):
         self._register()
@@ -2130,6 +2264,79 @@ class TestChainNextPlanStep:
         assert len(refused) == 1
         assert refused[0]["outcome"] == refused[0]["details"]["decision"] == "deny"
         assert refused[0]["details"]["step_index"] == 2
+
+    def test_probe_evidence_is_graded_when_enabled(self, monkeypatch):
+        # SPEC-082 R-1: with the flag on and budget to spare, the seam runs the
+        # targeted probe and grades the verdict over generic diagnosis + probe.
+        events = []
+        monkeypatch.setattr("agent_service.services.audit_emitter.emit_audit_event",
+                            lambda settings, event: events.append(event))
+        self._register()
+        kernel = ChainingFakeKernel(
+            _settings(remediation_postcheck_probe_enabled=True),
+            postcondition_met=True,
+            probe_evidence="new ReplicaSet pod checkout-abc is Running/Ready",
+        )
+        outcome = self._chain(kernel)
+        assert outcome.kind == "staged"
+        assert len(kernel.probe_calls) == 1
+        assert kernel.probe_calls[0].read_only is True
+        # The verdict turn reads the COMBINED evidence: the probe text is folded
+        # into the diagnosis graded by verify_step_postcondition.
+        assert len(kernel.postcheck_calls) == 1
+        assert (
+            "new ReplicaSet pod checkout-abc is Running/Ready"
+            in kernel.postcheck_calls[0].message
+        )
+        assert kernel.dispatches == []
+        # SPEC-082 R-4: the audit records that the probe contributed to the
+        # confirmed verdict (met=True, probe_contributed=True).
+        verif = [e for e in events
+                 if e["details"].get("phase") == "post_execution_verification"]
+        assert len(verif) == 1
+        assert verif[0]["details"]["met"] is True
+        assert verif[0]["details"]["probe_contributed"] is True
+        assert verif[0]["outcome"] == "success"
+
+    def test_probe_skipped_when_flag_off(self):
+        # Default (flag off) is byte-identical to v0.63.0: no probe turn at all.
+        self._register()
+        kernel = ChainingFakeKernel(_settings(), postcondition_met=True)
+        outcome = self._chain(kernel)
+        assert outcome.kind == "staged"
+        assert kernel.probe_calls == []
+        assert len(kernel.postcheck_calls) == 1
+
+    def test_probe_skipped_when_shared_budget_exhausted(self):
+        # SPEC-082 R-3: the probe is drawn from the shared orchestration budget;
+        # when the generic re-diagnosis already spent it, the probe is skipped
+        # rather than adding an unbounded extra read turn.
+        self._register()
+        kernel = ChainingFakeKernel(
+            _settings(
+                remediation_postcheck_probe_enabled=True, orchestration_max_steps=1
+            ),
+            postcondition_met=True,
+            probe_evidence="must never be gathered",
+        )
+        outcome = self._chain(kernel)
+        assert outcome.kind == "staged"
+        assert kernel.probe_calls == []
+
+    def test_probe_error_falls_back_and_still_stages(self):
+        # R-1.4: a probe failure falls back to the generic diagnosis alone; the
+        # chain still stages a confirmed post-condition (the probe never blocks).
+        self._register()
+        kernel = ChainingFakeKernel(
+            _settings(remediation_postcheck_probe_enabled=True),
+            postcondition_met=True,
+            probe_raises=True,
+        )
+        outcome = self._chain(kernel)
+        assert outcome.kind == "staged"
+        assert len(kernel.probe_calls) == 1  # attempted
+        assert len(kernel.postcheck_calls) == 1
+        assert kernel.dispatches == []
 
 
 def _replan_conv_result():

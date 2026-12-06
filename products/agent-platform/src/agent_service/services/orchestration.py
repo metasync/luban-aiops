@@ -1424,19 +1424,27 @@ class PostConditionCheck:
 
 
 def _postcondition_prompt(diagnosis: str, step: RemediationStep) -> str:
-    """Compose the read-only ``orchestrator`` turn that judges step k's effect."""
+    """Compose the read-only ``orchestrator`` turn that judges step k's effect.
+
+    ``diagnosis`` may carry BOTH the generic profile re-diagnosis and a targeted
+    post-condition probe's evidence (SPEC-082 R-1); the verdict weighs them
+    together and stays strict — a contradiction between them is not a
+    confirmation (OQ-4).
+    """
     return (
         "You are the orchestrator checking whether a remediation step achieved its "
-        "declared post-condition. You only read the fresh diagnosis below; you "
-        "mutate nothing, propose nothing, and dispatch nothing.\n"
+        "declared post-condition. You only read the fresh diagnosis below (which "
+        "may include targeted post-condition probe evidence); you mutate nothing, "
+        "propose nothing, and dispatch nothing.\n"
         f"Step {step.step_index} intent: {step.intent}\n"
         f"Declared expected post-condition: {step.expected_postcondition}\n"
         f"Fresh post-execution diagnosis:\n{diagnosis}\n"
         "Decide ONLY whether the diagnosis confirms the expected post-condition now "
         "holds. Return met=true with the concrete supporting evidence when it "
         "clearly holds; return met=false with the contradicting evidence when the "
-        "state drifted, the step had no observable effect, or a new fault appeared. "
-        "Be strict: absent clear confirmation, return met=false."
+        "state drifted, the step had no observable effect, a new fault appeared, or "
+        "the evidence contradicts itself. Be strict: absent clear confirmation, "
+        "return met=false."
     )
 
 
@@ -1481,6 +1489,93 @@ async def verify_step_postcondition(
     return PostConditionCheck(
         met=False, evidence="post-condition check produced no verdict"
     )
+
+
+def _postcondition_probe_prompt(goal: str, step: RemediationStep) -> str:
+    """Compose the read-only ``diagnostician`` probe scoped to step k's post-condition.
+
+    SPEC-082 R-1: unlike the generic profile re-diagnosis (which fans out the
+    whole profile), this probe aims ONE bounded read turn at the single condition
+    the executed step declared, so a post-condition the generic diagnosis does not
+    surface is still gathered. It names no mutating action and proposes nothing —
+    it only observes, and it is composed from the step's *declared* fields
+    (``intent``/``tool_name``/``expected_postcondition``), never from model-authored
+    plan prose.
+    """
+    action = step.tool_name or "the step's declared action"
+    return (
+        "You are a read-only diagnostician confirming the effect of ONE executed "
+        "remediation step. You may only read; you mutate nothing, propose nothing, "
+        "and dispatch nothing.\n"
+        f"Overall goal: {goal}\n"
+        f"Executed step {step.step_index}: {step.intent}\n"
+        f"Action taken: {action}\n"
+        f"Declared post-condition to confirm: {step.expected_postcondition}\n"
+        "Use only read-tier tools to gather the specific evidence that confirms or "
+        "contradicts that post-condition right now. Report exactly what you observed "
+        "(concrete states, counts, statuses). If you cannot observe it, say so "
+        "plainly rather than guessing."
+    )
+
+
+async def observe_step_postcondition(
+    kernel,
+    *,
+    goal: str,
+    step: RemediationStep,
+    session_id: str,
+    user_name: str,
+    bearer_token: str | None,
+    model_id: str | None = None,
+) -> str:
+    """One bounded read-only postcondition-scoped probe (SPEC-082 R-1).
+
+    A single ``diagnostician`` turn over ``{session_id}::orch::postcheck::probe``
+    aimed at ``step.expected_postcondition``, riding the SAME delegated token and
+    the existing ``reply_text(..., read_only=True)`` seam, so it inherits every
+    bounded / no-dispatch / no-park / role-process-local property of the diagnosis
+    fan-out (ADR-0011/ADR-0017). Returns the probe's evidence text, or ``""`` on
+    any error/empty result so the caller falls back to grading the generic
+    re-diagnosis alone — a probe failure never widens authority and never crashes
+    the chain (R-1.4).
+    """
+    probe_session = f"{session_id}::orch::postcheck::probe"
+    LOGGER.info(
+        "postcondition probe starting",
+        extra={"session_id": session_id, "step_index": step.step_index},
+    )
+    try:
+        with agent_role_scope(AgentRole.DIAGNOSTICIAN):
+            reply = await kernel.reply_text(
+                message=_postcondition_probe_prompt(goal, step),
+                session_id=probe_session,
+                user_name=user_name,
+                bearer_token=bearer_token,
+                model_id=model_id,
+                read_only=True,
+            )
+    except Exception:
+        LOGGER.warning(
+            "postcondition probe unavailable; grading the generic diagnosis alone",
+            extra={"session_id": session_id, "step_index": step.step_index},
+            exc_info=True,
+        )
+        return ""
+    content, _structured = reply
+    evidence = content.strip() if isinstance(content, str) else ""
+    # SPEC-082 R-4: structured probe result log. Only the evidence LENGTH is
+    # logged (never the text) so a probe that surfaces a secret cannot leak it
+    # into logs; ``probe_contributed`` records whether it will be graded.
+    LOGGER.info(
+        "postcondition probe completed",
+        extra={
+            "session_id": session_id,
+            "step_index": step.step_index,
+            "evidence_chars": len(evidence),
+            "probe_contributed": bool(evidence),
+        },
+    )
+    return evidence
 
 
 @dataclass(frozen=True)
@@ -1632,14 +1727,59 @@ async def _chain_next_plan_step(
             bearer_token=bearer_token,
             model_id=model_id,
         )
+        # SPEC-082 R-1/R-3: when the postcondition probe is enabled and the
+        # shared orchestration budget still has room after the generic
+        # re-diagnosis, gather one extra read-only probe scoped to the executed
+        # step's declared post-condition and grade the verdict over both. A
+        # disabled flag, an exhausted budget, or any probe failure falls back to
+        # the generic diagnosis alone (v0.63.0 behavior); the probe never widens
+        # authority and never stages a step.
+        graded_diagnosis = re_diagnosis.diagnosis
+        probe_contributed = False
+        if (
+            kernel.settings.remediation_postcheck_probe_enabled
+            and re_diagnosis.steps_used < re_diagnosis.budget
+        ):
+            probe_evidence = await observe_step_postcondition(
+                kernel,
+                goal=active.goal,
+                step=executed_step,
+                session_id=session_id,
+                user_name=user_name,
+                bearer_token=bearer_token,
+                model_id=model_id,
+            )
+            if probe_evidence:
+                probe_contributed = True
+                graded_diagnosis = (
+                    f"{re_diagnosis.diagnosis}\n\n"
+                    f"Post-condition probe evidence:\n{probe_evidence}"
+                )
         check = await verify_step_postcondition(
             kernel,
-            diagnosis=re_diagnosis.diagnosis,
+            diagnosis=graded_diagnosis,
             step=executed_step,
             session_id=session_id,
             user_name=user_name,
             bearer_token=bearer_token,
             model_id=model_id,
+        )
+        # SPEC-082 R-4: record the post-execution verdict and whether the targeted
+        # probe contributed evidence to it. This rides the SAME closed audit
+        # vocabulary as the diagnosis fan-out (chat_completed + a free-form
+        # ``phase`` detail) — no new event_type — and a not-met verdict audits as
+        # ``error`` so the fail-closed signal is durable. Emitted inside the
+        # plan_step_scope so plan_audit_details() attributes it to step k.
+        _emit_plan_audit(
+            kernel, "chat_completed", session_id, user_name,
+            {
+                "phase": "post_execution_verification",
+                "step_index": k,
+                "met": check.met,
+                "evidence": check.evidence,
+                "probe_contributed": probe_contributed,
+            },
+            outcome="success" if check.met else "error",
         )
     if (PLAN_REGISTRY.get(session_id) is not active
             or active.parked_step_index != k

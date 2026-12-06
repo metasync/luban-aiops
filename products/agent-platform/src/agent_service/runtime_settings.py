@@ -403,6 +403,16 @@ class RuntimeSettings:
     # single-proposal remediation path stays byte-identical.
     remediation_plan_max_steps: int = 3
     remediation_plan_freeform_enabled: bool = False
+    # SPEC-082 R-1/R-3: when enabled, the R-2 step-chain seam gathers ONE extra
+    # bounded read-only ``diagnostician`` probe scoped to the just-executed step's
+    # declared post-condition and grades the verdict over it *in addition to* the
+    # generic profile re-diagnosis, so a post-condition the generic fan-out does
+    # not surface no longer fails closed spuriously. The probe is drawn from the
+    # shared ``AGENT_ORCHESTRATION_MAX_STEPS`` budget (no new step knob) and is
+    # skipped when that budget is already spent. Defaults **off** in the base
+    # overlay (on in dev-k8s, the SPEC-072 flag-transparency posture); off falls
+    # back to the v0.63.0 generic-only verdict, so the seam stays byte-identical.
+    remediation_postcheck_probe_enabled: bool = False
 
     @staticmethod
     def default_provider_options(provider: RuntimeProvider) -> RuntimeProviderOptions:
@@ -792,6 +802,9 @@ class RuntimeSettings:
             ),
             remediation_plan_freeform_enabled=(
                 _optional_bool("AGENT_REMEDIATION_PLAN_FREEFORM_ENABLED") or False
+            ),
+            remediation_postcheck_probe_enabled=(
+                _optional_bool("AGENT_REMEDIATION_POSTCHECK_PROBE_ENABLED") or False
             ),
         )
 
