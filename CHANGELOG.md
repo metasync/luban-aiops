@@ -47,9 +47,10 @@ reads only, dispatches nothing, and never widens authority.
   Structured probe start/result/fallback logs are emitted (the result log records
   only the evidence *length*, never its text, so a probe that surfaces a secret
   cannot leak it into logs). Bundled **Option-C**: the R-1 free-form guardrail's
-  stable refusal `code` (e.g. `tool_not_admitted`) is now WARNING-logged with the
-  `session_id` at the `routes.py` 422 boundary, so a refused plan is diagnosable
-  without re-spending a billable call.
+  stable refusal `code` (e.g. `tool_not_admitted`) is WARNING-logged with the
+  `session_id` and `request_id` at the `routes.py` 422 boundary, rendered into the
+  log **message** (not a dropped `LogRecord` extra) so a refused plan is
+  diagnosable without re-spending a billable call.
 
 ### Changed
 
@@ -61,13 +62,24 @@ reads only, dispatches nothing, and never widens authority.
 ### Fixed
 
 - **Conversational-remediation live-check stageable prompt (SPEC-082 R-5).** The
-  `STAGEABLE_MESSAGE` in `conversational-remediation-livecheck.sh` embedded an
-  "inspect first / report pod health" preamble that led the model to compose a
-  non-admitted leading read step, which the R-1 guardrail correctly rejected
-  (`tool_not_admitted`, observed as three HTTP 422 refusals at v0.63.0), so the
-  live-check could not demonstrate a clean tier-2 park. The prompt now requests
-  exactly one admitted mutating action (a single `k8s.delete_pod`); park-and-deny
-  behavior and safe cleanup are unchanged.
+  `STAGEABLE_MESSAGE` in `conversational-remediation-livecheck.sh` was tightened to
+  request exactly one admitted mutating action (a single `k8s.delete_pod`),
+  dropping the earlier "inspect first / report pod health" preamble; park-and-deny
+  behavior and safe cleanup are unchanged. This is a best-effort prompt tightening
+  only — it does **not** make the acceptance leg exercise the tier-2 free-form
+  path. The free-form elicitation turn is read-only by construction, so it can
+  still compose a non-admitted read step that the mutating-only admission refuses
+  whole-plan (`tool_not_admitted`, a bounded 422) — expected SPEC-081 R-1
+  fail-closed behavior, out of SPEC-082's R-2 scope. As at v0.63.0, the live
+  delivery gate therefore runs the deterministic **tier-3 declared-step** path with
+  the free-form knob **off** (the shipped default).
+- **Option-C refusal-log rendering (SPEC-082 R-4, delivery follow-up).** The
+  initial Option-C WARNING carried the refusal `code` in a `LogRecord` extra, which
+  `configure_logging()`'s `basicConfig` default formatter drops — so it was not
+  visible in the deployed logs it was meant to be diagnosable in. Corrected to
+  render `code` / `session_id` / `request_id` in the log **message** (printf-style,
+  matching the codebase's WARNING convention); the unit test now asserts on the
+  rendered `getMessage()`.
 
 ## 0.63.0 — 2026-12-05
 

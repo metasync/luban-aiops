@@ -1,13 +1,38 @@
 # SPEC-082: Postcondition-Targeted Step Verification
 
-Status:        approved
+Status:        delivered
 Owner:         chi
 Created:       2026-12-06
 Approved:      2026-12-06
+Delivered:     2026-12-06 as v0.64.0 (tag on the gate-validated `aa0aca0e`)
 Release slice: v0.64.0 (next minor after v0.63.0; pinned at approval)
 Depends on:    SPEC-081 (multi-step remediation plans; the R-2 verification seam),
                ADR-0011 (composition carries no authority),
                ADR-0017 (bounded read-only multi-agent orchestration)
+
+> **Delivered 2026-12-06 as v0.64.0.** The delivery gate closed: root `make
+> verify` green, the L3 deep security review clean (0 findings), and the
+> real-cluster live acceptance **PASSED** — the read-only pre-flight (401/401)
+> plus the gated billable one-turn park-and-deny, run with the free-form knob
+> **off** (`AGENT_REMEDIATION_PLAN_FREEFORM_ENABLED=false`, the shipped default)
+> so the turn is deterministic on the **tier-3 declared-step** path exactly as at
+> v0.63.0 (`PARK_PROOF` `mutation_calls=1`; approver 403 naming `remediate:stage`;
+> diagnosis-only 4xx; `chat_completed` audited; **zero** execution across the
+> session family; `CLEANUP_PROOF disposed_without_approval=true deleted=true`).
+> Tagged on the gate-validated artifact `aa0aca0e`; a same-day delivery follow-up
+> carries the Option-C log-rendering fix and the record corrections.
+>
+> **R-5 accuracy note.** The Summary below describes R-5 as making the live-check
+> "demonstrate a clean tier-2 park," and **R-5 acceptance criterion 2** (below)
+> required the `DRIVE_TURN=1` leg to run *with freeform enabled* and validate a
+> *tier-2* plan (HTTP 200 park). That criterion was **not met** and is corrected
+> here: the free-form elicitation turn is read-only by construction, so the tier-2
+> path can still compose a non-admitted read step and fail closed
+> (`tool_not_admitted`, a bounded 422) — expected SPEC-081 R-1 behavior, out of
+> R-2 scope and not achievable by a prompt reword alone. R-5's reword is a
+> best-effort prompt tightening; criteria 1 (reword) and 3 (never executes a real
+> mutation) are met, and the acceptance leg validates the tier-3 declared-step path
+> (free-form off), as at v0.63.0.
 
 ## Summary
 

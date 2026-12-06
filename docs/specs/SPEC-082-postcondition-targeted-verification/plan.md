@@ -2,6 +2,17 @@
 
 > APPROVED 2026-12-06 — binding. Implements SPEC-082 (target v0.64.0).
 > Commit, push, deploy, and version-bump remain separate gates.
+>
+> **DELIVERY CORRECTION (2026-12-06, v0.64.0).** The R-5 references below to a
+> "clean tier-2 park" / `DRIVE_TURN=1` park-and-deny demonstration (Sequencing step
+> 3, Test strategy, and the R-5 section) were **not** achieved and are corrected in
+> spec.md's R-5 accuracy note. The free-form elicitation turn is read-only by
+> construction, so with freeform enabled the tier-2 plan can still compose a
+> non-admitted read step and fail closed (`tool_not_admitted`, bounded 422 —
+> expected SPEC-081 R-1 behavior). R-5's reword is best-effort prompt tightening;
+> the gated billable leg closed on the **tier-3 declared-step** path with the
+> free-form knob off (as at v0.63.0). R-5 acceptance criterion 2 (tier-2 validates
+> with freeform enabled) is recorded as NOT met in tasks.md.
 
 This plan makes the SPEC-081 R-2 between-step verification seam postcondition-
 targeted (Variant A), keeps plans mutating-only, bundles the Option-C refusal-code

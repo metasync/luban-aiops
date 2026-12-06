@@ -454,14 +454,17 @@ async def chat(
             # refused plan is a clean client answer, never an uncaught 500.
             # SPEC-082 R-4 (Option C): log the machine-readable refusal code at
             # this boundary so a refused free-form plan is observable in logs
-            # without widening the client-facing 422 detail.
+            # without widening the client-facing 422 detail. The code rides the
+            # message (printf-style), not extra=: configure_logging() installs
+            # basicConfig's default formatter, which renders only the message and
+            # drops LogRecord extras, so an extra-only refusal_code is invisible
+            # in the very logs this boundary is meant to make it observable in.
             LOGGER.warning(
-                "free-form remediation plan refused",
-                extra={
-                    "session_id": session.session_id,
-                    "request_id": request_id,
-                    "refusal_code": exc.code,
-                },
+                "free-form remediation plan refused: code=%s session_id=%s "
+                "request_id=%s",
+                exc.code,
+                session.session_id,
+                request_id,
             )
             raise HTTPException(
                 status_code=422,

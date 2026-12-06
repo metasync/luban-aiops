@@ -66,23 +66,39 @@ read-only billable turn per executed plan step, and only on the resume/chain pat
   records only the evidence **length** (`evidence_chars`), never its text, so a
   probe that surfaces a secret cannot leak it into logs.
 - Bundled **Option-C**: when the R-1 free-form guardrail refuses a plan
-  (`FreeFormStepRejected`), the agent-service now WARNING-logs the stable refusal
-  `code` (e.g. `tool_not_admitted`) with the `session_id` at the `routes.py` 422
-  boundary, so a refusal is diagnosable **without re-spending a billable call**.
+  (`FreeFormStepRejected`), the agent-service WARNING-logs the stable refusal
+  `code` (e.g. `tool_not_admitted`) with the `session_id` and `request_id` at the
+  `routes.py` 422 boundary, so a refusal is diagnosable **without re-spending a
+  billable call**. The code rides the log **message** (printf-style), not a
+  `LogRecord` extra — `configure_logging()` installs `basicConfig`'s default
+  formatter, which renders only the message and drops extras, so an earlier
+  extra-only form of this log was invisible in the deployed logs; the delivery
+  follow-up corrects it and asserts on the rendered message in the unit test.
 
 ## Live-check stageable prompt fix (R-5)
 
-While validating v0.63.0, the `conversational-remediation-livecheck` stageable
-prompt was found to embed an "inspect first / report pod health" preamble that led
-the model to compose a **leading read step**, which the R-1 guardrail correctly
-rejected (`tool_not_admitted`, observed as three HTTP 422 refusals) — so the
-live-check could not demonstrate a clean tier-2 park. Because this release already
-touches the remediation-plan seam and its acceptance live-check, the operator folded
-the prompt correction into scope. The `STAGEABLE_MESSAGE` now requests **exactly
-one** admitted mutating action (a single `k8s.delete_pod` of the degraded sample-app
-pod) with an explicit "no separate inspect/list/report step" instruction; the
+The `conversational-remediation-livecheck` `STAGEABLE_MESSAGE` was tightened to
+request **exactly one** admitted mutating action (a single `k8s.delete_pod` of the
+degraded sample-app pod) with an explicit "no separate inspect/list/report step"
+instruction, dropping the earlier "inspect first / report pod health" preamble; the
 park-and-deny behavior and safe cleanup are unchanged, and the leg still never
 approves or executes a real mutation.
+
+**Delivery correction.** This reword is a best-effort prompt tightening only. It
+does **not** make the live acceptance leg exercise the tier-2 free-form path, and
+the original framing of this section (that it would "demonstrate a clean tier-2
+park") was inaccurate. The free-form elicitation turn is **read-only by
+construction** — it excludes the mutating toolkit — so regardless of prompt wording
+the model can still compose a non-admitted read step, and the mutating-only
+`_resolve_admitted_tools` admission then refuses the **whole** plan with
+`tool_not_admitted` (a bounded 422). That refusal is **expected** SPEC-081 R-1
+fail-closed behavior (v0.63.0's release note documents it), not a defect this
+release removes, and R-2 explicitly kept the admission / plan-synthesis pipeline
+out of SPEC-082's scope. Accordingly — **exactly as at v0.63.0** — the live
+delivery gate runs with the free-form knob **off** (the shipped default), proving
+the park / zero-dispatch / deny ceiling deterministically on the **tier-3
+declared-step** path; the tier-2 free-form ceiling stays proven by the mocked leg
+in `make verify`.
 
 ## Contract and schema impact
 
@@ -118,19 +134,39 @@ Development verification is complete and green:
   error/empty → fallback; contradiction → fail closed; budget-exhausted → skip;
   no dispatch; flag-off == v0.63.0; the `post_execution_verification` audit
   records `met`/`evidence`/`probe_contributed`; the structured probe logs fire
-  (result log carries length, never text); and the Option-C refusal code is logged.
+  (result log carries length, never text); and the Option-C refusal code is
+  rendered in the WARNING **message** (asserted on the record's `getMessage()` —
+  what survives the deployed formatter, not a dropped extra).
 
 The real-cluster live acceptance — the read-only pre-flight plus the gated,
-billable one-turn park-and-deny proof that exercises the reworded R-5 prompt —
-runs against the deployed v0.64.0 cluster as the delivery gate; its result is
-recorded below once executed.
+billable one-turn park-and-deny proof — ran against the deployed v0.64.0 cluster
+(image `0.64.0-dev-k8s-aa0aca0e`) as the delivery gate.
 
 ### Live acceptance (delivery gate)
 
-_Pending_ — the gated billable `DRIVE_TURN=1` leg runs only with explicit
-operator go-ahead against the deployed v0.64.0 dev cluster. The reworded R-5
-prompt is expected to validate the tier-2 plan, park a confirmation card (HTTP
-200), and be denied cleanly with zero dispatch and safe cleanup, exactly as
-before; the R-1 probe itself is proven by the unit tests above (the live-check
-never approves/executes a real mutation, so it does not itself exercise the
-probe).
+**Passed** against the deployed v0.64.0 dev cluster, with no live mutation
+dispatched:
+
+- **Read-only pre-flight** — the intent-carrying chat entry is deployed and gated
+  on both tiers (agent `POST /api/v2/chat` → 401, gateway `POST /api/v1/chat` →
+  401); no model call.
+- **Billable one-turn park-and-deny** — run with the free-form knob **off**
+  (`AGENT_REMEDIATION_PLAN_FREEFORM_ENABLED=false`, the shipped default) so the
+  turn is deterministic on the **tier-3 declared-step** path, mirroring v0.63.0:
+  an approver token holding `chat` but not `remediate:stage` was denied **403**
+  naming the staging widening (R-3/R-5); the diagnosis-only `servicenow-incident`
+  profile failed closed **4xx** (R-2); and one authorized `k8s-pod-degradation`
+  turn (`LUBAN_CONVERSATIONAL_REMEDIATION_DRIVE_PAID_TURN=1`) completed, was
+  audited as `chat_completed`, and requested **zero** execution across the whole
+  session family — the proposal **parked** for a distinct human (`PARK_PROOF`:
+  session `ses-03240fd8…`, `confirm_id ae9e28ec…`, `mutation_calls=1`) with no
+  auto-approval, then the throwaway proposal was denied and its session deleted
+  (`CLEANUP_PROOF`: `disposed_without_approval=true deleted=true`).
+
+The postcondition probe (R-1) is **not** exercised by this leg — it fires only on
+the resume/chain path after an approved step executes, and the live-check never
+approves or executes a real mutation. The probe is proven by the unit tests above
+and the mocked scenario legs in `make verify`, as is the tier-2 free-form ceiling
+(park → zero dispatch → re-diagnose → park); a free-form step that violates the
+R-1 guardrail fails closed as a bounded **422** (`tool_not_admitted`), which the
+Option-C log now renders diagnosably.

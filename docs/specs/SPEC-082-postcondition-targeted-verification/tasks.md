@@ -44,24 +44,57 @@
       "inspect / report pod health" preamble).
 - [x] Park-and-deny behavior and safe cleanup unchanged; the leg still never
       approves/executes a real mutation.
-- [ ] `DRIVE_TURN=1` leg parks (HTTP 200) and denies cleanly on a healthy cluster
-      (gated billable; run only with explicit go-ahead).
+- [x] `LUBAN_CONVERSATIONAL_REMEDIATION_DRIVE_PAID_TURN=1` leg parks (HTTP 200)
+      and denies cleanly — PASSED 2026-12-06 on the tier-3 declared-step path with
+      the free-form knob off (as at v0.63.0); zero dispatch, safe cleanup.
 
 ## Delivery Gate
 
-- [ ] R-1..R-5 acceptance criteria met.
+- [x] R-1..R-4 acceptance criteria met (postcondition-scoped probe, plan/HITL
+      contract unchanged, shared budget + flag, observability incl. the Option-C
+      refusal-code log now rendered in the message string).
+- [~] R-5 acceptance: criteria 1 (reword `STAGEABLE_MESSAGE`) and 3 (never
+      approves/executes a real mutation) met. **Criterion 2 NOT met** — it required
+      the `DRIVE_TURN=1` leg to run *with freeform enabled* and validate a *tier-2*
+      plan (HTTP 200 park). That is not achievable within R-2 scope: the free-form
+      elicitation turn is read-only by construction, so the model can still compose
+      a non-admitted read step and the mutating-only admission refuses the whole
+      plan (`tool_not_admitted`, a bounded 422 — expected SPEC-081 R-1 behavior).
+      The delivery gate therefore closed on the **tier-3 declared-step** path with
+      the free-form knob off, exactly as at v0.63.0.
 - [x] Unit tests green (probe combines; error→fallback; contradiction→fail closed;
       budget→skip; no dispatch; flag-off == v0.63.0; Option-C log fires).
 - [x] Existing R-2 chain regression tests stay green.
 - [x] Full `make verify` green.
 - [x] `make conversational-remediation-livecheck` mocked legs green.
-- [ ] Version bump → commit → L3 scan offer → push → deploy → gated billable
-      live-check (each a separate gate, explicit go-ahead).
-- [ ] Post-delivery: flip spec status to `delivered`, update `docs/specs/README.md`
-      and the delivery-roadmap.
+- [x] Version bump → commit → L3 scan offer (0 findings) → push → deploy → gated
+      billable live-check (PASSED) — all executed 2026-12-06.
+- [x] Post-delivery: flipped spec status to `delivered`, updated
+      `docs/specs/README.md` and the delivery-roadmap.
 
 ## Changelog
 
+- 2026-12-06: **Delivered as v0.64.0.** Delivery gate closed — root `make verify`
+  green, L3 deep security review clean (0 findings), and the real-cluster live
+  acceptance **PASSED**: the read-only pre-flight (401/401) plus the gated billable
+  one-turn park-and-deny, run with `AGENT_REMEDIATION_PLAN_FREEFORM_ENABLED=false`
+  (the shipped default) so the turn is deterministic on the **tier-3 declared-step**
+  path exactly as at v0.63.0 (`PARK_PROOF` session `ses-03240fd8…` / `confirm_id
+  ae9e28ec…` / `mutation_calls=1`; approver 403 naming `remediate:stage`;
+  diagnosis-only 4xx; `chat_completed` audited; **zero** execution across the
+  session family; `CLEANUP_PROOF disposed_without_approval=true deleted=true`).
+  Tagged on the gate-validated artifact `aa0aca0e`; spec flipped to `delivered`,
+  `docs/specs/README.md` + the delivery-roadmap updated. **Corrections in the
+  same-day delivery follow-up:** (1) **Option-C defect fixed** — the refusal `code`
+  was logged in a `LogRecord` extra that `configure_logging()`'s `basicConfig`
+  default formatter drops, so it was invisible in deployed logs; it now renders in
+  the WARNING **message** (printf-style) and the unit test asserts on `getMessage()`
+  (`test_conversational_remediation.py` 85 green). (2) **R-5 record corrected** —
+  the reword is a best-effort prompt tightening that does **not** make the
+  acceptance leg exercise tier-2; the read-only free-form elicitation can still
+  compose a non-admitted read step and fail closed (`tool_not_admitted`, bounded
+  422), expected SPEC-081 R-1 behavior out of R-2 scope. The release note /
+  CHANGELOG / spec / README now state this accurately.
 - 2026-12-06: Implemented R-1..R-5 (Stages A/B/C). Probe seam
   (`observe_step_postcondition` + `_postcondition_probe_prompt`) wired into
   `_chain_next_plan_step`, flag-gated by `AGENT_REMEDIATION_POSTCHECK_PROBE_ENABLED`

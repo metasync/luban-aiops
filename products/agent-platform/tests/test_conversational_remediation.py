@@ -612,11 +612,16 @@ class TestChatRouteBranch:
         assert CONFIRMATION_REGISTRY.peek_parked(session_id) is None
         # SPEC-082 R-4 (Option C): the machine-readable refusal code is logged at
         # the 422 boundary so a refused free-form plan is observable server-side.
+        # It must ride the RENDERED message, not a LogRecord extra: the deployed
+        # root formatter is basicConfig's default, which drops extras, so an
+        # extra-only refusal_code would be invisible in production logs. Assert on
+        # getMessage() to prove the code and session survive formatting.
         refusals = [r for r in caplog.records
-                    if r.getMessage() == "free-form remediation plan refused"]
+                    if r.getMessage().startswith("free-form remediation plan refused")]
         assert len(refusals) == 1
-        assert refusals[0].refusal_code == "tool_not_admitted"
-        assert refusals[0].session_id == session_id
+        rendered = refusals[0].getMessage()
+        assert "code=tool_not_admitted" in rendered
+        assert session_id in rendered
 
 
 class TestChatStreamRouteBranch:
