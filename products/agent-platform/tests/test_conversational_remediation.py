@@ -2005,14 +2005,18 @@ class TestObserveStepPostcondition:
         assert kernel.dispatches == []
         # SPEC-082 R-4: structured start/result logs fire, and the result log
         # records only the evidence LENGTH (never the text) so a probe that
-        # surfaces a secret cannot leak it into logs.
+        # surfaces a secret cannot leak it into logs. The fields ride the RENDERED
+        # message, not a LogRecord extra: the deployed root formatter is
+        # basicConfig's default, which drops extras (the same trap the Option-C
+        # refusal log was corrected for), so assert on getMessage() to prove the
+        # length and contributed flag actually survive formatting.
         msgs = [r.getMessage() for r in caplog.records]
-        assert "postcondition probe starting" in msgs
-        completed = [r for r in caplog.records
-                     if r.getMessage() == "postcondition probe completed"]
+        assert any(m.startswith("postcondition probe starting") for m in msgs)
+        completed = [m for m in msgs
+                     if m.startswith("postcondition probe completed")]
         assert len(completed) == 1
-        assert completed[0].probe_contributed is True
-        assert completed[0].evidence_chars == len(evidence)
+        assert f"evidence_chars={len(evidence)}" in completed[0]
+        assert "probe_contributed=True" in completed[0]
         assert evidence not in caplog.text
 
     def test_probe_error_returns_empty_and_never_raises(self, caplog):

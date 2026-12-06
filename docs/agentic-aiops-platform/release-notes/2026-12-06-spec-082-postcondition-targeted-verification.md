@@ -11,8 +11,12 @@ re-diagnosis, so a postcondition the profile does not happen to surface could fa
 closed *spuriously* — a successful action halted merely because the generic
 diagnosis did not mention it. This release makes the seam **postcondition-targeted**
 by adding a bounded, read-only, postcondition-scoped probe whose evidence is graded
-alongside the generic re-diagnosis. The change is additive and flag-gated; with the
-flag off (the shipped default) the deployed path is byte-identical to v0.63.0.
+alongside the generic re-diagnosis. The probe is additive and flag-gated: with the
+flag off (the shipped default) the plan-staging **verdict** is byte-identical to
+v0.63.0 (the generic-only grading path). R-4 observability — the
+`post_execution_verification` audit phase and the Option-C refusal log — is
+always-on and additive, so the audit/log stream gains those entries regardless of
+the flag.
 
 ## The gap it closes
 

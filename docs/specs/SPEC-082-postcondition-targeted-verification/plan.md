@@ -135,7 +135,10 @@ diagnosis yields `met=False` (OQ-4 resolved strict).
 - Option-C: in `routes.py`, where `FreeFormStepRejected` is caught (the
   `HTTPException(422, ...)` path), add a WARNING log carrying `exc.code` +
   `session_id` so a refusal is diagnosable without a billable re-run.
-- Probe observability: structured log on probe start/result/fallback (`log_fields`).
+- Probe observability: structured log on probe start/result/fallback. _Delivered
+  with the fields rendered in the log **message** (printf-style), not the sketched
+  `extra={"log_fields": ...}` — the deployed `basicConfig` default formatter drops
+  extras (see the delivery-correction note above)._
 
 ### R-5 — Live-check stageable prompt
 - Reword `STAGEABLE_MESSAGE` in

@@ -172,9 +172,14 @@ refusal.
    report pod health" preamble that led the model to compose a non-admitted read
    step (observed as three `HTTP 422 ... tool_not_admitted` live-check refusals at
    v0.63.0).
-2. WHEN the `DRIVE_TURN=1` leg runs against a healthy cluster with freeform enabled
-   THEN the tier-2 plan validates, a confirmation card parks (HTTP 200), and the
-   script denies it (no dispatch, safe cleanup) exactly as before.
+2. **(NOT met — see the R-5 accuracy note above.)** WHEN the `DRIVE_TURN=1` leg
+   runs against a healthy cluster with freeform enabled THEN the tier-2 plan
+   validates, a confirmation card parks (HTTP 200), and the script denies it (no
+   dispatch, safe cleanup) exactly as before. _Not achievable within R-2 scope: the
+   read-only free-form elicitation can still compose a non-admitted read step that
+   the mutating-only admission refuses whole-plan (`tool_not_admitted`, a bounded
+   422). The delivery gate closed on the tier-3 declared-step path with freeform
+   off, as at v0.63.0._
 3. The live-check still never approves/executes a real mutation, so it does not
    itself exercise the R-1 probe (proven by unit tests); R-5 only restores the
    park-and-deny demonstration.

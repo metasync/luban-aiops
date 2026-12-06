@@ -1540,9 +1540,15 @@ async def observe_step_postcondition(
     the chain (R-1.4).
     """
     probe_session = f"{session_id}::orch::postcheck::probe"
+    # SPEC-082 R-4: the probe's structured fields ride the log MESSAGE (printf-
+    # style), not extra=: configure_logging() installs basicConfig's default
+    # formatter, which renders only the message and drops LogRecord extras, so
+    # extra-only fields would be invisible in the very logs they are meant to be
+    # observable in (the same trap the Option-C refusal log was corrected for).
     LOGGER.info(
-        "postcondition probe starting",
-        extra={"session_id": session_id, "step_index": step.step_index},
+        "postcondition probe starting: session_id=%s step_index=%s",
+        session_id,
+        step.step_index,
     )
     try:
         with agent_role_scope(AgentRole.DIAGNOSTICIAN):
@@ -1556,8 +1562,10 @@ async def observe_step_postcondition(
             )
     except Exception:
         LOGGER.warning(
-            "postcondition probe unavailable; grading the generic diagnosis alone",
-            extra={"session_id": session_id, "step_index": step.step_index},
+            "postcondition probe unavailable; grading the generic diagnosis "
+            "alone: session_id=%s step_index=%s",
+            session_id,
+            step.step_index,
             exc_info=True,
         )
         return ""
@@ -1565,15 +1573,15 @@ async def observe_step_postcondition(
     evidence = content.strip() if isinstance(content, str) else ""
     # SPEC-082 R-4: structured probe result log. Only the evidence LENGTH is
     # logged (never the text) so a probe that surfaces a secret cannot leak it
-    # into logs; ``probe_contributed`` records whether it will be graded.
+    # into logs; ``probe_contributed`` records whether it will be graded. Both
+    # ride the rendered message (see the note above) so they survive formatting.
     LOGGER.info(
-        "postcondition probe completed",
-        extra={
-            "session_id": session_id,
-            "step_index": step.step_index,
-            "evidence_chars": len(evidence),
-            "probe_contributed": bool(evidence),
-        },
+        "postcondition probe completed: session_id=%s step_index=%s "
+        "evidence_chars=%d probe_contributed=%s",
+        session_id,
+        step.step_index,
+        len(evidence),
+        bool(evidence),
     )
     return evidence
 

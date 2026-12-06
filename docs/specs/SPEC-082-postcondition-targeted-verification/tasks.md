@@ -35,7 +35,9 @@
       `probe_contributed` flag (existing closed enum; no new `event_type`).
 - [x] Option-C: WARNING-log `FreeFormStepRejected.code` + `session_id` at the
       `routes.py` 422 path so refusals are diagnosable without a billable re-run.
-- [x] Structured probe logs (start / result / fallback) via `log_fields`.
+- [x] Structured probe logs (start / result / fallback) render their fields in the
+      log **message** (printf-style), not a dropped `LogRecord` extra — the
+      deployed `basicConfig` default formatter ignores extras (delivery follow-up).
 
 ## R-5 — Live-check stageable prompt
 
