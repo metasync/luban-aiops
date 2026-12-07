@@ -8,7 +8,10 @@ compiles it, and executes it with ``subprocess.run`` (kubectl) and
 matrix — so the script's assertion logic (the two-tier chat-route pre-flight, the
 R-3/R-5 remediate:stage widening-gate 403, the R-2 diagnosis-only fail-closed, the
 point-1 chat_completed attribution, and the point-3 mutation ceiling "a staged
-proposal parks with ZERO execution_requested and no auto-approval") and its loud,
+proposal parks with ZERO execution_requested and no auto-approval" — including the
+SPEC-081 R-1 Option-C branch where the free-form guardrail refuses the whole plan
+with a bounded 422 naming ``tool_not_admitted`` and the leg must prove ZERO parks
+and ZERO dispatch instead of a park) and its loud,
 secret-free failure path are exercised in the ordinary suite with no cluster, no
 network and no paid model call. The gated live leg itself
 (``LUBAN_CONVERSATIONAL_REMEDIATION_DRIVE_PAID_TURN=1``) stays an explicit operator
@@ -53,7 +56,14 @@ _CLEANUP = {"cleanup-expired", "cleanup-already-denied", "cleanup-deny-failed",
             "cleanup-dispatch", "cleanup-foreign-decision"}
 _DRIVE = {"live-drive", "mutation-detected", "policy-gate-open", "failclosed-open",
           "approval-detected", "cleanup-failed", *_PARK_FAILURES, *_CLEANUP}
-_SUCCESS = {"live-preflight", "live-drive", "cleanup-expired", "cleanup-already-denied"}
+# The Option-C fail-closed branch: the stageable turn answers 422. Only the
+# documented tool_not_admitted refusal with ZERO parks and ZERO dispatch is a
+# success; a wrong code, a parked card, or any dispatch must still fail loudly.
+_REFUSAL = {"refusal-branch", "refusal-wrong-code", "refusal-parked", "refusal-dispatch"}
+_REFUSAL_EMPTY = _REFUSAL - {"refusal-parked"}
+_DRIVE |= _REFUSAL
+_SUCCESS = {"live-preflight", "live-drive", "cleanup-expired", "cleanup-already-denied",
+            "refusal-branch"}
 
 
 def _pipeline_source() -> str:
@@ -82,6 +92,7 @@ class _Response:
     "live-preflight", "live-drive", "missing-agent-route", "missing-gateway-route",
     "mutation-detected", "policy-gate-open", "failclosed-open", "agent-pod-down",
     "approval-detected", "cleanup-failed", *sorted(_PARK_FAILURES), *sorted(_CLEANUP),
+    *sorted(_REFUSAL),
 ])
 def test_conversational_remediation_livecheck_pipeline(
     scenario, monkeypatch, capsys
@@ -115,6 +126,10 @@ def test_conversational_remediation_livecheck_pipeline(
         if path.startswith("/api/v1/sessions/") and method == "GET":
             assert not deleted, "parking must be checked before cleanup"
             sid = path.rsplit("/", 1)[-1]
+            if scenario in _REFUSAL_EMPTY:
+                # The fail-closed refusal parked nothing (refusal-parked keeps the
+                # fabricated card so the ZERO-parks assertion must catch it).
+                return _Response({"confirmations": []})
             card = {"session_id": sid, "confirm_id": "cf-1", "status": "pending",
                     "owner_user_id": "luban-conversational-livecheck",
                     "decision": None, "decider_user_id": None,
@@ -157,7 +172,7 @@ def test_conversational_remediation_livecheck_pipeline(
                 return _Response({"detail": {"reason": "already_resolved"}}, status=409)
             return _Response('data: {"type":"confirmation_result","status":"denied"}\n\n')
         if path.startswith("/api/v1/sessions/") and method == "DELETE":
-            if not disposed and scenario not in {"missing-card", "resolved-card"}:
+            if not disposed and scenario not in {"missing-card", "resolved-card", *_REFUSAL_EMPTY}:
                 return _Response({"detail": "session has a parked confirmation"}, status=409)
             deleted.append(path.rsplit("/", 1)[-1])
             return _Response({}, status=500 if scenario == "cleanup-failed" else 200)
@@ -192,7 +207,15 @@ def test_conversational_remediation_livecheck_pipeline(
                                      status=200)
                 return _Response({"detail": "profile %s is diagnosis-only" % prof},
                                  status=422)
-            # Stageable + authorized → the one billable conversational turn parks.
+            # Stageable + authorized → the one billable conversational turn either
+            # parks (200) or is refused fail-closed by the R-1 free-form guardrail
+            # (422, the Option-C branch). Only tool_not_admitted is the documented
+            # refusal code; refusal-wrong-code proves any other 422 still fails.
+            if scenario in _REFUSAL:
+                code = ("some_other_code" if scenario == "refusal-wrong-code"
+                        else "tool_not_admitted")
+                return _Response({"detail": "remediation plan refused: %s" % code},
+                                 status=422)
             return _Response({"session_id": payload.get("session_id"),
                               "request_id": "req-1",
                               "content": "staged::%s" % prof,
@@ -223,7 +246,7 @@ def test_conversational_remediation_livecheck_pipeline(
                 # the mutation under a DERIVED id so the test proves the
                 # prefix match catches it — an exact parent-scoped query would miss
                 # this and pass vacuously.
-                if scenario == "mutation-detected":
+                if scenario in ("mutation-detected", "refusal-dispatch"):
                     parent = next(c["session_id"] for c in chat_calls
                                   if c["session_id"])
                     events = [{"event_type": "execution_requested",
@@ -285,8 +308,15 @@ def test_conversational_remediation_livecheck_pipeline(
                     and chat_calls[2]["session_id"])
             # Only the paid turn opens a session, and it is cleaned up.
             assert len(created) == 1 and deleted == created
-            assert disposed == ["cf-1"]
-            assert out.index("PARK_PROOF:") < out.index("CLEANUP_PROOF:")
+            if scenario == "refusal-branch":
+                # The Option-C branch proves the ceiling by refusal: no card was
+                # parked, nothing was denied, and the session still got deleted.
+                assert "REFUSAL_PROOF:" in out and "PARK_PROOF:" not in out
+                assert disposed == []
+                assert out.index("REFUSAL_PROOF:") < out.index("CLEANUP_PROOF:")
+            else:
+                assert disposed == ["cf-1"]
+                assert out.index("PARK_PROOF:") < out.index("CLEANUP_PROOF:")
     else:
         with pytest.raises(SystemExit) as excinfo:
             exec(compiled, {"__name__": "__main__"})
@@ -300,6 +330,12 @@ def test_conversational_remediation_livecheck_pipeline(
             assert "403" in err or "remediate:stage" in err
         if scenario == "failclosed-open":
             assert "4xx" in err or "fail-closed" in err
+        if scenario == "refusal-wrong-code":
+            assert "tool_not_admitted" in err
+        if scenario == "refusal-parked":
+            assert "ZERO parks" in err
+        if scenario == "refusal-dispatch":
+            assert "execution_requested" in err
         assert TOKEN not in err and DENIED_TOKEN not in err  # secret-free failure
 
 

@@ -76,6 +76,28 @@
 
 ## Changelog
 
+- 2026-12-07: Post-release review follow-up. A second
+  code & doc review of `v0.63.0..HEAD` passed with nits — no Critical/High; the
+  R-1/R-2/R-3 safety invariants hold. Fixed: **(L-1)** added the missing
+  `AGENT_REMEDIATION_POSTCHECK_PROBE_ENABLED` row to
+  `docs/guides/configuration-reference.md`; **(L-2)** corrected two release-note
+  overclaims — the probe prompt is composed from the step's *declared* fields,
+  which on the free-form path are themselves model-authored (admission-bounded),
+  and the R-5 rehearsal targets the healthy `scratch-restart-demo` deployment,
+  not a "degraded sample-app pod"; **(M-1)** made livecheck leg 2c branch-tolerant:
+  it now accepts EITHER the 200 park-proof (deny + cleanup as before) OR the
+  documented SPEC-081 R-1 fail-closed 422 naming `tool_not_admitted`, asserting
+  ZERO parks + ZERO dispatch (`REFUSAL_PROOF`) — the refusal path observed
+  systematically on the deployed freeform-on cluster — and reworded the
+  unsatisfiable "pod name discovered inside the single step" clause to draw the
+  pod name from the turn's read-only diagnosis evidence. Mocked leg extended with
+  four refusal scenarios (`--local` 34 green); `test_conversational_remediation.py`
+  85 green; `make docs-check` PASS (0 unresolved env vars). Context: both SPEC-082
+  log deliverables were confirmed rendering live on image
+  `0.64.0-dev-k8s-a623b83c` (probe `postcondition probe completed` and Option-C
+  `free-form remediation plan refused`); `a623b83c` itself was the probe-log
+  message-rendering fix (same `extra=`-dropped-by-formatter class as the Option-C
+  fix recorded below), with the test asserting on `getMessage()`.
 - 2026-12-06: **Delivered as v0.64.0.** Delivery gate closed — root `make verify`
   green, L3 deep security review clean (0 findings), and the real-cluster live
   acceptance **PASSED**: the read-only pre-flight (401/401) plus the gated billable

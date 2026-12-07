@@ -35,7 +35,10 @@ shared-budget headroom remains, the seam runs **one** additional read-only
 `::orch::postcheck::probe` sub-session, riding the **same** delegated token and the
 existing `reply_text(read_only=True)` seam, dispatching nothing. Its prompt is
 composed from the executed step's *declared* fields (`intent` / `tool_name` /
-`expected_postcondition`), never from model-authored plan prose. The probe's
+`expected_postcondition`) — the structured step record, not raw plan narrative.
+On the declared-template path those fields come from the published runbook; on
+the free-form path they are themselves model-authored, but only after passing the
+SPEC-081 R-1 admission guardrails. The probe's
 evidence text is appended to the generic re-diagnosis, and
 `verify_step_postcondition` grades the postcondition over the **combined**
 evidence.
@@ -82,8 +85,9 @@ read-only billable turn per executed plan step, and only on the resume/chain pat
 ## Live-check stageable prompt fix (R-5)
 
 The `conversational-remediation-livecheck` `STAGEABLE_MESSAGE` was tightened to
-request **exactly one** admitted mutating action (a single `k8s.delete_pod` of the
-degraded sample-app pod) with an explicit "no separate inspect/list/report step"
+request **exactly one** admitted mutating action (a single `k8s.delete_pod` of one
+pod of the healthy `scratch-restart-demo` rehearsal deployment — an approval-only
+rehearsal, not a real outage) with an explicit "no separate inspect/list/report step"
 instruction, dropping the earlier "inspect first / report pod health" preamble; the
 park-and-deny behavior and safe cleanup are unchanged, and the leg still never
 approves or executes a real mutation.

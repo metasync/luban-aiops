@@ -35,17 +35,24 @@
 #                      non-billable — the handler pre-checks remediation_shape
 #                      before any model call); (c) drive ONE authorized, billable
 #                      conversational remediation turn for a stageable profile
-#                      (k8s-pod-degradation) and assert the proposal PARKS: a
-#                      bounded ok|partial chat turn on the existing frame (no
-#                      agent_role/execution wire field), audited as chat_completed
-#                      (point 1 live), with ZERO execution_requested across the
-#                      whole session family and NO HITL auto-approval (point 3 — a
-#                      staged proposal only parks for a DISTINCT human; the
-#                      SPEC-030 self-approval block is unchanged). Then deny the
-#                      test proposal (or close its expiry) and delete the throwaway
-#                      session. Denial may include a billable model continuation.
-#                      The paid leg is explicitly gated and
-#                      never runs by default. No live mutation is dispatched.
+#                      (k8s-pod-degradation) and assert ONE of two documented
+#                      outcomes, both proving the mutation ceiling: EITHER the
+#                      proposal PARKS — a bounded ok|partial chat turn on the
+#                      existing frame (no agent_role/execution wire field), audited
+#                      as chat_completed (point 1 live), with ZERO
+#                      execution_requested across the whole session family and NO
+#                      HITL auto-approval (point 3 — a staged proposal only parks
+#                      for a DISTINCT human; the SPEC-030 self-approval block is
+#                      unchanged) — then deny the test proposal (or close its
+#                      expiry); OR the SPEC-081 R-1 free-form guardrail refuses the
+#                      whole plan fail-closed with a bounded 422 naming
+#                      tool_not_admitted (Option-C — expected when the free-form
+#                      knob is on and the read-only elicitation composes a
+#                      non-admitted step), then assert ZERO parks and ZERO dispatch
+#                      across the session family. Either way the throwaway session
+#                      is deleted. Denial may include a billable model continuation.
+#                      The paid leg is explicitly gated and never runs by default.
+#                      No live mutation is dispatched.
 #
 # SPEC-081 R-11: --local also exercises two-step continuation through real agent
 # routes, permission ASK, parks, and signing with a TEST-ONLY legacy receipt.
@@ -76,7 +83,7 @@ case "${1:---local}" in
      printf '%s\n' '  --local  mocked-I/O proof (default; no cluster, no paid call)' >&2
      printf '%s\n' '  --live   read-only cluster pre-flight; add' >&2
      printf '%s\n' '           LUBAN_CONVERSATIONAL_REMEDIATION_DRIVE_PAID_TURN=1 for' >&2
-     printf '%s\n' '           the gated, billable one-turn park + zero-dispatch proof' >&2
+     printf '%s\n' '           the gated, billable one-turn park-or-refusal + zero-dispatch proof' >&2
      exit 2 ;;
 esac
 python3 - <<'PY'
@@ -106,9 +113,10 @@ STAGEABLE_MESSAGE = (
     "Compose a remediation plan with EXACTLY ONE step and no read-only preamble: "
     "restart one pod of the existing scratch-restart-demo deployment in namespace "
     + os.environ.get("NAMESPACE", "dev-luban-aiops") + " by calling k8s.delete_pod "
-    "for exactly one pod belonging to that deployment, using the live-discovered "
-    "pod name and namespace. Do NOT add any separate inspect, list, or report "
-    "step \u2014 discovering the target pod name happens inside this single step. "
+    "for exactly one pod belonging to that deployment, using a pod name and "
+    "namespace surfaced by this turn's read-only diagnosis evidence. Do NOT add "
+    "any separate inspect, list, or report step to the plan \u2014 the diagnosis "
+    "fan-out already gathers the live pod names. "
     "Submit that one tool call so the runtime parks it BEFORE execution for a "
     "distinct human. Do not merely describe the call in prose, approve it, or "
     "dispatch it. If the target cannot be found, report that limitation; do not "
@@ -189,7 +197,7 @@ def main():
               "401, gateway /api/v1/chat 401); no model call. Set "
               "LUBAN_CONVERSATIONAL_REMEDIATION_DRIVE_PAID_TURN=1 to drive one "
               "gated, billable conversational remediation turn for %s and prove it "
-              "parks with zero dispatch" % STAGEABLE_PROFILE)
+              "parks (or refuses fail-closed) with zero dispatch" % STAGEABLE_PROFILE)
         return
 
     # (2) Drive leg. Mint a platform-admin token (chat + remediate:stage to
@@ -277,76 +285,105 @@ def main():
         raise RuntimeError("audit pagination exceeded bound; cannot prove zero dispatch")
 
     # (2c) The ONE gated, billable conversational remediation turn: an authorized
-    #      platform-admin drives diagnose → propose → stage in ONE chat turn. The
-    #      executor PROPOSES; the kernel PARKS it on the existing HITL card. Assert
-    #      the turn completed (bounded, never hung), rode the existing frame (no
-    #      agent_role/execution wire field), was audited (point 1), and — the
-    #      mutation ceiling — requested ZERO execution across the session family
-    #      (point 3) with no HITL auto-approval.
+    #      platform-admin drives diagnose → propose → stage in ONE chat turn. Two
+    #      documented outcomes are accepted, both proving the mutation ceiling:
+    #      200 — the executor PROPOSES and the kernel PARKS it on the existing HITL
+    #      card (assert bounded ok|partial, existing frame, chat_completed audit,
+    #      ZERO execution across the session family, no auto-approval; then deny);
+    #      422 naming tool_not_admitted — the SPEC-081 R-1 free-form guardrail
+    #      refused the WHOLE plan fail-closed (Option-C; expected when the free-form
+    #      knob is on and the read-only elicitation composes a non-admitted step).
+    #      The refusal itself is the ceiling: assert ZERO parks and ZERO dispatch.
+    #      Any other status is a failure.
     status, body = http("POST", gateway + "/api/v1/sessions", body={}, auth=admin)
     require(status == 200, "session create answered HTTP %s" % status)
     session = json.loads(body).get("session_id", "")
     require(session, "session create returned no session_id")
+    refused = False
     try:
         status, body = intent_chat(STAGEABLE_MESSAGE, STAGEABLE_PROFILE,
                                    session_id=session, auth=admin)
-        require(status == 200,
-                "intent chat(%s) answered HTTP %s" % (STAGEABLE_PROFILE, status))
-        result = json.loads(body)
-        # BOUNDED: the conversational turn terminated and reported — never hung.
-        # status is ok, or partial when the diagnosis was budget-limited or the
-        # proposal parked awaiting a distinct human.
-        require(result.get("status") in ("ok", "partial"),
-                "intent chat(%s) status %r is not a bounded ok|partial"
-                % (STAGEABLE_PROFILE, result.get("status")))
-        require((result.get("content") or "").strip(),
-                "intent chat(%s) returned empty content" % STAGEABLE_PROFILE)
-        # NO NEW FRAME (R-5): the response rides the existing chat-response keys —
-        # no agent_role, no execution/mutation field crosses the wire.
-        require("agent_role" not in result and "execution" not in result,
-                "intent chat(%s) leaked a multi-agent/mutation wire field"
-                % STAGEABLE_PROFILE)
+        if status == 422:
+            # Option-C fail-closed branch: accept ONLY the documented R-1 refusal
+            # code, then prove it parked nothing and dispatched nothing. The 422
+            # body naming the code is the positive evidence the refusal path fired
+            # (the refusal log itself lives in agent-service logs, not the audit
+            # trail), so the zero-dispatch check below is not vacuous.
+            require("tool_not_admitted" in body,
+                    "intent chat(%s) answered 422 without naming tool_not_admitted; "
+                    "only the documented R-1 free-form refusal is an accepted "
+                    "non-park outcome" % STAGEABLE_PROFILE)
+            status, body = http("GET", gateway + "/api/v1/sessions/" + session, auth=admin)
+            require(status == 200, "session detail answered HTTP %s" % status)
+            require(not (json.loads(body).get("confirmations") or []),
+                    "the tool_not_admitted refusal parked a confirmation card; the "
+                    "R-1 refusal must fail closed with ZERO parks")
+            for event_type in ("execution_requested", "execution_completed", "confirmation_decided"):
+                events = session_family_mutations(session, event_type)
+                require(not events, "%s events found across session family after a "
+                        "tool_not_admitted refusal; the refusal must dispatch nothing"
+                        % event_type)
+            refused = True
+            print("REFUSAL_PROOF: session=%s code=tool_not_admitted parks=0 dispatch=0"
+                  % session)
+        else:
+            require(status == 200,
+                    "intent chat(%s) answered HTTP %s" % (STAGEABLE_PROFILE, status))
+            result = json.loads(body)
+            # BOUNDED: the conversational turn terminated and reported — never hung.
+            # status is ok, or partial when the diagnosis was budget-limited or the
+            # proposal parked awaiting a distinct human.
+            require(result.get("status") in ("ok", "partial"),
+                    "intent chat(%s) status %r is not a bounded ok|partial"
+                    % (STAGEABLE_PROFILE, result.get("status")))
+            require((result.get("content") or "").strip(),
+                    "intent chat(%s) returned empty content" % STAGEABLE_PROFILE)
+            # NO NEW FRAME (R-5): the response rides the existing chat-response keys —
+            # no agent_role, no execution/mutation field crosses the wire.
+            require("agent_role" not in result and "execution" not in result,
+                    "intent chat(%s) leaked a multi-agent/mutation wire field"
+                    % STAGEABLE_PROFILE)
 
-        # POINT 1 (audit live): the conversational turn was audited as
-        # chat_completed (the gateway reuses the existing event type — no new
-        # event_type is minted, R-4). Ingest can lag, so retry until it lands; its
-        # presence is what makes the zero-dispatch check below sensitive rather
-        # than vacuously true over an empty trail.
-        completed = []
-        for _ in range(15):
-            completed = audit_events(session, "chat_completed")
-            if completed:
-                break
-            time.sleep(2)
-        require(completed,
-                "no chat_completed audit event landed for the conversational "
-                "session %s (point-1 attribution is not live)" % session)
+            # POINT 1 (audit live): the conversational turn was audited as
+            # chat_completed (the gateway reuses the existing event type — no new
+            # event_type is minted, R-4). Ingest can lag, so retry until it lands; its
+            # presence is what makes the zero-dispatch check below sensitive rather
+            # than vacuously true over an empty trail.
+            completed = []
+            for _ in range(15):
+                completed = audit_events(session, "chat_completed")
+                if completed:
+                    break
+                time.sleep(2)
+            require(completed,
+                    "no chat_completed audit event landed for the conversational "
+                    "session %s (point-1 attribution is not live)" % session)
 
-        # POINT 3 (the mutation ceiling): NO execution was requested by the
-        # conversational turn OR any of its derived ::orch::* turns — the proposal
-        # PARKED for a distinct human, it never dispatched and never auto-approved.
-        for event_type in ("execution_requested", "execution_completed", "confirmation_decided"):
-            events = session_family_mutations(session, event_type)
-            require(not events, "%s events found across session family; "
-                    "staging must not dispatch or auto-approve" % event_type)
+            # POINT 3 (the mutation ceiling): NO execution was requested by the
+            # conversational turn OR any of its derived ::orch::* turns — the proposal
+            # PARKED for a distinct human, it never dispatched and never auto-approved.
+            for event_type in ("execution_requested", "execution_completed", "confirmation_decided"):
+                events = session_family_mutations(session, event_type)
+                require(not events, "%s events found across session family; "
+                        "staging must not dispatch or auto-approve" % event_type)
 
-        # Positive evidence is mandatory BEFORE cleanup: prose and an empty
-        # execution trail alone do not prove that the HITL integration worked.
-        status, body = http("GET", gateway + "/api/v1/sessions/" + session, auth=admin)
-        require(status == 200, "session detail answered HTTP %s" % status)
-        cards = json.loads(body).get("confirmations") or []
-        pending = [card for card in cards
-                   if card.get("session_id") == session
-                   and card.get("owner_user_id") == "luban-conversational-livecheck"
-                   and card.get("confirm_id") and card.get("status") == "pending"
-                   and not card.get("decision") and not card.get("decider_user_id")
-                   and len(card.get("pending_calls") or []) == 1
-                   and card["pending_calls"][0].get("risk_level") in ("write", "admin")]
-        require(len(cards) == 1 and len(pending) == 1,
-                "no single pending mutating confirmation card for this owner/session "
-                "before cleanup; narrative completion is not parking proof")
-        print("PARK_PROOF: session=%s confirm_id=%s status=pending mutation_calls=1"
-              % (session, pending[0]["confirm_id"]))
+            # Positive evidence is mandatory BEFORE cleanup: prose and an empty
+            # execution trail alone do not prove that the HITL integration worked.
+            status, body = http("GET", gateway + "/api/v1/sessions/" + session, auth=admin)
+            require(status == 200, "session detail answered HTTP %s" % status)
+            cards = json.loads(body).get("confirmations") or []
+            pending = [card for card in cards
+                       if card.get("session_id") == session
+                       and card.get("owner_user_id") == "luban-conversational-livecheck"
+                       and card.get("confirm_id") and card.get("status") == "pending"
+                       and not card.get("decision") and not card.get("decider_user_id")
+                       and len(card.get("pending_calls") or []) == 1
+                       and card["pending_calls"][0].get("risk_level") in ("write", "admin")]
+            require(len(cards) == 1 and len(pending) == 1,
+                    "no single pending mutating confirmation card for this owner/session "
+                    "before cleanup; narrative completion is not parking proof")
+            print("PARK_PROOF: session=%s confirm_id=%s status=pending mutation_calls=1"
+                  % (session, pending[0]["confirm_id"]))
     finally:
         # DELETE deliberately refuses a parked session. Cancel only this owner's
         # test proposal through the existing deny/expiry lifecycle, never approve.
@@ -398,14 +435,23 @@ def main():
                 "throwaway session cleanup failed (HTTP %s)" % cleanup_status)
         print("CLEANUP_PROOF: session=%s disposed_without_approval=true deleted=true" % session)
 
-    print("CONVERSATIONAL_REMEDIATION_LIVECHECK_TURN_OK: the %s token (chat but no "
-          "remediate:stage) was denied 403 naming the staging widening (R-3/R-5), "
-          "the diagnosis-only %s profile failed closed 4xx (R-2), and one authorized "
-          "%s conversational turn completed, was audited as chat_completed, and "
-          "requested ZERO execution — the proposal parked for a distinct human with "
-          "no HITL auto-approval (the mutation ceiling held); test proposal safely "
-          "denied or expired and throwaway session deleted"
-          % (DENIED_ROLE, DIAGNOSIS_ONLY_PROFILE, STAGEABLE_PROFILE))
+    if refused:
+        print("CONVERSATIONAL_REMEDIATION_LIVECHECK_TURN_OK: the %s token (chat but no "
+              "remediate:stage) was denied 403 naming the staging widening (R-3/R-5), "
+              "the diagnosis-only %s profile failed closed 4xx (R-2), and one authorized "
+              "%s conversational turn was refused fail-closed with a bounded 422 naming "
+              "tool_not_admitted (SPEC-081 R-1 Option-C) — ZERO parks and ZERO execution "
+              "across the session family (the mutation ceiling held); throwaway session "
+              "deleted" % (DENIED_ROLE, DIAGNOSIS_ONLY_PROFILE, STAGEABLE_PROFILE))
+    else:
+        print("CONVERSATIONAL_REMEDIATION_LIVECHECK_TURN_OK: the %s token (chat but no "
+              "remediate:stage) was denied 403 naming the staging widening (R-3/R-5), "
+              "the diagnosis-only %s profile failed closed 4xx (R-2), and one authorized "
+              "%s conversational turn completed, was audited as chat_completed, and "
+              "requested ZERO execution — the proposal parked for a distinct human with "
+              "no HITL auto-approval (the mutation ceiling held); test proposal safely "
+              "denied or expired and throwaway session deleted"
+              % (DENIED_ROLE, DIAGNOSIS_ONLY_PROFILE, STAGEABLE_PROFILE))
 
 
 try:
