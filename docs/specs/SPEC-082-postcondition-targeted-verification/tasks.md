@@ -76,6 +76,17 @@
 
 ## Changelog
 
+- 2026-12-08: Follow-up review finding **L-3** addressed for the six SPEC-081
+  plan-chain lifecycle logs in `orchestration.py`: safe correlation fields now
+  render in printf-style messages and remain structured attributes for OTLP.
+  Both divergence branches log `evidence_chars`, never raw evidence, in either
+  surface; durable audit/card evidence is unchanged. Six regression cases failed
+  on the original missing-message-fields behavior and pass with the fix. The
+  full agent-platform suite passes (2200 tests + 32 subtests); mocked livecheck
+  34 passed; docs-check and version lockstep passed. Recorded under `Unreleased`,
+  with VERSION unchanged and no new live drive, release, or deployment.
+  Composition behavior is unchanged; the tier-2 usability investigation is a
+  separate workstream and is not part of this logging fix.
 - 2026-12-07: Post-release review follow-up. A second
   code & doc review of `v0.63.0..HEAD` passed with nits — no Critical/High; the
   R-1/R-2/R-3 safety invariants hold. Fixed: **(L-1)** added the missing

@@ -2274,6 +2274,77 @@ class TestChainNextPlanStep:
         assert refused[0]["outcome"] == refused[0]["details"]["decision"] == "deny"
         assert refused[0]["details"]["step_index"] == 2
 
+    @pytest.mark.parametrize(
+        "branch, prefix, kind, level, fields",
+        [
+            ("denied", "plan step denied; aborting plan", "none", "INFO",
+             {"step_index": 1}),
+            ("complete", "plan complete", "complete", "INFO",
+             {"step_count": 2}),
+            ("diverged", "plan step post-condition not confirmed; failing closed",
+             "diverged", "INFO", {"step_index": 1}),
+            ("replan", "plan step post-condition not confirmed; failing closed, offering re-plan",
+             "replan", "INFO", {"step_index": 1}),
+            ("no-park", "plan step k+1 staged no confirmation; failing closed",
+             "diverged", "WARNING", {"step_index": 2}),
+            ("staged", "plan step staged", "staged", "INFO",
+             {"step_index": 2, "step_count": 2}),
+        ],
+    )
+    def test_chain_logs_render_safe_fields(
+        self, caplog, monkeypatch, branch, prefix, kind, level, fields,
+    ):
+        import logging
+
+        # Include Unicode/newlines so the assertion proves character count only,
+        # not raw evidence that could leak a secret or forge another log line.
+        evidence = "private-evidence-π\npassword=never-log-this"
+        divergent = branch in {"diverged", "replan"}
+        confirm_id = "cf2" if branch == "complete" else "cf1"
+        self._register(
+            parked_index=2 if branch == "complete" else 1, confirm_id=confirm_id,
+        )
+        kernel = ChainingFakeKernel(
+            _settings(hitl_confirm_timeout=0 if branch == "diverged" else 600),
+            postcondition_met=not divergent, postcondition_evidence=evidence,
+        )
+        if branch == "no-park":
+            async def no_park(*args, **kwargs):
+                return BlockingReply("no proposal", confirmation_request=None)
+
+            monkeypatch.setattr(
+                "agent_service.services.orchestration.stage_remediation", no_park,
+            )
+        with caplog.at_level("INFO", logger="agent_service.services.orchestration"):
+            outcome = self._chain(
+                kernel, confirm_id=confirm_id,
+                decision="deny" if branch == "denied" else "approve",
+            )
+        assert outcome.kind == kind
+        assert kernel.dispatches == []
+        expected = {"session_id": "ses-chain", "plan_id": "plan-chain", **fields}
+        if divergent:
+            expected["evidence_chars"] = len(evidence)
+            # Privacy in logs must not erase the evidence from the human handoff.
+            assert evidence in outcome.narrative
+        if branch == "replan":
+            expected["replan_confirm_id"] = outcome.frame["clarification_id"]
+        records = [r for r in caplog.records
+                   if r.name == "agent_service.services.orchestration"
+                   and r.getMessage().startswith(prefix)]
+        assert len(records) == 1
+        record = records[0]
+        assert record.levelname == level
+        # getMessage(), not just LogRecord extras, is the console contract.
+        message = prefix + ": " + " ".join(f"{k}={v}" for k, v in expected.items())
+        assert record.getMessage() == message
+        assert logging.Formatter(logging.BASIC_FORMAT).format(record).endswith(message)
+        # Keep safe structured attributes for OTLP consumers as well.
+        assert all(getattr(record, key) == value for key, value in expected.items())
+        assert "evidence" not in record.__dict__
+        assert evidence not in caplog.text
+        assert "never-log-this" not in repr([r.__dict__ for r in caplog.records])
+
     def test_probe_evidence_is_graded_when_enabled(self, monkeypatch):
         # SPEC-082 R-1: with the flag on and budget to spare, the seam runs the
         # targeted probe and grades the verdict over generic diagnosis + probe.

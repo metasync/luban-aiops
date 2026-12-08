@@ -11,6 +11,19 @@ portal is enforced by `make validate-version`.
 Versions prior to 0.1.0 were not numbered; Release 0 foundation work and
 Release 1 entries are grouped retrospectively under 0.1.0.
 
+## Unreleased
+
+### Fixed
+
+- **Plan-chain console log fields (SPEC-082 review follow-up L-3).** The six
+  SPEC-081 lifecycle logs now render session/plan/step correlation in printf-style
+  messages, so the default console formatter no longer drops those fields. Safe
+  structured attributes remain available to the OTLP bridge. Both divergence logs
+  replace raw evidence with `evidence_chars` in the message and attributes; the
+  governed audit/card evidence is unchanged. Six regression cases assert rendered
+  messages, severity, structured fields, and absence of raw evidence. No global
+  formatter, plan behavior, or contract change.
+
 ## 0.64.0 — 2026-12-06
 
 A feature release: **postcondition-targeted step verification** (SPEC-082) — the

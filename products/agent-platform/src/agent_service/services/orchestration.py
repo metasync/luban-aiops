@@ -1694,8 +1694,13 @@ async def _chain_next_plan_step(
     # remaining steps, which all assumed step k's effect.
     if decision != "approve":
         PLAN_REGISTRY.clear(session_id, outcome="denied")
+        # Render correlation fields for basicConfig's console formatter while
+        # retaining safe extras for the optional OTLP log bridge.
         LOGGER.info(
-            "plan step denied; aborting plan",
+            "plan step denied; aborting plan: session_id=%s plan_id=%s step_index=%s",
+            session_id,
+            active.plan.plan_id,
+            active.parked_step_index,
             extra={
                 "session_id": session_id,
                 "plan_id": active.plan.plan_id,
@@ -1711,7 +1716,10 @@ async def _chain_next_plan_step(
         # stream's own terminal frame ends the turn normally.
         PLAN_REGISTRY.clear(session_id, outcome="completed")
         LOGGER.info(
-            "plan complete",
+            "plan complete: session_id=%s plan_id=%s step_count=%s",
+            session_id,
+            plan.plan_id,
+            plan.step_count,
             extra={
                 "session_id": session_id,
                 "plan_id": plan.plan_id,
@@ -1823,13 +1831,20 @@ async def _chain_next_plan_step(
             # HITL bridging off: no card can park, so fall back to the plain
             # fail-closed clear — nothing to answer, a fresh turn re-plans.
             PLAN_REGISTRY.clear(session_id, outcome="diverged")
+            # Evidence stays in the governed audit/card path; neither the log
+            # message nor structured extras may carry its potentially secret text.
             LOGGER.info(
-                "plan step post-condition not confirmed; failing closed",
+                "plan step post-condition not confirmed; failing closed: "
+                "session_id=%s plan_id=%s step_index=%s evidence_chars=%d",
+                session_id,
+                plan.plan_id,
+                k,
+                len(check.evidence),
                 extra={
                     "session_id": session_id,
                     "plan_id": plan.plan_id,
                     "step_index": k,
-                    "evidence": check.evidence,
+                    "evidence_chars": len(check.evidence),
                 },
             )
             return PlanChainOutcome(kind="diverged", narrative=narrative)
@@ -1839,12 +1854,18 @@ async def _chain_next_plan_step(
             replan_confirm_id=frame.get("clarification_id"),
         )
         LOGGER.info(
-            "plan step post-condition not confirmed; failing closed, offering re-plan",
+            "plan step post-condition not confirmed; failing closed, offering re-plan: "
+            "session_id=%s plan_id=%s step_index=%s evidence_chars=%d replan_confirm_id=%s",
+            session_id,
+            plan.plan_id,
+            k,
+            len(check.evidence),
+            frame.get("clarification_id"),
             extra={
                 "session_id": session_id,
                 "plan_id": plan.plan_id,
                 "step_index": k,
-                "evidence": check.evidence,
+                "evidence_chars": len(check.evidence),
                 "replan_confirm_id": frame.get("clarification_id"),
             },
         )
@@ -1902,7 +1923,11 @@ async def _chain_next_plan_step(
         # than silently ending the plan mid-flight: clear state and report.
         PLAN_REGISTRY.clear(session_id, outcome="failed")
         LOGGER.warning(
-            "plan step k+1 staged no confirmation; failing closed",
+            "plan step k+1 staged no confirmation; failing closed: "
+            "session_id=%s plan_id=%s step_index=%s",
+            session_id,
+            plan.plan_id,
+            next_index,
             extra={
                 "session_id": session_id,
                 "plan_id": plan.plan_id,
@@ -1921,7 +1946,11 @@ async def _chain_next_plan_step(
         session_id, next_index, confirm_id=frame.get("confirm_id")
     )
     LOGGER.info(
-        "plan step staged",
+        "plan step staged: session_id=%s plan_id=%s step_index=%s step_count=%s",
+        session_id,
+        plan.plan_id,
+        next_index,
+        plan.step_count,
         extra={
             "session_id": session_id,
             "plan_id": plan.plan_id,
