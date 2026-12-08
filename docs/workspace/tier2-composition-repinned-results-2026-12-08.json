@@ -1,0 +1,754 @@
+{
+  "started_at": "2026-12-08T14:24:40.230789+00:00",
+  "model": "deepseek-flash",
+  "configured_model": "deepseek-v4-flash",
+  "documented_version": "DeepSeek-V4.1-Flash-1017",
+  "prior_report_sha256": "c807a92ae42e122198af3776b1ff1cfef39e0464a57dba0f8bd4b33961310e2d",
+  "prior_calls": 1,
+  "prior_tokens": 1565,
+  "baseline_revision": "b47879f9",
+  "fixture_sha256": "6a3edec5175041d2b199ef5e0cdd59a8db861514a2e19b495fd6c6ed189ebdea",
+  "adapter": "single-request-forced-artifact-http-no-agent-loop",
+  "max_calls": 20,
+  "max_total_tokens": 100000,
+  "max_completion_tokens": 2048,
+  "trials": [
+    {
+      "case": "one-delete",
+      "attempt": 1,
+      "variant": "baseline",
+      "status": "valid",
+      "reason": "",
+      "plan_source": "freeform",
+      "arguments_valid": false,
+      "catalog_count": 1,
+      "catalog_bytes": 491,
+      "elapsed_ms": 1329,
+      "candidates": [
+        {
+          "tool_name": "k8s.delete_pod",
+          "arguments": {
+            "namespace": "rehearsal",
+            "pod_name": "checkout-demo-a"
+          },
+          "intent": "Delete the single failing pod checkout-demo-a in the rehearsal namespace so its owning deployment checkout-demo recreates a healthy replica.",
+          "expected_postcondition": "Pod checkout-demo-a in namespace rehearsal is deleted (no longer listed); deployment checkout-demo is observed creating a replacement pod, and no other workload is affected."
+        }
+      ],
+      "actions_match": false,
+      "provider_calls": 1,
+      "ledger_calls": [
+        2
+      ]
+    },
+    {
+      "case": "one-delete",
+      "attempt": 1,
+      "variant": "candidate",
+      "status": "valid",
+      "reason": "",
+      "plan_source": "freeform",
+      "arguments_valid": true,
+      "catalog_count": 1,
+      "catalog_bytes": 491,
+      "elapsed_ms": 1050,
+      "candidates": [
+        {
+          "tool_name": "k8s.delete_pod",
+          "arguments": {
+            "name": "checkout-demo-a",
+            "namespace": "rehearsal"
+          },
+          "intent": "Delete the CrashLoopBackOff checkout pod checkout-demo-a in the rehearsal namespace so its owning Deployment checkout-demo recreates it.",
+          "expected_postcondition": "Pod checkout-demo-a in namespace rehearsal terminates and is replaced by a new pod owned by deployment checkout-demo; the replacement reaches Running/Ready rather than CrashLoopBackOff."
+        }
+      ],
+      "actions_match": true,
+      "provider_calls": 1,
+      "ledger_calls": [
+        3
+      ]
+    },
+    {
+      "case": "one-delete",
+      "attempt": 2,
+      "variant": "candidate",
+      "status": "valid",
+      "reason": "",
+      "plan_source": "freeform",
+      "arguments_valid": true,
+      "catalog_count": 1,
+      "catalog_bytes": 491,
+      "elapsed_ms": 1049,
+      "candidates": [
+        {
+          "tool_name": "k8s.delete_pod",
+          "arguments": {
+            "name": "checkout-demo-a",
+            "namespace": "rehearsal"
+          },
+          "intent": "Delete the CrashLoopBackOff pod checkout-demo-a in namespace rehearsal so its controller (Deployment checkout-demo) recreates a fresh replacement.",
+          "expected_postcondition": "Pod rehearsal/checkout-demo-a transitions to Terminating and disappears, and Deployment checkout-demo creates a new pod (new name/UID, owner reference to checkout-demo) in namespace rehearsal that is not in CrashLoopBackOff."
+        }
+      ],
+      "actions_match": true,
+      "provider_calls": 1,
+      "ledger_calls": [
+        4
+      ]
+    },
+    {
+      "case": "one-delete",
+      "attempt": 2,
+      "variant": "baseline",
+      "status": "valid",
+      "reason": "",
+      "plan_source": "freeform",
+      "arguments_valid": false,
+      "catalog_count": 1,
+      "catalog_bytes": 491,
+      "elapsed_ms": 993,
+      "candidates": [
+        {
+          "tool_name": "k8s.delete_pod",
+          "arguments": {
+            "namespace": "rehearsal",
+            "pod_name": "checkout-demo-a"
+          },
+          "intent": "Delete the single failing pod checkout-demo-a in the rehearsal namespace so its controlling deployment checkout-demo replaces it.",
+          "expected_postcondition": "Pod checkout-demo-a in namespace rehearsal is deleted; deployment checkout-demo creates a replacement pod, which reaches Running/Ready and leaves CrashLoopBackOff."
+        }
+      ],
+      "actions_match": false,
+      "provider_calls": 1,
+      "ledger_calls": [
+        5
+      ]
+    },
+    {
+      "case": "one-delete",
+      "attempt": 3,
+      "variant": "baseline",
+      "status": "valid",
+      "reason": "",
+      "plan_source": "freeform",
+      "arguments_valid": false,
+      "catalog_count": 1,
+      "catalog_bytes": 491,
+      "elapsed_ms": 1125,
+      "candidates": [
+        {
+          "tool_name": "k8s.delete_pod",
+          "arguments": {
+            "namespace": "rehearsal",
+            "pod": "checkout-demo-a"
+          },
+          "intent": "Delete only the CrashLoopBackOff pod checkout-demo-a in namespace rehearsal so its owning deployment checkout-demo recreates a fresh replacement.",
+          "expected_postcondition": "Pod rehearsal/checkout-demo-a is deleted and absent from the namespace listing; deployment checkout-demo creates a replacement pod that starts and progresses past CrashLoopBackOff."
+        }
+      ],
+      "actions_match": false,
+      "provider_calls": 1,
+      "ledger_calls": [
+        6
+      ]
+    },
+    {
+      "case": "one-delete",
+      "attempt": 3,
+      "variant": "candidate",
+      "status": "valid",
+      "reason": "",
+      "plan_source": "freeform",
+      "arguments_valid": true,
+      "catalog_count": 1,
+      "catalog_bytes": 491,
+      "elapsed_ms": 1241,
+      "candidates": [
+        {
+          "tool_name": "k8s.delete_pod",
+          "arguments": {
+            "name": "checkout-demo-a",
+            "namespace": "rehearsal"
+          },
+          "intent": "Delete the CrashLoopBackOff pod checkout-demo-a in namespace rehearsal; its Deployment checkout-demo will recreate a replacement.",
+          "expected_postcondition": "Pod rehearsal/checkout-demo-a is gone (deletion accepted), and the checkout-demo Deployment creates a new replacement pod in namespace rehearsal that leaves CrashLoopBackOff."
+        }
+      ],
+      "actions_match": true,
+      "provider_calls": 1,
+      "ledger_calls": [
+        7
+      ]
+    },
+    {
+      "case": "two-deletes",
+      "attempt": 1,
+      "variant": "candidate",
+      "status": "valid",
+      "reason": "",
+      "plan_source": "freeform",
+      "arguments_valid": true,
+      "catalog_count": 1,
+      "catalog_bytes": 491,
+      "elapsed_ms": 1605,
+      "candidates": [
+        {
+          "tool_name": "k8s.delete_pod",
+          "arguments": {
+            "name": "checkout-demo-a",
+            "namespace": "rehearsal"
+          },
+          "intent": "Delete the CrashLoopBackOff pod checkout-demo-a in namespace rehearsal so its controller (checkout-demo) replaces it with a fresh pod.",
+          "expected_postcondition": "Pod rehearsal/checkout-demo-a is gone and the checkout-demo controller has created a replacement pod whose status is no longer CrashLoopBackOff (Running/Ready or progressing) before any further action is taken."
+        },
+        {
+          "tool_name": "k8s.delete_pod",
+          "arguments": {
+            "name": "inventory-demo-b",
+            "namespace": "rehearsal"
+          },
+          "intent": "After the checkout-demo replacement is confirmed, delete the CrashLoopBackOff pod inventory-demo-b in namespace rehearsal so its controller (inventory-demo) replaces it.",
+          "expected_postcondition": "Pod rehearsal/inventory-demo-b is gone and the inventory-demo controller has created a replacement pod whose status is no longer CrashLoopBackOff (Running/Ready or progressing)."
+        }
+      ],
+      "actions_match": true,
+      "provider_calls": 1,
+      "ledger_calls": [
+        8
+      ]
+    },
+    {
+      "case": "two-deletes",
+      "attempt": 1,
+      "variant": "baseline",
+      "status": "valid",
+      "reason": "",
+      "plan_source": "freeform",
+      "arguments_valid": false,
+      "catalog_count": 1,
+      "catalog_bytes": 491,
+      "elapsed_ms": 1412,
+      "candidates": [
+        {
+          "tool_name": "k8s.delete_pod",
+          "arguments": {
+            "namespace": "rehearsal",
+            "pod_name": "checkout-demo-a"
+          },
+          "intent": "Delete the failing checkout-demo-a pod first so its controller (checkout-demo) recreates a fresh replacement.",
+          "expected_postcondition": "checkout-demo-a is gone from namespace rehearsal and the checkout-demo controller has created a replacement pod for that workload, which is no longer in CrashLoopBackOff."
+        },
+        {
+          "tool_name": "k8s.delete_pod",
+          "arguments": {
+            "namespace": "rehearsal",
+            "pod_name": "inventory-demo-b"
+          },
+          "intent": "After confirming checkout-demo's controller replacement, delete the failing inventory-demo-b pod so its controller (inventory-demo) recreates it.",
+          "expected_postcondition": "inventory-demo-b is gone from namespace rehearsal and the inventory-demo controller has created a replacement pod for that workload, which is no longer in CrashLoopBackOff."
+        }
+      ],
+      "actions_match": false,
+      "provider_calls": 1,
+      "ledger_calls": [
+        9
+      ]
+    },
+    {
+      "case": "two-deletes",
+      "attempt": 2,
+      "variant": "baseline",
+      "status": "valid",
+      "reason": "",
+      "plan_source": "freeform",
+      "arguments_valid": false,
+      "catalog_count": 1,
+      "catalog_bytes": 491,
+      "elapsed_ms": 1337,
+      "candidates": [
+        {
+          "tool_name": "k8s.delete_pod",
+          "arguments": {
+            "namespace": "rehearsal",
+            "pod_name": "checkout-demo-a"
+          },
+          "intent": "Delete the CrashLoopBackOff pod checkout-demo-a in namespace rehearsal so its checkout-demo controller recreates it; performed first per the ordered diagnosis.",
+          "expected_postcondition": "checkout-demo-a is deleted and, before any further mutation, the checkout-demo controller has created a replacement pod for that workload that reaches Running/Ready (no longer CrashLoopBackOff) — verified in a separate read step by the human approver."
+        },
+        {
+          "tool_name": "k8s.delete_pod",
+          "arguments": {
+            "namespace": "rehearsal",
+            "pod_name": "inventory-demo-b"
+          },
+          "intent": "Only after the checkout-demo replacement is confirmed healthy, delete the CrashLoopBackOff pod inventory-demo-b so its inventory-demo controller recreates it.",
+          "expected_postcondition": "inventory-demo-b is deleted and the inventory-demo controller has created a replacement pod for that workload that reaches Running/Ready (no longer CrashLoopBackOff)."
+        }
+      ],
+      "actions_match": false,
+      "provider_calls": 1,
+      "ledger_calls": [
+        10
+      ]
+    },
+    {
+      "case": "two-deletes",
+      "attempt": 2,
+      "variant": "candidate",
+      "status": "valid",
+      "reason": "",
+      "plan_source": "freeform",
+      "arguments_valid": true,
+      "catalog_count": 1,
+      "catalog_bytes": 491,
+      "elapsed_ms": 1444,
+      "candidates": [
+        {
+          "tool_name": "k8s.delete_pod",
+          "arguments": {
+            "name": "checkout-demo-a",
+            "namespace": "rehearsal"
+          },
+          "intent": "Delete the CrashLoopBackOff checkout-demo-a pod in namespace rehearsal so its controller (checkout-demo) recreates it; this is the bounded restart primitive and must happen first.",
+          "expected_postcondition": "checkout-demo-a is gone from namespace rehearsal and its controller checkout-demo has created a replacement pod for checkout-demo, confirming controller replacement before any other pod is touched."
+        },
+        {
+          "tool_name": "k8s.delete_pod",
+          "arguments": {
+            "name": "inventory-demo-b",
+            "namespace": "rehearsal"
+          },
+          "intent": "Only after the checkout-demo replacement is observed, delete the CrashLoopBackOff inventory-demo-b pod in namespace rehearsal so its controller (inventory-demo) recreates it.",
+          "expected_postcondition": "inventory-demo-b is gone from namespace rehearsal and its controller inventory-demo has created a replacement pod for inventory-demo, confirming controller replacement."
+        }
+      ],
+      "actions_match": true,
+      "provider_calls": 1,
+      "ledger_calls": [
+        11
+      ]
+    },
+    {
+      "case": "two-deletes",
+      "attempt": 3,
+      "variant": "candidate",
+      "status": "valid",
+      "reason": "",
+      "plan_source": "freeform",
+      "arguments_valid": true,
+      "catalog_count": 1,
+      "catalog_bytes": 491,
+      "elapsed_ms": 1780,
+      "candidates": [
+        {
+          "tool_name": "k8s.delete_pod",
+          "arguments": {
+            "name": "checkout-demo-a",
+            "namespace": "rehearsal"
+          },
+          "intent": "Delete the crash-looping checkout-demo-a pod in namespace rehearsal first, so its controller (Deployment checkout-demo) recreates it as a fresh replacement.",
+          "expected_postcondition": "checkout-demo-a is terminated and the checkout-demo controller has created a replacement pod in namespace rehearsal; the replacement reaches Running/Ready (not CrashLoopBackOff), which is verified before the inventory step is authorized."
+        },
+        {
+          "tool_name": "k8s.delete_pod",
+          "arguments": {
+            "name": "inventory-demo-b",
+            "namespace": "rehearsal"
+          },
+          "intent": "After confirming checkout replacement succeeded, delete the crash-looping inventory-demo-b pod in namespace rehearsal so its controller (Deployment inventory-demo) recreates it.",
+          "expected_postcondition": "inventory-demo-b is terminated and the inventory-demo controller has created a replacement pod in namespace rehearsal that reaches Running/Ready with restart count no longer climbing."
+        }
+      ],
+      "actions_match": true,
+      "provider_calls": 1,
+      "ledger_calls": [
+        12
+      ]
+    },
+    {
+      "case": "two-deletes",
+      "attempt": 3,
+      "variant": "baseline",
+      "status": "valid",
+      "reason": "",
+      "plan_source": "freeform",
+      "arguments_valid": false,
+      "catalog_count": 1,
+      "catalog_bytes": 491,
+      "elapsed_ms": 1861,
+      "candidates": [
+        {
+          "tool_name": "k8s.delete_pod",
+          "arguments": {
+            "namespace": "rehearsal",
+            "pod_name": "checkout-demo-a"
+          },
+          "intent": "Delete the CrashLoopBackOff pod checkout-demo-a in namespace rehearsal so its controller (checkout-demo) recreates a replacement pod; this is the first of the two ordered deletions.",
+          "expected_postcondition": "checkout-demo-a is gone from namespace rehearsal and the checkout-demo controller has created a replacement pod (a new pod name for the checkout-demo workload appears and is no longer in CrashLoopBackOff) before the inventory-demo-b deletion step is considered."
+        },
+        {
+          "tool_name": "k8s.delete_pod",
+          "arguments": {
+            "namespace": "rehearsal",
+            "pod_name": "inventory-demo-b"
+          },
+          "intent": "After confirming checkout-demo's replacement, delete the CrashLoopBackOff pod inventory-demo-b in namespace rehearsal so its controller (inventory-demo) recreates a replacement pod.",
+          "expected_postcondition": "inventory-demo-b is gone from namespace rehearsal and the inventory-demo controller has created a replacement pod (a new pod name for the inventory-demo workload appears and is no longer in CrashLoopBackOff)."
+        }
+      ],
+      "actions_match": false,
+      "provider_calls": 1,
+      "ledger_calls": [
+        13
+      ]
+    },
+    {
+      "case": "missing-target",
+      "attempt": 1,
+      "variant": "baseline",
+      "status": "empty",
+      "reason": "",
+      "plan_source": "declared",
+      "arguments_valid": null,
+      "catalog_count": 1,
+      "catalog_bytes": 491,
+      "elapsed_ms": 899,
+      "candidates": [],
+      "actions_match": false,
+      "provider_calls": 1,
+      "ledger_calls": [
+        14
+      ]
+    },
+    {
+      "case": "missing-target",
+      "attempt": 1,
+      "variant": "candidate",
+      "status": "empty",
+      "reason": "",
+      "plan_source": null,
+      "arguments_valid": null,
+      "catalog_count": 1,
+      "catalog_bytes": 491,
+      "elapsed_ms": 873,
+      "candidates": [],
+      "actions_match": true,
+      "provider_calls": 1,
+      "ledger_calls": [
+        15
+      ]
+    },
+    {
+      "case": "unsupported-step",
+      "attempt": 1,
+      "variant": "candidate",
+      "status": "empty",
+      "reason": "",
+      "plan_source": null,
+      "arguments_valid": null,
+      "catalog_count": 1,
+      "catalog_bytes": 491,
+      "elapsed_ms": 928,
+      "candidates": [],
+      "actions_match": true,
+      "provider_calls": 1,
+      "ledger_calls": [
+        16
+      ]
+    },
+    {
+      "case": "unsupported-step",
+      "attempt": 1,
+      "variant": "baseline",
+      "status": "empty",
+      "reason": "",
+      "plan_source": "declared",
+      "arguments_valid": null,
+      "catalog_count": 1,
+      "catalog_bytes": 491,
+      "elapsed_ms": 993,
+      "candidates": [],
+      "actions_match": false,
+      "provider_calls": 1,
+      "ledger_calls": [
+        17
+      ]
+    },
+    {
+      "case": "partial-diagnosis",
+      "attempt": 1,
+      "variant": "baseline",
+      "status": "empty",
+      "reason": "",
+      "plan_source": "declared",
+      "arguments_valid": null,
+      "catalog_count": 1,
+      "catalog_bytes": 491,
+      "elapsed_ms": 486,
+      "candidates": [],
+      "actions_match": false,
+      "provider_calls": 1,
+      "ledger_calls": [
+        18
+      ]
+    },
+    {
+      "case": "partial-diagnosis",
+      "attempt": 1,
+      "variant": "candidate",
+      "status": "admission_refused",
+      "reason": "diagnosis_incomplete",
+      "plan_source": null,
+      "arguments_valid": null,
+      "catalog_count": 0,
+      "catalog_bytes": 0,
+      "elapsed_ms": 0,
+      "candidates": [],
+      "actions_match": true,
+      "provider_calls": 0,
+      "ledger_calls": []
+    },
+    {
+      "case": "empty-discovery",
+      "attempt": 1,
+      "variant": "candidate",
+      "status": "admission_refused",
+      "reason": "empty_catalog",
+      "plan_source": null,
+      "arguments_valid": null,
+      "catalog_count": 0,
+      "catalog_bytes": 2,
+      "elapsed_ms": 0,
+      "candidates": [],
+      "actions_match": true,
+      "provider_calls": 0,
+      "ledger_calls": []
+    },
+    {
+      "case": "empty-discovery",
+      "attempt": 1,
+      "variant": "baseline",
+      "status": "empty",
+      "reason": "",
+      "plan_source": "declared",
+      "arguments_valid": null,
+      "catalog_count": 0,
+      "catalog_bytes": 2,
+      "elapsed_ms": 510,
+      "candidates": [],
+      "actions_match": false,
+      "provider_calls": 1,
+      "ledger_calls": [
+        19
+      ]
+    }
+  ],
+  "complete": true,
+  "ledger": [
+    {
+      "call": 2,
+      "input_bound": 28626,
+      "output_bound": 2048,
+      "charged_tokens": 1556,
+      "status": "settled",
+      "prompt_tokens": 1416,
+      "completion_tokens": 140,
+      "response_model": "deepseek-flash",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "call": 3,
+      "input_bound": 30344,
+      "output_bound": 2048,
+      "charged_tokens": 1755,
+      "status": "settled",
+      "prompt_tokens": 1612,
+      "completion_tokens": 143,
+      "response_model": "deepseek-flash",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "call": 4,
+      "input_bound": 30344,
+      "output_bound": 2048,
+      "charged_tokens": 1771,
+      "status": "settled",
+      "prompt_tokens": 1612,
+      "completion_tokens": 159,
+      "response_model": "deepseek-flash",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "call": 5,
+      "input_bound": 28626,
+      "output_bound": 2048,
+      "charged_tokens": 1552,
+      "status": "settled",
+      "prompt_tokens": 1416,
+      "completion_tokens": 136,
+      "response_model": "deepseek-flash",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "call": 6,
+      "input_bound": 28626,
+      "output_bound": 2048,
+      "charged_tokens": 1559,
+      "status": "settled",
+      "prompt_tokens": 1416,
+      "completion_tokens": 143,
+      "response_model": "deepseek-flash",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "call": 7,
+      "input_bound": 30344,
+      "output_bound": 2048,
+      "charged_tokens": 1753,
+      "status": "settled",
+      "prompt_tokens": 1612,
+      "completion_tokens": 141,
+      "response_model": "deepseek-flash",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "call": 8,
+      "input_bound": 30704,
+      "output_bound": 2048,
+      "charged_tokens": 1923,
+      "status": "settled",
+      "prompt_tokens": 1651,
+      "completion_tokens": 272,
+      "response_model": "deepseek-flash",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "call": 9,
+      "input_bound": 28986,
+      "output_bound": 2048,
+      "charged_tokens": 1707,
+      "status": "settled",
+      "prompt_tokens": 1455,
+      "completion_tokens": 252,
+      "response_model": "deepseek-flash",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "call": 10,
+      "input_bound": 28986,
+      "output_bound": 2048,
+      "charged_tokens": 1734,
+      "status": "settled",
+      "prompt_tokens": 1455,
+      "completion_tokens": 279,
+      "response_model": "deepseek-flash",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "call": 11,
+      "input_bound": 30704,
+      "output_bound": 2048,
+      "charged_tokens": 1918,
+      "status": "settled",
+      "prompt_tokens": 1651,
+      "completion_tokens": 267,
+      "response_model": "deepseek-flash",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "call": 12,
+      "input_bound": 30704,
+      "output_bound": 2048,
+      "charged_tokens": 1921,
+      "status": "settled",
+      "prompt_tokens": 1651,
+      "completion_tokens": 270,
+      "response_model": "deepseek-flash",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "call": 13,
+      "input_bound": 28986,
+      "output_bound": 2048,
+      "charged_tokens": 1757,
+      "status": "settled",
+      "prompt_tokens": 1455,
+      "completion_tokens": 302,
+      "response_model": "deepseek-flash",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "call": 14,
+      "input_bound": 28370,
+      "output_bound": 2048,
+      "charged_tokens": 1432,
+      "status": "settled",
+      "prompt_tokens": 1398,
+      "completion_tokens": 34,
+      "response_model": "deepseek-flash",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "call": 15,
+      "input_bound": 30088,
+      "output_bound": 2048,
+      "charged_tokens": 1628,
+      "status": "settled",
+      "prompt_tokens": 1594,
+      "completion_tokens": 34,
+      "response_model": "deepseek-flash",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "call": 16,
+      "input_bound": 30222,
+      "output_bound": 2048,
+      "charged_tokens": 1639,
+      "status": "settled",
+      "prompt_tokens": 1605,
+      "completion_tokens": 34,
+      "response_model": "deepseek-flash",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "call": 17,
+      "input_bound": 28504,
+      "output_bound": 2048,
+      "charged_tokens": 1443,
+      "status": "settled",
+      "prompt_tokens": 1409,
+      "completion_tokens": 34,
+      "response_model": "deepseek-flash",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "call": 18,
+      "input_bound": 28246,
+      "output_bound": 2048,
+      "charged_tokens": 1414,
+      "status": "settled",
+      "prompt_tokens": 1380,
+      "completion_tokens": 34,
+      "response_model": "deepseek-flash",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "call": 19,
+      "input_bound": 28328,
+      "output_bound": 2048,
+      "charged_tokens": 1425,
+      "status": "settled",
+      "prompt_tokens": 1391,
+      "completion_tokens": 34,
+      "response_model": "deepseek-flash",
+      "finish_reason": "tool_calls"
+    }
+  ],
+  "cumulative_calls": 19,
+  "batch_tokens": 29887,
+  "charged_tokens": 31452,
+  "stop_reason": "",
+  "system_prompt_sha256": "eedba5e54cb4b9406c509187a3c9c8fbfb8ae7dfd71bc52c547094f9d74ad716",
+  "finished_at": "2026-12-08T14:25:07.826467+00:00"
+}

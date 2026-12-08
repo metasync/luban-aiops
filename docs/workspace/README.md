@@ -62,6 +62,9 @@ This folder contains the documents that define how the platform should be organi
 - [agentic-remediation-spike.md](agentic-remediation-spike.md)
   - design exploration for `FU-077-agentic-remediation` (a **SPEC-078 candidate**) — resolves the five Open Questions SPEC-077 deferred (conversational entry vs. card; team-*proposal* vs. team-*execution*; the autonomy gradient; the ADR-0017 Decision-2 revisit; making the `FU-076-c` policy axis live) against the delivered foundation (ADR-0017; SPEC-073/074/075/076/077) at v0.59.0; recommends conversational entry, team-proposal under the unchanged diagnose-before-act ceiling (**no new ADR**), delivering the conversational-propose rung, and folding `FU-076-c` in as a separable in-process role-axis check; assessment only, no SPEC number, ADR, or implementation authorized
 
+- [tier-2-composition-usability-spike.md](tier-2-composition-usability-spike.md)
+  - verifies that the free-form planner already receives admitted tool names and evaluates schema-guided proposal composition under unchanged safety boundaries; the approved re-pinned isolated comparison completed 2026-12-08 with 6/6 correct candidate positives versus 0/6 baseline and no plans for all four candidate negatives; cumulative spend, including the initial stopped request, was 19 calls / 31,452 tokens; paid execution is now retired before I/O for every report filename; records postcondition limitations and read-only DeepSeek/DashScope/Luban model inventories, while live validation, production composition changes, spec promotion, and release remain outside scope
+
 - [composition-trust-model-spike.md](composition-trust-model-spike.md)
   - whether a composed skill needs its own approval gate — became ADR-0011 (composition carries no authority) and SPEC-057
 

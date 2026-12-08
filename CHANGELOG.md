@@ -13,6 +13,41 @@ Release 1 entries are grouped retrospectively under 0.1.0.
 
 ## Unreleased
 
+### Added
+
+- **Isolated tier-2 composition experiment (not production wiring).** An injected-I/O
+  prototype, frozen synthetic fixtures, and offline safety tests compare delivered
+  free-form composition with discovered parameter-schema guidance, a fresh tool-name
+  enum, and local argument validation. The candidate refuses invalid/empty output
+  without declared-step fallback; baseline fallback is classified separately. The
+  instrument stays outside service images and cannot stage, park, or dispatch.
+- **Archived bounded comparison instrument.** Direct artifact-only HTTP generation
+  avoided SDK retries/fallback, used pre-call reservations under the cumulative
+  20-request / 100,000-token ceiling, checked model identity and provider usage,
+  and retained the initial 1,565-token mismatch stop. The explicitly approved
+  experiment-only re-pin to `deepseek-flash` revalidated accounting and carried
+  prior spending into all subsequent reservations. Post-comparison review found
+  that exclusive report creation protected a filename, not cumulative authority:
+  paid execution is now unconditionally retired before I/O, with no CLI/environment
+  override. Fresh/existing-path and CLI regressions prove closure; historical batch
+  logic runs only with injected offline mocks. No unauthorized rerun occurred.
+
+### Documentation
+
+- **Completed comparison and model inventory.** The composition memo and unchanged
+  raw reports record 20 revised fixture slots (18 new provider requests): **6/6**
+  exact-action candidate positives versus **0/6** baseline, whose wrong `pod_name`
+  or `pod` keys passed structural admission but failed the actual schema; all four
+  candidate negatives produced no plan. Including the initial stopped request,
+  cumulative spending was **19 requests / 31,452 tokens**. Postcondition wording
+  and controller-grounding limitations remain explicit. This is fixture evidence,
+  not deployed-loop reliability, operator sign-off, or live acceptance.
+- Read-only `GET /models` inventories cover DeepSeek, DashScope, and Luban; OpenAI
+  is unconfigured. Advertisement, adapter filtering, and startup overrides are
+  distinguished from generation entitlement/compatibility. Dev retains its legacy
+  DeepSeek alias; no production composition, model configuration, release version,
+  deployment, or operational state was changed by the experiment.
+
 ### Fixed
 
 - **Plan-chain console log fields (SPEC-082 review follow-up L-3).** The six

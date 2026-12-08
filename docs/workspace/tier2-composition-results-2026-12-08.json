@@ -1,0 +1,46 @@
+{
+  "started_at": "2026-12-08T10:11:12.506653+00:00",
+  "model": "deepseek-v4-flash",
+  "baseline_revision": "b47879f9",
+  "fixture_sha256": "6a3edec5175041d2b199ef5e0cdd59a8db861514a2e19b495fd6c6ed189ebdea",
+  "adapter": "single-request-forced-artifact-http-no-agent-loop",
+  "max_calls": 20,
+  "max_total_tokens": 100000,
+  "max_completion_tokens": 2048,
+  "trials": [
+    {
+      "case": "one-delete",
+      "attempt": 1,
+      "variant": "baseline",
+      "status": "provider_error",
+      "reason": "reply_unavailable",
+      "plan_source": null,
+      "arguments_valid": null,
+      "catalog_count": 1,
+      "catalog_bytes": 491,
+      "elapsed_ms": 1471,
+      "candidates": [],
+      "actions_match": false,
+      "provider_calls": 1,
+      "ledger_calls": [
+        1
+      ]
+    }
+  ],
+  "complete": false,
+  "ledger": [
+    {
+      "call": 1,
+      "input_bound": 28632,
+      "output_bound": 2048,
+      "charged_tokens": 1565,
+      "status": "settled",
+      "prompt_tokens": 1416,
+      "completion_tokens": 149
+    }
+  ],
+  "charged_tokens": 1565,
+  "stop_reason": "response_model_mismatch",
+  "system_prompt_sha256": "eedba5e54cb4b9406c509187a3c9c8fbfb8ae7dfd71bc52c547094f9d74ad716",
+  "finished_at": "2026-12-08T10:11:22.132415+00:00"
+}
