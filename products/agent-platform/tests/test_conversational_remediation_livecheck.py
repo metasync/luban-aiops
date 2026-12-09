@@ -343,6 +343,8 @@ def test_conversational_remediation_livecheck_pipeline(
     ("succeeded", True, "deny"), ("missing", True, "deny"), ("failed", True, "deny"),
     ("digest_mismatch", True, "deny"), ("succeeded", False, "deny"),
     ("succeeded", True, "approve"),
+    ("deny_first_one", True, "deny"), ("deny_first_two", True, "deny"),
+    ("missing_owner", True, "deny"),
 ])
 def test_local_two_step_plan_requires_receipt_and_fresh_postcondition(
     monkeypatch, receipt_mode, postcondition_met, second_decision,
@@ -387,8 +389,24 @@ def test_local_two_step_plan_requires_receipt_and_fresh_postcondition(
         tool_name="test.increment", arguments={"step": i},
         intent=f"Increment fixture counter for step {i}",
         expected_postcondition=f"Counter increment {i} observed",
-    ) for i in (1, 2)]
-    tool = SimpleNamespace(name="test_increment", gateway_tool_name="test.increment",
+    ) for i in ((1,) if receipt_mode == "deny_first_one" else (1, 2))]
+    if receipt_mode.startswith("deny_first"):
+        for i, candidate in enumerate(candidates, 1):
+            candidate.update(
+                tool_name="k8s.delete_pod",
+                arguments={"name": f"fixture-pod-{i}", "namespace": "fixture"},
+                # Keep the exact target in arguments and diagnosis. Repeating it
+                # as a bare intent token triggers the existing staging prompt's
+                # secret-literal heuristic; that display limitation is not schema
+                # validation and must not be bypassed by weakening redaction.
+                intent="Replace the evidenced unhealthy pod",
+                expected_postcondition=(
+                    f"Within fixture, fixture-controller-{i}'s replacement is Ready "
+                    f"and fixture-service-{i} health recovers."
+                ),
+            )
+    tool_name = candidates[0]["tool_name"]
+    tool = SimpleNamespace(name=tool_name.replace(".", "_"), gateway_tool_name=tool_name,
                            gateway_risk_level="write", is_read_only=False)
     permission = GatewayPermissionMiddleware(flow_signer=kernel._sign_flow_execution)
     audits, staged, approved, postchecks, diagnoses = [], [], [], [], []
@@ -413,8 +431,14 @@ def test_local_two_step_plan_requires_receipt_and_fresh_postcondition(
                               "evidence": "Deterministic post-execution observation"}
             elif current_agent_role_value() == "diagnostician":
                 diagnoses.append(len(approved))
-            return SimpleNamespace(content="Deterministic diagnosis fixture",
-                                   structured_output=structured)
+            evidence = "Deterministic diagnosis fixture"
+            if receipt_mode.startswith("deny_first"):
+                evidence = "Synthetic read evidence: " + "; ".join(
+                    f"fixture/fixture-pod-{i} is unhealthy, owned by fixture-controller-{i}; "
+                    f"fixture-service-{i} health is degraded"
+                    for i in range(1, len(candidates) + 1)
+                )
+            return SimpleNamespace(content=evidence, structured_output=structured)
 
         async def reply_stream(self, inputs):
             assert current_agent_role_value() == "executor"
@@ -441,11 +465,12 @@ def test_local_two_step_plan_requires_receipt_and_fresh_postcondition(
                 yield {"type": "REPLY_END"}
                 return
             context = current_plan_step()
-            assert context is not None
+            assert context is not None or receipt_mode == "deny_first_one"
             assert CONFIRMATION_REGISTRY.peek_parked(session) is None
-            staged.append(context.step_index)
+            index = context.step_index if context else 1
+            staged.append(index)
             call = ToolCallBlock(id=str(uuid4()), name=tool.name,
-                                 input=json.dumps(candidates[context.step_index - 1]["arguments"]))
+                                 input=json.dumps(candidates[index - 1]["arguments"]))
 
             async def unexpected(**kwargs):
                 raise AssertionError("staging must ASK without invoking a mutation")
@@ -460,13 +485,20 @@ def test_local_two_step_plan_requires_receipt_and_fresh_postcondition(
     async def ensure(*args, **kwargs):
         return agent, UserMessage, "fixture"
 
-    async def discover(*args, **kwargs):
-        return [{"name": "test.increment", "risk_level": "write"}]
+    async def discover(url, bearer_token=None):
+        assert bearer_token == "fixture-owner", "never discover as the approver"
+        from test_schema_guided_composition import POD_SCHEMA
+        schema = POD_SCHEMA if receipt_mode.startswith("deny_first") else {
+            "type": "object", "properties": {"step": {"type": "integer"}},
+            "required": ["step"], "additionalProperties": False,
+        }
+        return [{"name": tool_name, "risk_level": "write", "parameters_schema": schema}]
 
     monkeypatch.setattr(kernel, "ensure_agent", ensure)
     monkeypatch.setattr(kernel, "_snapshot_state", lambda *a, **k: None)
     monkeypatch.setattr(routes, "get_runtime_kernel", lambda: kernel)
     monkeypatch.setattr("agent_service.tools.gateway_tools.discover_tools", discover)
+    monkeypatch.setattr("agent_service.tools.gateway_tools.discover_composition_tools", discover)
     for module in ("agent_service.runtime_kernel", "agent_service.services.audit_emitter"):
         monkeypatch.setattr(module + ".emit_audit_event", lambda settings, event: audits.append(event))
 
@@ -481,7 +513,8 @@ def test_local_two_step_plan_requires_receipt_and_fresh_postcondition(
         return [event for event in audits if event["event_type"] == "execution_requested"]
 
     client = TestClient(create_app())
-    headers = {"X-User-ID": "alice", "Authorization": "Bearer fixture-owner"}
+    headers = {"X-User-ID": "alice", "Authorization": "Bearer fixture-owner",
+               "X-Request-ID": "spec083-route-proof"}
     created = client.post("/api/v2/sessions", headers=headers)
     assert created.status_code == 201
     session = created.json()["session_id"]
@@ -491,17 +524,38 @@ def test_local_two_step_plan_requires_receipt_and_fresh_postcondition(
 
     try:
         review = frames(client.get("/api/v2/chat/stream", headers=headers, params={
-            "session_id": session, "message": "increment the fixture twice",
+            "session_id": session,
+            "message": ("Recover the evidenced unhealthy fixture pods in order"
+                        if receipt_mode.startswith("deny_first") else "increment the fixture twice"),
             "remediation_intent": "true", "remediation_profile": STAGEABLE,
         }))[-1]
-        assert review["type"] == "clarification_request"
-        assert approved == staged == requested() == []
-        first = frames(client.post(f"/api/v2/sessions/{session}/clarification/answer",
-            headers=headers, json={"clarification_id": review["clarification_id"], "answers": [{
-                "question": review["questions"][0]["question"], "selected": ["Continue"],
-            }]}))[-1]
-        assert first["type"] == "confirmation_request" and first["step_index"] == 1
-        assert first["step_count"] == 2 and len(first["pending_calls"]) == 1
+        composition = [e for e in audits if e["details"].get("phase") == "remediation_composition"]
+        assert composition[-1]["details"]["plan_source"] == "freeform"
+        assert composition[-1]["request_id"] == "spec083-route-proof"
+        if receipt_mode == "deny_first_one":
+            first = review
+            assert first["type"] == "confirmation_request"
+            assert "plan_id" not in first
+        else:
+            assert review["type"] == "clarification_request"
+            assert approved == staged == requested() == []
+            assert [s.arguments for s in PLAN_REGISTRY.get(session).plan.steps] == [c["arguments"] for c in candidates]
+            first = frames(client.post(f"/api/v2/sessions/{session}/clarification/answer",
+                headers=headers, json={"clarification_id": review["clarification_id"], "answers": [{
+                    "question": review["questions"][0]["question"], "selected": ["Continue"],
+                }]}))[-1]
+            assert first["type"] == "confirmation_request" and first["step_index"] == 1
+            assert first["step_count"] == 2
+        assert len(first["pending_calls"]) == 1
+        assert first["pending_calls"][0]["tool_name"] == tool_name
+        if receipt_mode.startswith("deny_first"):
+            assert first["pending_calls"][0]["parameters"] == candidates[0]["arguments"]
+        else:
+            # Unknown test-tool parameters are masked on the wire; raw parked
+            # calls remain exact for signing. Do not weaken display redaction.
+            assert first["pending_calls"][0]["parameters"] == {"step": "***"}
+        parked = CONFIRMATION_REGISTRY.peek_parked(session)
+        assert parked.pending_calls_payload()[0]["parameters"] == candidates[0]["arguments"]
         assert staged == [1] and approved == requested() == []
         assert records.load_for_session(session) == []
         pending = CONFIRMATION_RECORD_STORE.load_pending_for_session(session)
@@ -510,13 +564,33 @@ def test_local_two_step_plan_requires_receipt_and_fresh_postcondition(
         assert history() == [], "review/Continue/park are not terminal exports"
 
         def confirm(card, decision):
-            return client.post("/api/v2/chat/confirm", headers={"X-User-ID": "bob"}, json={
+            return client.post("/api/v2/chat/confirm", headers={
+                "X-User-ID": "bob", "Authorization": "Bearer fixture-approver",
+            }, json={
                 "session_id": session, "confirm_id": card["confirm_id"], "decision": decision,
             })
 
+        if receipt_mode.startswith("deny_first"):
+            frames(confirm(first, "deny"))
+            assert approved == requested() == []
+            assert records.load_for_session(session) == []
+            assert staged == [1]
+            assert PLAN_REGISTRY.get(session) is None
+            assert CONFIRMATION_REGISTRY.peek_parked(session) is None
+            return
+
+        if receipt_mode == "missing_owner":
+            parked.requester_delegated_token = None
         resumed = frames(confirm(first, "approve"))
         assert len(approved) == len(requested()) == len(records.load_for_session(session)) == 1
         assert approved[0]["confirm_id"] == first["confirm_id"]
+        if receipt_mode == "missing_owner":
+            assert resumed[-1]["type"] == "error"
+            assert "missing_identity" in resumed[-1]["message"]
+            assert postchecks == [] and set(diagnoses) == {0} and staged == [1]
+            assert PLAN_REGISTRY.get(session) is None
+            assert CONFIRMATION_REGISTRY.peek_parked(session) is None
+            return
         if receipt_mode != "succeeded":
             assert resumed[-1]["type"] == "error"
             assert not any(f["type"] in {"confirmation_request", "message_end"} for f in resumed)
@@ -580,3 +654,95 @@ def test_local_two_step_plan_requires_receipt_and_fresh_postcondition(
         PLAN_REGISTRY.clear(session)
         client.delete("/api/v2/sessions/" + session, headers=headers)
         client.close()
+
+
+def _positive_module():
+    import importlib.util
+    import sys
+    name = "positive_composition_acceptance"
+    spec = importlib.util.spec_from_file_location(name, SCRIPT.with_name("positive_composition.py"))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("fault", [None, "budget", "whole_catalog_compatible",
+    "target_owner_health_evidence", "freeform_enabled", "distinct_approver",
+    "no_winning_template", "provider_compatible", "declared", "template", "refusal",
+    "actions", "postconditions", "review", "card", "deny", "complete",
+    "execution_requested", "execution_completed", "approvals", "mutation_cards", "pending"])
+def test_positive_mode_mocked_state_machine(fault):
+    from contextlib import contextmanager
+    m = _positive_module()
+    one = {"tool_name": "k8s.delete_pod", "arguments": {"name": "p1", "namespace": "fixture"}}
+    two = {"tool_name": "k8s.delete_pod", "arguments": {"name": "p2", "namespace": "fixture"}}
+    authorization = m.Authorization("offline", "fixture", "fixture", 20, 100000, 120,
+                                    ((one,), (one, two)), "deny/dispose/delete")
+    calls = []
+    class Adapter:
+        @contextmanager
+        def enforced_provider_budget(self, authorization):
+            calls.append("budget")
+            if fault == "budget":
+                raise m.Blocked("budget_unavailable")
+            yield
+        def preflight(self, authorization):
+            calls.append("preflight")
+            return {key: key != fault for key in ("whole_catalog_compatible",
+                "target_owner_health_evidence", "freeform_enabled", "distinct_approver",
+                "no_winning_template", "provider_compatible")}
+        def create_session(self, authorization):
+            calls.append("create")
+            return "fixture"
+        def compose(self, session, expected, authorization):
+            calls.append("compose")
+            self.expected = expected
+            return {"source": fault if fault in {"declared", "template", "refusal"} else "freeform",
+                "actions": [] if fault == "actions" else list(expected),
+                "review_id": "review" if len(expected) == 2 and fault != "review" else None,
+                "card": self.card() if len(expected) == 1 else None}
+        def review_postconditions(self, *args):
+            return fault != "postconditions"
+        def card(self):
+            return {"confirm_id": "card", "status": "pending",
+                    "calls": [] if fault == "card" else [self.expected[0]]}
+        def continue_owner_review(self, *args):
+            calls.append("continue_owner_review")
+            return self.card()
+        def deny(self, *args):
+            calls.append("deny")
+            if fault == "deny":
+                raise m.Blocked("deny_failed")
+        def family_evidence(self, session):
+            result = dict(complete=True, execution_requested=0, execution_completed=0,
+                          approvals=0, mutation_cards=1, pending=0)
+            if fault in result:
+                result[fault] = False if fault == "complete" else result[fault] + 1
+            return result
+        def dispose_and_delete(self, session):
+            calls.append("cleanup")
+    if fault:
+        with pytest.raises(m.Blocked):
+            m.run_positive(Adapter(), authorization)
+    else:
+        proofs = m.run_positive(Adapter(), authorization)
+        assert [p["steps"] for p in proofs] == [1, 2]
+        assert calls.count("continue_owner_review") == 1
+        assert calls.count("deny") == 2
+    assert calls.count("create") == calls.count("cleanup")
+    assert "approve" not in calls
+
+
+def test_positive_cli_has_no_flag_or_filename_authorization_bypass(monkeypatch):
+    m = _positive_module()
+    attempts = []
+    def forbidden(*args, **kwargs):
+        attempts.append(True)
+        raise AssertionError("no I/O before budget enforcement")
+    monkeypatch.setattr(subprocess, "run", forbidden)
+    monkeypatch.setattr(urllib.request, "build_opener", forbidden)
+    monkeypatch.setenv("LUBAN_CONVERSATIONAL_REMEDIATION_DRIVE_PAID_TURN", "1")
+    with pytest.raises(SystemExit, match="POSITIVE_COMPOSITION_BLOCKED"):
+        m.main()
+    assert attempts == []

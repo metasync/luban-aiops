@@ -78,12 +78,16 @@ case "${1:---local}" in
     uv run --directory "$ROOT/products/agent-platform" pytest -q tests/test_conversational_remediation_livecheck.py
     printf '%s\n' 'CONVERSATIONAL_REMEDIATION_LIVECHECK_LOCAL_OK: pipeline and two-step receipt/postcondition guards passed; test-only receipts, no live mutation'
     exit 0 ;;
+  --live-positive)
+    python3 "$ROOT/shared/platform-ops/e2e/positive_composition.py"
+    exit $? ;;
   --live) ;;
-  *) printf '%s\n' 'Usage: conversational-remediation-livecheck.sh [--local|--live]' >&2
+  *) printf '%s\n' 'Usage: conversational-remediation-livecheck.sh [--local|--live|--live-positive]' >&2
      printf '%s\n' '  --local  mocked-I/O proof (default; no cluster, no paid call)' >&2
      printf '%s\n' '  --live   read-only cluster pre-flight; add' >&2
      printf '%s\n' '           LUBAN_CONVERSATIONAL_REMEDIATION_DRIVE_PAID_TURN=1 for' >&2
      printf '%s\n' '           the gated, billable one-turn park-or-refusal + zero-dispatch proof' >&2
+     printf '%s\n' '  --live-positive requires separate authorization and provider-boundary budget transport; blocks without them' >&2
      exit 2 ;;
 esac
 python3 - <<'PY'
