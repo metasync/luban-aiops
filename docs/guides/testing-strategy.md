@@ -149,6 +149,43 @@ Examples: `observability-livecheck` (SPEC-065 R-4), `diagnosis-livecheck`
 `documents`/`incident`/`mutating`/`skills`/`http-check` demos and
 `secret-delivery-demo` (in `make verify`).
 
+### SPEC-083 composition proof versus live acceptance
+
+The agent-platform [schema-guided suite](../../products/agent-platform/tests/test_schema_guided_composition.py)
+uses injected discovery/provider doubles and forbidden-I/O counters to prove whole
+catalog/artifact validation, supported schema categories, bounds, no fallback,
+deadlines/cancellation, two-token isolation, and staging-time drift refusal.
+[Route/livecheck tests](../../products/agent-platform/tests/test_conversational_remediation_livecheck.py)
+separately drive the real conversational entry, advisory review for two steps,
+exact one/two-step `k8s.delete_pod` proposals, first-card denial, cleanup, and zero
+execution. Legacy receipt-injection tests prove chaining only, not live worker
+acceptance. Existing template and flag-off regressions remain required.
+
+`make conversational-remediation-livecheck` runs these mocked proofs. Its legacy
+live safety smoke may accept a refusal or declared/template park; that is not
+positive schema-guided acceptance. The `--live-positive` mode exits blocked
+before I/O. Its acceptance controller now has an installed provider-boundary
+budget transport (`shared/platform-ops/e2e/provider_budget.py` +
+`positive_live_adapter.py`): a cumulative request/token/deadline lease reserved
+before every provider attempt, fail-closed reconciliation poisoning on
+missing/undersized usage, SDK transport retries pinned to 0, and deny/dispose-only
+decisions against the real in-process app with durable audit-family evidence.
+[Adapter proofs](../../products/agent-platform/tests/test_positive_live_adapter.py)
+exercise the lease/wrapper and drive the adapter through the controller offline
+(scripted model boundary, captured audit trail). The transport is reachable only
+via an explicit `--authorization <file>`; installing it is not live acceptance.
+
+A later authorized positive drive must name environment, provider/model, exact
+synthetic targets, cumulative request/token/time ceilings, no-retry policy, and
+cleanup. It must enforce those ceilings before provider requests, establish whole
+catalog compatibility and target/controller/health evidence, then prove both
+one-step and two-step **freeform** paths with exact actions/order, human postcondition
+assessment, advisory review where required, denial, and zero execution across the
+entire session family. Flags or post-hoc usage alone are not spend enforcement.
+Historical paid comparison fixtures, offline mocks, and a safe refusal cannot
+substitute for this gate. Track each evidence category separately in
+[SPEC-083 tasks](../specs/SPEC-083-schema-guided-remediation-composition/tasks.md).
+
 ## Contract-parity testing
 
 Changes to `shared/shared-contracts` schemas carry a contract-parity test in

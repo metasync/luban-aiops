@@ -268,6 +268,46 @@ Testing note:
 - keep adding focused tests as the runtime surface grows
 - the current package includes a lightweight `pytest`-based starting point for runtime configuration and placeholder behavior
 
+## Schema-guided remediation composition (SPEC-083, unreleased)
+
+The conversational remediation path prefers an eligible published template (tier 1).
+Otherwise, `AGENT_REMEDIATION_PLAN_FREEFORM_ENABLED` opts into schema-guided tier 2;
+its code default remains off. The declared single-step tier 3 is used only when
+free-form is disabled. Once tier 2 is attempted, `no_proposal`, `ineligible`,
+`invalid`, and `unavailable` terminate without review, staging, or silent fallback.
+Only a fully validated artifact becomes a `freeform` plan.
+
+- Discovery uses the requester's delegated token and a request-local, sorted
+  catalog of explicit write/admin definitions. One unsupported mutation schema,
+  ambiguous risk/name, or oversized definition rejects the whole catalog. Read
+  schemas are excluded from this subset check. No mutation callable is registered
+  on the read-only planner; no catalog or validator is cached across tokens.
+- The prompt includes sanitized parameter schemas; a fresh output name enum and
+  `Draft202012Validator` validate every step and argument before synthesis or stage
+  splitting. There is no key repair, coercion, defaulting, target invention,
+  bad-step removal, truncation, outer retry, or automatic model switch.
+- Schemas are rediscovered before immediate single-step staging, after owner
+  advisory review (including the remainder), and before each later free-form
+  step. Chaining uses the requester credential, never the approver's discovery
+  authority; missing credentials, schema/flag drift, and unavailable discovery
+  stop staging and clear consumed state.
+- Multi-step review is advisory. Every mutation still parks independently for a
+  distinct human and signed dispatch. Schema correctness proves neither target
+  grounding nor recovery: missing namespace/controller/health evidence remains
+  a gap. Single-step and final-step execution do not prove business recovery.
+
+Discovery is capped at 10 seconds within a 120-second composition deadline;
+parent cancellation propagates. SDK behavior can still generate multiple provider
+requests. Fixed [resource bounds and supported schema subset](../../docs/specs/SPEC-083-schema-guided-remediation-composition/spec.md#r-2-bounded-schema-guidance-and-authoritative-local-validation)
+are not billing caps. Safe outcome logs and existing audit events carry codes,
+counts, sizes, latency, and request/session correlation, not proposal bodies.
+
+Implementation is unreleased; [acceptance tasks](../../docs/specs/SPEC-083-schema-guided-remediation-composition/tasks.md)
+separate offline proof from pending positive live acceptance. The positive live
+CLI blocks before I/O until a verified provider-boundary budget transport exists
+and a separate drive is authorized. Contracts, models, GitOps flags, and versions
+are unchanged by this slice.
+
 ## Durable execution and recovery (SPEC-063)
 
 Approved action and flow writes register immutable intents in Postgres before

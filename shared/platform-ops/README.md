@@ -48,6 +48,61 @@ The current implementation provides a single development Kubernetes overlay unde
   and limits. Stock deploy does not automate that procedure. No wrapper proves
   exactly-once remote effects or cancellation of already dispatched work.
 
+## Conversational remediation acceptance
+
+From the workspace root:
+
+```sh
+make conversational-remediation-livecheck
+```
+
+This default `--local` mode runs mocked-I/O safety, route, and positive-controller
+tests. It uses no live cluster or paid provider. The existing `--live` mode performs
+a read-only cluster preflight; its separately authorized paid-turn flag drives the
+legacy branch-tolerant park-or-refusal safety smoke. Neither a refusal nor a
+published-template/declared-step park proves positive free-form composition.
+
+SPEC-083 adds a distinct entry:
+
+```sh
+sh shared/platform-ops/e2e/conversational-remediation-livecheck.sh --live-positive
+```
+
+It exits **POSITIVE_COMPOSITION_BLOCKED before I/O**, even if the legacy
+paid-turn flag is set. The injectable [controller](e2e/positive_composition.py)
+now has an installed production transport: [provider_budget.py](e2e/provider_budget.py)
+(a cumulative request/token/deadline lease enforced at the chat-model boundary,
+with SDK transport retries pinned to 0) and
+[positive_live_adapter.py](e2e/positive_live_adapter.py) (drives the real
+in-process agent app, reads durable audit-family evidence, and issues only
+denials/disposal). The transport is reached ONLY through an explicit operator
+authorization file:
+
+```sh
+uv run --directory products/agent-platform python \
+    shared/platform-ops/e2e/positive_composition.py --authorization <file>
+```
+
+Without that file the CLI blocks before any I/O; the `--live-positive` shell
+entry passes no authorization and therefore stays blocked. Offline proofs live
+in `products/agent-platform/tests/test_positive_live_adapter.py`. Installing
+the transport is not acceptance: no paid/provider turn has run through it.
+
+Before any authorized drive, obtain separate authorization naming the
+environment, provider/model, exact synthetic targets, cumulative request/token/time
+ceilings, retry policy, cleanup, and the distinct requester/approver identities
+with their token environment variables. Enforce spend and no-retry limits at the actual
+provider boundary; one SDK turn can make multiple requests. Read-only preflight
+must establish whole-mutation-catalog compatibility, target/controller/health
+evidence, flags, a distinct approver, and no winning template. Missing prerequisites
+block acceptance; do not change live tools, policies, or models to force a pass.
+The drive must prove both one-step and two-step `freeform` plans, exact calls/order,
+human-assessed postconditions, advisory review for two steps, first-card denial,
+zero approvals/execution across derived sessions, and disposal/deletion of every
+test session. See [SPEC-083 tasks](../../docs/specs/SPEC-083-schema-guided-remediation-composition/tasks.md)
+for offline evidence and outstanding live/release gates. The historical paid
+comparison runner remains retired; its unused allowance grants no new authority.
+
 ## Expected Integration Points
 
 - all deployable `products/` services

@@ -1,5 +1,16 @@
 # Spike: Tier-2 Free-Form Composition Usability
 
+> **Implementation follow-up, 2026-12-09:** the operator approved
+> [SPEC-083: Schema-Guided Remediation Composition](../specs/SPEC-083-schema-guided-remediation-composition/spec.md),
+> ratifying all five recommendations and pinning target v0.65.0. Status is
+> **in-progress**, with binding plan/tasks, production wiring, and offline proofs.
+> Positive live acceptance is blocked pending a provider-boundary budget transport
+> and separate authorization; the injectable positive-mode controller is not a live
+> adapter. Commit/push, paid/live calls, model changes, release/version bump, and
+> deployment remain separate gates. The experiment record below is preserved;
+> its candidate/unallocated/no-implementation statements describe the earlier
+> experiment scope, not the subsequent spec approval. The paid runner stays retired.
+
 Status: bounded prototype/evaluation scope **approved by the operator 2026-12-08**;
 re-pinned isolated comparison **completed** within the original cumulative budget.
 The isolated offline prototype and safety tests are authorized. The operator also

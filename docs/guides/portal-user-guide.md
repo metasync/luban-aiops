@@ -106,6 +106,41 @@ credentials and discovery knobs, and the
 [Luban-Hosted Small Model Guide](luban-llm-guide.md) for self-hosted
 entries.
 
+### Schema-guided remediation proposals (SPEC-083, unreleased)
+
+When the conversational remediation path is invoked, diagnosis remains read-only.
+An eligible published remediation template takes precedence. With free-form
+composition enabled, the planner otherwise proposes actions using freshly
+discovered tool schemas; the platform validates the entire proposal before
+review or staging. With that flag disabled, the existing declared single-step
+path remains available. This adds no portal button or automatic remediation.
+
+- A no-proposal, ineligible, invalid, or unavailable composition result ends that
+  attempt without a mutation card. It does not silently select a different action,
+  repair arguments, or switch models. Preserve the refusal code and session ID
+  when reporting a failure; unsupported catalog schemas or missing evidence need
+  investigation, not weaker checks.
+- Multi-step plans first ask the session owner for advisory review. **Continue is
+  not mutation approval.** Each proposed mutation still parks separately for a
+  distinct authorized human. A single-step proposal proceeds directly to that card.
+- Inspect the exact tool, arguments, namespace, target, order, and postcondition.
+  Schema-valid arguments do not prove the target is grounded, safe, or authorized.
+  Missing controller/UID/health evidence remains a gap; a name prefix does not
+  establish ownership, and replacement creation or mere progress is not recovery.
+- Fresh requester-scoped discovery revalidates proposals after review and before
+  later staging. Tool/schema changes, disabled free-form composition, or missing
+  requester credentials can stop the plan even after review; the approver's token
+  is not used to replace the requester's identity.
+- Deny an incorrect card or one whose target you cannot verify. Existing secret
+  masking can also hide a nonsecret target repeated in proposal prose; schema
+  validity does not make that card inspectable. Do not disable masking to approve.
+  Existing per-step approval and signed dispatch remain mandatory; completion of
+  a single or final step is not proof of business recovery.
+
+Implementation and offline proofs do not establish deployed availability. Positive
+live one-step and two-step park/deny acceptance is still gated separately; see
+[SPEC-083 acceptance status](../specs/SPEC-083-schema-guided-remediation-composition/tasks.md).
+
 ## Studio
 
 **Studio** (SPEC-056) is the skill-development workspace: the same chat
