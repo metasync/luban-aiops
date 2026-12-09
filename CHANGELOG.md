@@ -11,10 +11,50 @@ portal is enforced by `make validate-version`.
 Versions prior to 0.1.0 were not numbered; Release 0 foundation work and
 Release 1 entries are grouped retrospectively under 0.1.0.
 
-## Unreleased
+## 0.65.0 — 2026-12-09
+
+A feature release: **schema-guided remediation composition** (SPEC-083) — the
+opt-in tier-2 free-form path now composes against a request-local catalog of
+discovered mutation parameter schemas, a fresh tool-name enum, and strict local
+whole-artifact/per-tool argument validation before review or staging, with typed
+terminal outcomes and no silent declared-step fallback. Current-token
+revalidation at the existing staging boundaries and requester-credential
+continuation preserve every authority/approval contract; `execution-request`
+and `agent-stream-event` stay **byte-unchanged** and the audit `event_type` enum
+stays closed. The release carries the gated positive live-acceptance machinery
+and its **PASSED** one/two-step drive (r8, zero execution), plus the two
+live-found defect fixes (gateway `web.type` catalog-contract description bound;
+field-aware `structured_redactor` projection keeping internal execution
+arguments raw while every display/durable surface masks independently).
 
 ### Added
 
+- **Schema-guided remediation composition (SPEC-083).** The opt-in
+  tier-2 production path uses a bounded requester-local mutation-schema catalog,
+  fresh tool-name enum, and strict whole-artifact/per-tool argument validation.
+  Unsupported mutation metadata rejects the whole catalog; no schema weakening,
+  argument repair/coercion/defaulting, or silent declared-step fallback. Typed
+  terminal outcomes, 10-second discovery and 120-second composition deadlines,
+  safe correlated outcome evidence, and fresh validation before single-step,
+  post-review (including remainder), and chained staging preserve existing
+  authority/approval contracts. Confirmation continuation retains requester
+  credentials instead of using the approver's token; missing owner identity blocks
+  further diagnosis/staging. Tier-1 and flag-off tier-3 behavior remain unchanged.
+- **SPEC-083 offline acceptance and gated controller.** Schema/boundary/identity/
+  cancellation regressions and real-route one/two-step park-and-deny proofs use
+  injected provider/discovery doubles. The positive livecheck controller now has
+  an installed provider-boundary budget transport: a cumulative request/token/
+  deadline lease reserved before every provider attempt, fail-closed usage
+  reconciliation, SDK transport retries pinned to 0, and a deny/dispose-only live
+  adapter driving the real in-process app with durable audit-family evidence.
+  Offline adapter proofs cover the lease/wrapper and the full deny-only acceptance
+  flow. The CLI still blocks before I/O without an explicit `--authorization
+  <file>`. **Positive live acceptance PASSED (2026-12-09, drive r8)** under a
+  separately ratified dev-k8s authorization: the one-step and two-step `freeform`
+  scenarios composed the exact authorized targets/order against live
+  crash-looping evidence, traversed owner advisory review (two-step), parked for
+  a distinct human, and were denied with zero execution/approval across the
+  derived-session family; cleanup restored the rehearsal workload.
 - **Isolated tier-2 composition experiment (not production wiring).** An injected-I/O
   prototype, frozen synthetic fixtures, and offline safety tests compare delivered
   free-form composition with discovered parameter-schema guidance, a fresh tool-name
@@ -34,6 +74,12 @@ Release 1 entries are grouped retrospectively under 0.1.0.
 
 ### Documentation
 
+- SPEC-083 product, operator, configuration, testing, and platform-ops guidance
+  documents source selection, terminal refusals, advisory versus mutation approval,
+  schema versus grounding/recovery limits, and the passed positive live
+  acceptance record (drive r8) with both live-found defect fixes.
+  Spec/index/roadmap status flips to `delivered` with this release;
+  historical comparison evidence remains separate and unchanged.
 - **Completed comparison and model inventory.** The composition memo and unchanged
   raw reports record 20 revised fixture slots (18 new provider requests): **6/6**
   exact-action candidate positives versus **0/6** baseline, whose wrong `pod_name`
@@ -50,6 +96,19 @@ Release 1 entries are grouped retrospectively under 0.1.0.
 
 ### Fixed
 
+- **Two live-found composition defects (SPEC-083 live acceptance).** The gateway
+  `web.type` description exceeded the 512-character catalog contract, failing the
+  whole mutation catalog closed; the connector description is now bounded, with
+  a whole-catalog contract regression. The reply boundary's blanket prose-literal
+  redaction over-masked the composition's structured execution arguments whenever
+  a secret-hinting diagnosis harvested grounded identifiers (pod names included);
+  a field-aware `structured_redactor` projection now keeps internal execution
+  arguments raw — the same sensitivity class as the raw parked payload signing
+  re-reads — while prose fields keep the literal guarantee and every
+  display/durable surface (parked card, plan review card, plan export, state
+  snapshot) keeps its existing independent masking, unchanged. An R-7-on-arguments
+  variant was tried and rejected: it broke non-string schema validation and would
+  silently substitute `***` into most of the catalog's execution inputs.
 - **Plan-chain console log fields (SPEC-082 review follow-up L-3).** The six
   SPEC-081 lifecycle logs now render session/plan/step correlation in printf-style
   messages, so the default console formatter no longer drops those fields. Safe

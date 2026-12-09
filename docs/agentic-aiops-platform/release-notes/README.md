@@ -10,6 +10,20 @@ waves and validation outcomes rather than published product releases.
 
 ## Available Notes
 
+- `2026-12-09-spec-083-schema-guided-remediation-composition.md`
+  - feature (v0.65.0) — the opt-in tier-2 free-form path composes against a
+    request-local catalog of discovered mutation parameter schemas, a fresh
+    tool-name enum, and strict local whole-artifact/per-tool argument validation;
+    typed terminal outcomes with no declared-step substitution, current-token
+    revalidation at existing staging boundaries, and requester-credential
+    continuation. Carries the gated positive live-acceptance machinery
+    (provider-boundary budget lease + retry-pinned wrapper + deny/dispose-only
+    adapter), the **PASSED** one/two-step positive live acceptance (drive r8,
+    zero execution), and the two live-found defect fixes (gateway `web.type`
+    description >512 catalog contract; field-aware `structured_redactor`
+    projection keeping internal execution arguments raw while every
+    display/durable surface masks independently). No contract, policy-action,
+    audit-`event_type`, or new-flag change.
 - `2026-12-06-spec-082-postcondition-targeted-verification.md`
   - feature (v0.64.0) — makes the SPEC-081 between-step verification seam
     postcondition-targeted: a bounded, read-only, postcondition-scoped probe

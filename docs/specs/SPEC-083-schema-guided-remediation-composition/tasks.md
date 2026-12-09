@@ -217,5 +217,39 @@ that limitation resolved. Positive live acceptance must not bypass it.
   32 subtests passed** (`.s83-maskfix-full2.log`), including the restored
   SPEC-081 livecheck two-step proofs and the AST role-axis vocabulary proof
   admitting the process-local `structured_redactor` seam.
-- SPEC-083 remains `in-progress` until the release train completes; VERSION
-  unchanged (0.64.0) pending the approved v0.65.0 bump.
+- SPEC-083 delivery gate: see the v0.65.0 release-train record below.
+
+### Delivery gate record (2026-12-09, v0.65.0 release train)
+
+- Root `make verify` **PASSED end-to-end, exit 0** (`.s83-verify.log`):
+  agent-platform **2493** (32 subtests), tool-gateway **1087**,
+  platform-gateway **564**, skills-hub **296**, audit-service **150**,
+  incident-service **138**, identity-broker **63**, execution-runtime **94**,
+  portal **622** (44 files) + clean `tsc && vite build`, policy **169 api /
+  42 tools**, version/secret/password-policy validation, audit-contract and
+  delegated custody/runtime/multi-process/edge proofs, and the SPEC-063
+  execution-failure campaign **797 passed, 2 deselected, exit 0**.
+- Gate blocker found and fixed: under load, the portal vitest suite exited
+  non-zero with an uncaught `window is not defined` (react-dom scheduler task
+  outliving jsdom teardown, attributed to `IncidentsView.test.tsx`) while all
+  622 tests passed — the exact failure mode the shared drain comment in
+  `src/test/setup.ts` prescribes raising the ceiling for. `DRAIN_ITERATIONS`
+  3 → 6 (test-harness only; committed separately). Two consecutive full-suite
+  failures reproduced it; the raised ceiling passed `make portal-test` and the
+  full verify.
+- 27-surface lockstep bump 0.64.0 → 0.65.0: VERSION, 8 pyproject, 8 metadata
+  SERVICE_VERSION, 2 `__version__`, 8 uv.lock via plain per-product `uv lock`
+  (no whole-file substitution). Verified: `make validate-version` OK; each
+  uv.lock diff exactly one self-version line (editable anchor); zero leftover
+  old-semver self-packages; all eight frozen `SERVICE_VERSION` imports report
+  0.65.0.
+- Split commits (local): `8a3f5004` composition feature (agent-platform +
+  crash-campaign probe), `a704d7ab` gateway `web.type` catalog-contract fix,
+  `7570327a` gated positive-acceptance machinery (platform-ops + adapter
+  tests), `a1092730` portal drain ceiling, `43e7aaff` spec/guidance records;
+  the release commit carries the bump, CHANGELOG close into
+  `## 0.65.0 — 2026-12-09`, the dated release note + index, and the
+  spec/index/roadmap `delivered` flips. Annotated tag `v0.65.0`.
+- Remaining separate gates: the offered L3 deep security review before push,
+  push, `make build` + `make deploy` (dev-k8s), and post-deploy verification.
+  SPEC-083 status: `delivered` as of the release commit.

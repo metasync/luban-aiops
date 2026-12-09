@@ -2,10 +2,11 @@
 
 ## Status
 
-- status: `in-progress`
+- status: `delivered`
 - owner: chi
 - created: 2026-12-08
 - approved: 2026-12-09
+- delivered: 2026-12-09 as v0.65.0
 - release slice: R4 bounded-action usability follow-up; **v0.65.0**, pinned on approval
 - depends on: [SPEC-081](../SPEC-081-multi-step-remediation-plans/spec.md), [SPEC-082](../SPEC-082-postcondition-targeted-verification/spec.md)
 - related ADRs: [ADR-0011](../../adr/0011-composition-carries-no-authority.md), [ADR-0017](../../adr/0017-bounded-read-only-multi-agent-orchestration.md)
@@ -35,8 +36,11 @@
 > `structured_redactor` projection: internal execution input stays raw — the
 > same class as the raw parked payload signing re-reads — while prose fields
 > keep the literal guarantee and every display/durable surface masks
-> independently, unchanged). This spec is not delivered until the release train
-> completes; VERSION is unchanged.
+> independently, unchanged). **Delivered 2026-12-09 as v0.65.0**: root `make
+> verify` green end-to-end (agent-platform 2493 + 32 subtests, tool-gateway
+> 1087, portal 622, SPEC-063 campaign 797 passed exit 0), the 27-surface
+> lockstep bump, split commits, and the annotated tag landed in the release
+> train; push and deployment remain separate gates recorded in [tasks](tasks.md).
 
 ## Summary
 
@@ -388,6 +392,18 @@ instruction on 2026-12-09; the resolved decisions are retained below.
 
 ## Changelog
 
+- 2026-12-09: delivered as v0.65.0. Delivery gate closed: root `make verify`
+  green end-to-end (every product suite, portal tests/build, policy/version/
+  secret/password validations, delegated proofs, SPEC-063 campaign **797
+  passed, exit 0**); a load-surfaced portal vitest teardown race fixed by
+  raising the documented scheduler-drain ceiling (3 → 6, test-harness only).
+  27-surface lockstep bump verified (validate-version OK; each uv.lock exactly
+  one self-version line; all eight frozen SERVICE_VERSION imports 0.65.0).
+  Split commits: composition feature, gateway catalog-contract fix, gated
+  positive-acceptance machinery, portal drain ceiling, spec/guidance records,
+  and the release commit carrying the bump + delivered flips; annotated tag
+  `v0.65.0`. Push (after the offered L3 deep review) and deployment remain
+  separate gates.
 - 2026-12-09: positive live acceptance PASSED (drive r8, dev-k8s, deny-only,
   zero execution) under the ratified authorization; evidence archived in
   `.workspaces/spec083-r8-evidence/`. Live-found fixes ratified and implemented:
