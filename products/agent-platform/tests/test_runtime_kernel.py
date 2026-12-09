@@ -960,6 +960,53 @@ def test_reply_text_without_schema_returns_none_structured(monkeypatch):
     assert agent.seen_schemas == [None]
 
 
+def test_reply_text_structured_redactor_seam(monkeypatch):
+    """SPEC-083: the composition turn overrides the blanket structured-output
+    masking with a field-aware projection; the default posture is unchanged
+    for every other caller, and prose fields keep the literal guarantee."""
+    from agent_service.services.prose_redaction import StreamingProseRedactor
+    from agent_service.services.remediation_composition import redact_composition_artifact
+
+    pod = "scratch-restart-demo-694684cfb8-7qkq9"
+    artifact = {"steps": [{"tool_name": "k8s.delete_pod",
+                           "arguments": {"name": pod, "namespace": "dev-luban-aiops"},
+                           "intent": "replace pod " + pod,
+                           "expected_postcondition": "Pod " + pod + " is Ready."}]}
+
+    class CompositionAgent:
+        def __init__(self):
+            self.state = FakeAgentState()
+
+        async def reply(self, msg, structured_schema=None):
+            return SimpleNamespace(content="composed", structured_output=artifact)
+
+    kernel = AgentKernel(settings=RuntimeSettings(api_key="test-key"))
+    agent = CompositionAgent()
+
+    async def fake_build_agent(session_id, bearer_token=None, model_id=None, read_only=False, routing_allowed=False):
+        return (agent, FakeUserMsg, kernel.settings.provider)
+
+    monkeypatch.setattr(kernel, "_build_agent", fake_build_agent)
+    # Deterministic harvest: the pod name is a harvested literal this turn.
+    monkeypatch.setattr(kernel, "_prose_redactor",
+                        lambda agent, message, session_id: StreamingProseRedactor((pod,), set()))
+
+    # Default: the blanket literal layer masks the target inside arguments.
+    _, structured = asyncio.run(
+        kernel.reply_text("compose", "ses-mask", "alice", response_schema=SCHEMA)
+    )
+    assert structured["steps"][0]["arguments"]["name"] == "***"
+
+    # Override: internal execution arguments stay raw; prose still masks.
+    _, structured = asyncio.run(
+        kernel.reply_text("compose", "ses-mask", "alice", response_schema=SCHEMA,
+                          structured_redactor=redact_composition_artifact)
+    )
+    assert structured["steps"][0]["arguments"] == {"name": pod, "namespace": "dev-luban-aiops"}
+    assert pod not in structured["steps"][0]["intent"]
+    assert pod not in structured["steps"][0]["expected_postcondition"]
+
+
 # ---------------------------------------------------------------------------
 # SPEC-017 R-3: conversation state persistence
 # ---------------------------------------------------------------------------

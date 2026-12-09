@@ -335,7 +335,10 @@ class TestStagingRolesPinnedToCanonicalBundle:
 # ---------------------------------------------------------------------------
 class TestPerStepRoleAxisOnPlanPath:
     @pytest.fixture(autouse=True)
-    def _isolate_plan_registry(self):
+    def _isolate_plan_registry(self, monkeypatch):
+        monkeypatch.setattr(
+            "agent_service.tools.gateway_tools.discover_composition_tools", _fake_discover
+        )
         yield
         PLAN_REGISTRY._by_session.clear()
 

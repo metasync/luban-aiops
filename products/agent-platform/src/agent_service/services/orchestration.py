@@ -45,7 +45,9 @@ loop's ``read_only=True`` admission (R-8 point 3 / OQ-4).
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
@@ -55,6 +57,10 @@ from agent_service.services.agent_role import (
     AgentRole,
     agent_role_scope,
     current_agent_role_value,
+)
+from agent_service.services.remediation_composition import (
+    COMPOSITION_SECONDS, DISCOVERY_SECONDS, CompositionRejected, CompositionResult,
+    build_catalog, proposal_prompt, redact_composition_artifact,
 )
 from agent_service.services.plan_context import (
     PlanStepContext,
@@ -590,6 +596,7 @@ async def run_conversational_remediation(
     model_id: str | None = None,
     require_plan_review: bool = False,
     prior_plan: RemediationPlan | None = None,
+    request_id: str | None = None,
 ) -> ConversationalRemediationResult:
     """Drive one human-requested diagnose → propose → stage turn (SPEC-078 R-1/R-2).
 
@@ -666,18 +673,23 @@ async def run_conversational_remediation(
             session_id=session_id, user_name=user_name, bearer_token=bearer_token, model_id=model_id,
         )
     if plan is None and freeform_enabled:
-        admitted_tools = await _resolve_admitted_tools(kernel, bearer_token)
-        candidates = await compose_remediation_candidates(
-            kernel,
-            profile=profile,
-            goal=planning_goal,
-            diagnosis=diagnosis.diagnosis,
-            admitted_tools=admitted_tools,
-            session_id=session_id,
-            user_name=user_name,
-            bearer_token=bearer_token,
-            model_id=model_id,
+        composition = await compose_remediation_candidates(
+            kernel, profile=profile, goal=planning_goal, diagnosis=diagnosis,
+            session_id=session_id, user_name=user_name, bearer_token=bearer_token,
+            model_id=model_id, request_id=request_id,
         )
+        if composition.outcome == "invalid":
+            # Preserve the existing admission-error -> HTTP 422 mapping.
+            raise FreeFormStepRejected(composition.code)
+        if composition.outcome != "valid":
+            from agent_service.runtime_kernel import BlockingReply
+
+            return ConversationalRemediationResult(diagnosis, BlockingReply(
+                f"Remediation composition {composition.outcome}: {composition.code}. "
+                "No step was staged."
+            ))
+        admitted_tools = composition.names
+        candidates = composition.candidates
     if plan is None:
         plan = synthesize_remediation_plan(
             profile=profile,
@@ -746,10 +758,9 @@ async def stage_reviewed_plan(
     active.review_confirm_id = None
     diagnosis = active.review_diagnosis
     try:
-        if active.plan.source in (FREEFORM_STEP_SOURCE, TEMPLATE_STEP_SOURCE):
-            if (active.plan.source == FREEFORM_STEP_SOURCE
-                    and not kernel.settings.remediation_plan_freeform_enabled):
-                raise FreeFormStepRejected("freeform_disabled")
+        # Free-form schemas (including remainder) are checked by the shared
+        # immediate staging seam below. Templates keep their existing admission.
+        if active.plan.source == TEMPLATE_STEP_SOURCE:
             admitted = await _resolve_admitted_tools(kernel, bearer_token)
             synthesize_remediation_plan(
                 profile=active.profile, diagnosis=diagnosis, admitted_tools=admitted,
@@ -760,6 +771,8 @@ async def stage_reviewed_plan(
                     "expected_postcondition": step.expected_postcondition,
                 } for step in active.plan.steps],
             )
+        if PLAN_REGISTRY.get(session_id) is not active:
+            raise FreeFormStepRejected("plan_no_longer_active")
         # Free the one-park-per-session slot BEFORE staging step 1 so its park
         # can register (R-2). Idempotent; the `finally` below is the authoritative
         # cleanup that also covers the failure paths.
@@ -770,7 +783,8 @@ async def stage_reviewed_plan(
             bearer_token=bearer_token, model_id=model_id,
         )
     except BaseException:
-        PLAN_REGISTRY.clear(session_id, outcome="failed")
+        if PLAN_REGISTRY.get(session_id) is active:
+            PLAN_REGISTRY.clear(session_id, outcome="failed")
         raise
     finally:
         CONFIRMATION_REGISTRY.resolve(session_id, review_confirm_id)
@@ -788,9 +802,16 @@ async def _stage_composed_plan(
     # v0.62.x (no plan context, no plan fields on the frame or the durable card).
     from agent_service.services.hitl_confirmations import PLAN_REGISTRY
 
+    reviewed = PLAN_REGISTRY.get(session_id)
+    if plan is not None and plan.source == FREEFORM_STEP_SOURCE:
+        await _revalidate_freeform_steps(
+            kernel, steps=plan.steps + plan.remainder, diagnosis=diagnosis,
+            profile=profile, bearer_token=bearer_token,
+        )
+        if PLAN_REGISTRY.get(session_id) is not reviewed:
+            raise FreeFormStepRejected("plan_no_longer_active")
     first_step = plan.steps[0] if plan is not None else None
     plan_step = None
-    reviewed = PLAN_REGISTRY.get(session_id)
     if plan is not None and (plan.step_count >= 2 or plan.remainder or plan.stage > 1
                              or (reviewed is not None and reviewed.plan.plan_id == plan.plan_id)):
         active = PLAN_REGISTRY.get(session_id)
@@ -882,8 +903,9 @@ async def _stage_composed_plan(
 #     stageable profiles exist, which would make R2 near-inert), so the composed
 #     free-form plan SUPERSEDES the single declared step. A diagnosis-only profile
 #     never gains a mutating step (Non-Goal) and composes nothing.
-#   tier 3 (fallback) — the single runbook-declared step, when no template is
-#     admitted and no free-form plan composes (knob off / no candidates).
+#   tier 3 — the single runbook-declared step, when no template is admitted
+#     and the free-form knob is off. SPEC-083 makes every attempted tier-2
+#     non-valid result terminal before this pure synthesis helper is called.
 #     Byte-identical to the R1 single-proposal path (the executor staging turn
 #     proposes the concrete call).
 #
@@ -1057,9 +1079,10 @@ def synthesize_remediation_plan(
     candidate that violates a guardrail raises :class:`FreeFormStepRejected`
     (fail-closed — the whole plan is refused rather than silently dropping the
     bad step or falling back to the declared step, so a partially-unguarded plan
-    can never park). When no free-form plan composes, the single runbook-declared
-    step is the fallback (tier 3) — byte-identical to the R1 single-proposal
-    path. A DIAGNOSIS-ONLY profile (``remediation_shape is None``) never gains a
+    can never park). This pure helper retains its historical empty-candidate
+    declared result for templates/experiment compatibility. Production SPEC-083
+    stops non-valid tier-2 results before synthesis; tier 3 requires flag-off.
+    A DIAGNOSIS-ONLY profile (``remediation_shape is None``) never gains a
     mutating step (Non-Goal) and returns ``None``.
 
     Over-cap splitting (R-9) is a separate concern applied to the returned plan's
@@ -1153,9 +1176,9 @@ def synthesize_remediation_plan(
 # binds ``executor`` for provenance yet runs ``read_only=True``: it can compose a
 # proposal but structurally cannot dispatch one, and it never parks (the
 # executor ASK-event path in ``reply_text`` arms only for ``read_only=False``).
-# Every candidate it returns is still vetted downstream by the guardrail package
-# in ``synthesize_remediation_plan`` (fail-closed), so a malformed or empty
-# proposal simply yields no free-form plan and the tier-3 declared step stands.
+# Historical schema/prompt/extractor below are retained for the frozen experiment
+# baseline. Production SPEC-083 uses the request-local catalog and strict validator
+# instead: malformed/empty output terminates without a declared-step substitution.
 # ---------------------------------------------------------------------------
 PLAN_PROPOSAL_SCHEMA: dict = {
     "type": "object",
@@ -1226,10 +1249,9 @@ def _plan_proposal_prompt(
 def _extract_candidates(structured: dict | None) -> list[dict]:
     """Normalize the planning turn's structured output into candidate dicts.
 
-    Tolerant by design: a missing/invalid payload yields an empty list (no
-    free-form plan composes, so the tier-3 declared step stands) rather than
-    raising — the guardrail package in ``synthesize_remediation_plan`` is the
-    fail-closed authority on each candidate that IS returned.
+    Historical experiment baseline only, not the production tier-2 boundary.
+    This tolerant extraction intentionally remains reproducible. SPEC-083 uses
+    complete-artifact validation and never calls this normalizer.
     """
     if not isinstance(structured, dict):
         return []
@@ -1315,43 +1337,143 @@ async def published_remediation_plan(
     return None
 
 
-async def compose_remediation_candidates(
-    kernel,
-    *,
-    profile: DiagnosisProfile,
-    goal: str,
-    diagnosis: str,
-    admitted_tools: frozenset[str],
-    session_id: str,
-    user_name: str,
-    bearer_token: str | None,
-    model_id: str | None = None,
-) -> list[dict]:
-    """Elicit the agent-composed free-form candidate steps (SPEC-081 R-1).
+async def _composition_catalog(kernel, bearer_token):
+    from agent_service.tools.gateway_tools import discover_composition_tools
 
-    Runs ONE read-only ``executor`` turn over ``{session_id}::orch::planning``
-    that emits the ordered candidate plan as kernel-validated structured output
-    (SPEC-017 R-2). Returns the normalized candidate dicts — possibly empty when
-    the turn produced no usable structured output. This composes a proposal and
-    dispatches nothing: it never parks (read-only), never widens the executor's
-    reach, and every returned candidate is still vetted by the guardrail package
-    before any step can park. The per-step ``agent_roles_any`` axis (R-5) fires
-    at each STAGING seam downstream, not here.
-    """
+    url = getattr(kernel.settings, "tool_gateway_url", None)
+    if not url:
+        raise RuntimeError("discovery_unconfigured")
+    async with asyncio.timeout(DISCOVERY_SECONDS):
+        definitions = await discover_composition_tools(url, bearer_token)
+    return build_catalog(definitions)
+
+
+def _composition_eligibility(kernel, profile, diagnosis, bearer_token):
+    if not getattr(kernel.settings, "remediation_plan_freeform_enabled", False):
+        return "freeform_disabled"
+    if profile.remediation_shape is None:
+        return "profile_not_stageable"
+    if diagnosis.budget_limited:
+        return "diagnosis_incomplete"
+    if not bearer_token:
+        return "missing_identity"
+    return None
+
+
+def _record_composition(kernel, result, session_id, user_name, started, request_id):
+    from agent_service.services.audit_emitter import build_audit_event, emit_audit_event
+
+    details = {
+        "phase": "remediation_composition", "composition_outcome": result.outcome,
+        "code": result.code, "plan_source": "freeform" if result.outcome == "valid" else None,
+        "catalog_count": result.catalog_count, "catalog_bytes": result.catalog_bytes,
+        "elapsed_ms": round((time.monotonic() - started) * 1000),
+    }
+    correlation = request_id or "untracked"
+    LOGGER.info(
+        "remediation composition: session_id=%s request_id=%s outcome=%s code=%s "
+        "source=%s catalog_count=%d catalog_bytes=%d elapsed_ms=%d",
+        session_id, correlation, result.outcome, result.code, details["plan_source"],
+        result.catalog_count, result.catalog_bytes, details["elapsed_ms"],
+        extra={"session_id": session_id, "request_id": correlation, **details},
+    )
     with agent_role_scope(AgentRole.EXECUTOR):
-        reply = await kernel.reply_text(
-            message=_plan_proposal_prompt(goal, profile, diagnosis, admitted_tools),
-            # A read-only composition turn on its own orchestration sub-session,
-            # so it never touches the owning session's park slot or transcript.
-            session_id=f"{session_id}::orch::planning",
-            user_name=user_name,
-            bearer_token=bearer_token,
-            response_schema=PLAN_PROPOSAL_SCHEMA,
-            model_id=model_id,
-            read_only=True,
+        emit_audit_event(kernel.settings, build_audit_event(
+            "chat_completed", correlation, "success" if result.outcome in ("valid", "no_proposal") else "error",
+            session_id=session_id, username=user_name, subject=user_name,
+            agent_role=current_agent_role_value(), details=details,
+        ))
+
+
+async def compose_remediation_candidates(
+    kernel, *, profile: DiagnosisProfile, goal: str, diagnosis: DiagnosisResult,
+    session_id: str, user_name: str, bearer_token: str | None,
+    model_id: str | None = None, deadline: float | None = None,
+    request_id: str | None = None,
+) -> CompositionResult:
+    """One bounded read-only elicitation, with terminal typed outcomes (SPEC-083).
+
+    A parent cancellation/deadline is never swallowed. No application retry,
+    model switch, toolkit widening, normalization or fallback occurs here.
+    Inherited SDK turns may still involve multiple provider requests.
+    """
+    started = time.monotonic()
+    catalog = None
+    reason = _composition_eligibility(kernel, profile, diagnosis, bearer_token)
+    result = CompositionResult("ineligible", reason or "empty_catalog")
+    if not reason:
+        try:
+            stop = asyncio.get_running_loop().time() + COMPOSITION_SECONDS
+            if deadline is not None:
+                stop = min(stop, deadline)
+            async with asyncio.timeout_at(stop):
+                catalog = await _composition_catalog(kernel, bearer_token)
+                if catalog.tools:
+                    prompt = proposal_prompt(
+                        goal=goal, profile_name=profile.name, shape=profile.remediation_shape,
+                        diagnosis=diagnosis.diagnosis, catalog=catalog,
+                    )
+                    with agent_role_scope(AgentRole.EXECUTOR):
+                        reply = await kernel.reply_text(
+                            message=prompt, session_id=f"{session_id}::orch::planning",
+                            user_name=user_name, bearer_token=bearer_token,
+                            response_schema=catalog.output_schema(), model_id=model_id, read_only=True,
+                            structured_redactor=redact_composition_artifact,
+                        )
+                    if getattr(reply, "failure_code", None) or getattr(reply, "authorization_required", None):
+                        result = CompositionResult("unavailable", "provider_unavailable")
+                    else:
+                        _, structured = reply
+                        candidates = catalog.validate(structured)
+                        for step in candidates:
+                            _validate_freeform_step(
+                                tool_name=step["tool_name"], arguments=step["arguments"],
+                                expected_postcondition=step["expected_postcondition"],
+                                admitted_tools=catalog.names,
+                                freeform_enabled=kernel.settings.remediation_plan_freeform_enabled,
+                                diagnosis_complete=not diagnosis.budget_limited,
+                            )
+                        result = CompositionResult(
+                            "valid" if candidates else "no_proposal",
+                            "validated" if candidates else "empty_proposal", candidates, catalog.names,
+                        )
+        except (CompositionRejected, FreeFormStepRejected) as exc:
+            result = CompositionResult("invalid", exc.code)
+        except TimeoutError:
+            result = CompositionResult("unavailable", "composition_timeout")
+        except Exception:
+            result = CompositionResult("unavailable", "composition_unavailable")
+    if catalog is not None:
+        result = replace(result, catalog_count=len(catalog.tools), catalog_bytes=catalog.byte_size)
+    _record_composition(kernel, result, session_id, user_name, started, request_id)
+    return result
+
+
+async def _revalidate_freeform_steps(kernel, *, steps, diagnosis, profile, bearer_token):
+    """Fresh current-token validation before staging; never persist the catalog."""
+    reason = _composition_eligibility(kernel, profile, diagnosis, bearer_token)
+    if reason:
+        raise FreeFormStepRejected(reason)
+    try:
+        catalog = await _composition_catalog(kernel, bearer_token)
+        artifact = {"steps": [{
+            "tool_name": step.tool_name, "arguments": step.arguments, "intent": step.intent,
+            "expected_postcondition": step.expected_postcondition,
+        } for step in steps]}
+        candidates = catalog.validate(artifact)
+        # Flag can change during discovery; guardrails run after the await too.
+        synthesize_remediation_plan(
+            profile=profile, diagnosis=diagnosis, admitted_tools=catalog.names,
+            freeform_enabled=True, freeform_candidates=candidates,
         )
-    _content, structured = reply
-    return _extract_candidates(structured)
+        if not kernel.settings.remediation_plan_freeform_enabled:
+            raise FreeFormStepRejected("freeform_disabled")
+    except CompositionRejected as exc:
+        raise FreeFormStepRejected(exc.code) from None
+    except FreeFormStepRejected:
+        raise
+    except Exception:
+        raise FreeFormStepRejected("catalog_unavailable") from None
 
 
 async def _resolve_admitted_tools(
@@ -1630,6 +1752,7 @@ def _divergence_narrative(
 async def chain_next_plan_step(
     kernel, *, session_id: str, user_name: str, bearer_token: str | None,
     model_id: str | None, executed_confirm_id: str, decision: str,
+    request_id: str | None = None,
 ) -> PlanChainOutcome:
     """Fail closed on interrupted diagnosis or staging; retain honest history."""
     from agent_service.services.hitl_confirmations import PLAN_REGISTRY
@@ -1639,7 +1762,14 @@ async def chain_next_plan_step(
         return await _chain_next_plan_step(
             kernel, session_id=session_id, user_name=user_name, bearer_token=bearer_token,
             model_id=model_id, executed_confirm_id=executed_confirm_id, decision=decision,
+            request_id=request_id,
         )
+    except FreeFormStepRejected as exc:
+        if active is not None and PLAN_REGISTRY.get(session_id) is active:
+            PLAN_REGISTRY.clear(session_id, outcome="failed")
+        narrative = f"Remediation plan refused: {exc.code}. No further step was staged."
+        return PlanChainOutcome(kind="diverged", narrative=narrative,
+                                frame={"type": "error", "message": narrative})
     except BaseException:
         if active is not None and PLAN_REGISTRY.get(session_id) is active:
             PLAN_REGISTRY.clear(session_id, outcome="failed")
@@ -1655,6 +1785,7 @@ async def _chain_next_plan_step(
     model_id: str | None,
     executed_confirm_id: str,
     decision: str,
+    request_id: str | None = None,
 ) -> PlanChainOutcome:
     """Advance the in-flight plan after step k's resume (SPEC-081 R-2/R-3/R-6).
 
@@ -1727,6 +1858,11 @@ async def _chain_next_plan_step(
             },
         )
         return PlanChainOutcome(kind="complete")
+
+    if plan.source == FREEFORM_STEP_SOURCE and not bearer_token:
+        # The requester credential may be gone after a human wait. Never run
+        # owner-scoped diagnosis/discovery using the approver or an empty identity.
+        raise FreeFormStepRejected("missing_identity")
 
     executed_step = plan.steps[k - 1]
     # R-2: re-diagnose the POST-EXECUTION state, then confirm step k's
@@ -1881,6 +2017,7 @@ async def _chain_next_plan_step(
             kernel, profile=active.profile, goal=active.goal,
             session_id=session_id, user_name=user_name, bearer_token=bearer_token,
             model_id=model_id, require_plan_review=True, prior_plan=plan,
+            request_id=request_id,
         )
         return PlanChainOutcome(
             kind="replan" if result.clarification_request else "diverged",
@@ -1890,6 +2027,15 @@ async def _chain_next_plan_step(
     # Post-condition confirmed: stage step k+1 as a fresh park in this stream.
     next_index = k + 1
     next_step = plan.steps[next_index - 1]
+    if plan.source == FREEFORM_STEP_SOURCE:
+        await _revalidate_freeform_steps(
+            kernel, steps=(next_step,), diagnosis=re_diagnosis,
+            profile=active.profile, bearer_token=bearer_token,
+        )
+        if (PLAN_REGISTRY.get(session_id) is not active
+                or active.parked_step_index != k
+                or active.parked_confirm_id != executed_confirm_id):
+            return PlanChainOutcome(kind="none")
     plan_step = PlanStepContext(
         plan_id=plan.plan_id,
         step_index=next_index,

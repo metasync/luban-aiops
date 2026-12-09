@@ -313,7 +313,9 @@ def test_abort_after_step_one_keeps_one_execution_requested_and_durable_request(
 
     # Mock the post-execution check to exercise step-2 staging independently of
     # worker execution. The chain only parks; it does not sign or dispatch.
-    chain_kernel = ChainingFakeKernel(_conv_settings(), postcondition_met=True)
+    from test_conversational_remediation import _fake_discover
+    monkeypatch.setattr("agent_service.tools.gateway_tools.discover_composition_tools", _fake_discover)
+    chain_kernel = ChainingFakeKernel(_conv_settings(remediation_plan_freeform_enabled=True), postcondition_met=True)
     staged = asyncio.run(
         chain_next_plan_step(
             chain_kernel, session_id=session, user_name="alice", bearer_token="tok",

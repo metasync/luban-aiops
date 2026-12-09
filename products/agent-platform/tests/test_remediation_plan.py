@@ -1,14 +1,12 @@
 """SPEC-081 R-1 tests: the multi-step remediation-plan synthesis + guardrails.
 
-These prove the source hierarchy (a runbook-declared MULTI-step template would
-be tier 1 but none exists in v1, so agent-composed free-form steps are the v1
-multi-step source and SUPERSEDE the single declared step for a stageable
-profile, which is the tier-3 fallback), the free-form guardrail package
-(fail-closed on a non-admitted tool, a missing post-condition, a script/opaque
-argument, or an incomplete diagnosis), and the two GitOps-pinned knobs
-(``AGENT_REMEDIATION_PLAN_MAX_STEPS`` / ``..._FREEFORM_ENABLED``). The synthesis
-is a pure proposal artifact: nothing here dispatches, and a plan that never
-exceeds one step is indistinguishable from the R1 single-proposal path.
+These prove published-template preference, the pure synthesis guardrails,
+and the two GitOps-pinned knobs (``AGENT_REMEDIATION_PLAN_MAX_STEPS`` /
+``..._FREEFORM_ENABLED``). Pure synthesis retains its historical empty-input
+behavior for compatibility; SPEC-083's production entry admits only validated
+nonempty tier-2 proposals and never falls back after a tier-2 attempt. The new
+schema-guided suite proves that boundary. Nothing here dispatches, and a plan
+that never exceeds one step keeps the existing single-proposal park shape.
 """
 
 import pytest
@@ -89,7 +87,8 @@ def test_published_template_preference_requires_fresh_evidence(monkeypatch, case
     diagnosis = _diagnosis(budget_limited=case == "partial")
     fresh = AsyncMock(return_value=diagnosis)
     monkeypatch.setattr(orch, "run_bounded_diagnosis", fresh)
-    freeform = AsyncMock(return_value=[])
+    from agent_service.services.remediation_composition import CompositionResult
+    freeform = AsyncMock(return_value=CompositionResult("no_proposal", "empty_proposal"))
     monkeypatch.setattr(orch, "compose_remediation_candidates", freeform)
     kernel = SimpleNamespace(
         settings=RuntimeSettings(skills_service_url="http://skills.test", skills_client_secret="fixture",
@@ -115,7 +114,8 @@ def test_published_template_preference_requires_fresh_evidence(monkeypatch, case
             assert kernel.reply_text.call_args.kwargs["bearer_token"] == "delegated"
         else:
             freeform.assert_awaited_once()
-            assert staging.call_args.kwargs["plan"].source == "declared"
+            assert result.plan is None
+            staging.assert_not_called()
             kernel.build_plan_review_frame.assert_not_called()
     finally:
         PLAN_REGISTRY.clear("template-case")
@@ -143,8 +143,8 @@ class TestDeclaredTier:
         # Grounding correction (operator-ratified): a single declared shape is
         # not a suitable multi-step template, so when the knob is on and the
         # agent composes candidates for a STAGEABLE profile, the free-form plan
-        # SUPERSEDES the declared step (the declared step is only the tier-3
-        # fallback when no free-form plan composes).
+        # SUPERSEDES the declared step. Production tier-3 is used only with
+        # free-form disabled; no-proposal tier-2 now terminates (SPEC-083).
         plan = synthesize_remediation_plan(
             profile=_profile("restart the checkout deployment"),
             diagnosis=_diagnosis(),

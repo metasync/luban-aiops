@@ -115,6 +115,7 @@ class ConversationalFakeKernel:
         model_id=None,
         read_only=False,
         routing_allowed=False,
+        structured_redactor=None,
     ):
         role = current_agent_role_value()
         pending = None
@@ -768,6 +769,7 @@ class ConversationalAttributionFakeKernel:
         model_id=None,
         read_only=False,
         routing_allowed=False,
+        structured_redactor=None,
     ):
         role_value = current_agent_role_value()
         request_id = f"req::{session_id}"
@@ -971,9 +973,10 @@ class PlanningFakeKernel(_PlanReviewKernel):
         model_id=None,
         read_only=False,
         routing_allowed=False,
+        structured_redactor=None,
     ):
         role = current_agent_role_value()
-        if response_schema is PLAN_PROPOSAL_SCHEMA:
+        if session_id.endswith("::orch::planning"):
             self.calls.append(
                 _PlanConvCall(
                     role, session_id, read_only, message, bearer_token, None,
@@ -1005,7 +1008,7 @@ class PlanningFakeKernel(_PlanReviewKernel):
 
     @property
     def planning_calls(self):
-        return [c for c in self.calls if c.response_schema is PLAN_PROPOSAL_SCHEMA]
+        return [c for c in self.calls if c.session_id.endswith("::orch::planning")]
 
     @property
     def staging_calls(self):
@@ -1013,8 +1016,14 @@ class PlanningFakeKernel(_PlanReviewKernel):
 
 
 _DISCOVERED = [
-    {"name": "k8s.restart_deploy", "risk_level": "write"},
-    {"name": "k8s.delete_pod", "risk_level": "write"},
+    {"name": "k8s.restart_deploy", "risk_level": "write", "parameters_schema": {
+        "type": "object", "properties": {"namespace": {"type": "string"},
+            "deployment": {"type": "string"}}, "required": ["deployment"],
+    }},
+    {"name": "k8s.delete_pod", "risk_level": "write", "parameters_schema": {
+        "type": "object", "properties": {"namespace": {"type": "string"},
+            "name": {"type": "string"}}, "required": ["name"],
+    }},
     {"name": "k8s.get_pod", "risk_level": "read"},
 ]
 
@@ -1027,7 +1036,7 @@ _CANDIDATES = [
     },
     {
         "tool_name": "k8s.delete_pod",
-        "arguments": {"namespace": "prod", "pod": "checkout-7d9"},
+        "arguments": {"namespace": "prod", "name": "checkout-7d9"},
         "intent": "delete the crash-looping pod",
         "expected_postcondition": "a fresh checkout pod reaches Ready",
     },
@@ -1036,6 +1045,20 @@ _CANDIDATES = [
 
 async def _fake_discover(gateway_url, bearer_token=None):
     return list(_DISCOVERED)
+
+
+@pytest.fixture(autouse=True)
+def _strict_discovery_double(monkeypatch):
+    from agent_service.tools import gateway_tools
+    legacy = gateway_tools.discover_tools
+
+    async def strict(url, bearer_token=None):
+        # Preserve per-test discovery drift/failure overrides; no live transport.
+        if gateway_tools.discover_tools is legacy:
+            return await _fake_discover(url, bearer_token)
+        return await gateway_tools.discover_tools(url, bearer_token)
+
+    monkeypatch.setattr(gateway_tools, "discover_composition_tools", strict)
 
 
 class TestConversationalPlanWiring:
@@ -1133,7 +1156,7 @@ class TestConversationalPlanWiring:
         # The plan-step scope is restored once the turn unwinds.
         assert current_plan_step() is None
 
-    def test_knob_on_with_no_candidates_falls_back_to_single_step(self, monkeypatch):
+    def test_knob_on_with_no_candidates_ends_without_fallback(self, monkeypatch):
         monkeypatch.setattr(
             "agent_service.tools.gateway_tools.discover_tools", _fake_discover
         )
@@ -1151,13 +1174,11 @@ class TestConversationalPlanWiring:
                 bearer_token="tok",
             )
         )
-        # The planning turn ran but composed nothing usable → the tier-3 declared
-        # single step stands and nothing registers (byte-identical park).
         assert len(kernel.planning_calls) == 1
-        assert result.plan.source == DECLARED_STEP_SOURCE
-        assert result.plan.step_count == 1
+        assert result.plan is None
+        assert "no_proposal" in result.narrative
         assert PLAN_REGISTRY.get("ses-3c-empty") is None
-        assert kernel.staging_calls[0].plan_step is None
+        assert kernel.staging_calls == []
 
     def test_non_admitted_candidate_fails_closed_with_zero_parks(self, monkeypatch):
         monkeypatch.setattr(
@@ -1667,9 +1688,10 @@ class ChainingFakeKernel(_PlanReviewKernel):
         model_id=None,
         read_only=False,
         routing_allowed=False,
+        structured_redactor=None,
     ):
         role = current_agent_role_value()
-        if response_schema is PLAN_PROPOSAL_SCHEMA:
+        if session_id.endswith("::orch::planning"):
             # The read-only free-form planning turn (SPEC-081 R-1): emits the
             # composed candidates and never parks. Bound executor at composition,
             # but the in-process staging axis fires only in stage_remediation, so
@@ -1779,7 +1801,7 @@ def _two_step_plan(plan_id="plan-chain") -> RemediationPlan:
         expected_postcondition="a fresh checkout pod reaches Ready",
         source=FREEFORM_STEP_SOURCE,
         tool_name="k8s.delete_pod",
-        arguments={"namespace": "prod", "pod": "checkout-7d9"},
+        arguments={"namespace": "prod", "name": "checkout-7d9"},
     )
     return RemediationPlan(
         plan_id=plan_id,
@@ -1801,7 +1823,7 @@ class TestStageSplitting:
         candidates = steps if steps is not None else [
             dict(_CANDIDATES[0], intent=f"repair component {i}",
                  arguments={"namespace": "prod", "deployment": f"component-{i}"})
-            for i in range(1, 8)
+            for i in range(1, 6)
         ]
         kernel = ChainingFakeKernel(
             _settings(remediation_plan_freeform_enabled=True, remediation_plan_max_steps=cap),
@@ -1813,16 +1835,16 @@ class TestStageSplitting:
         ))
         return kernel, result
 
-    @pytest.mark.parametrize("cap", [1, 3, 5])
+    @pytest.mark.parametrize("cap", [1, 3, 4])
     def test_boundary_forces_new_review_with_cumulative_context(self, cap):
         kernel, result = self._start(cap)
         plan = result.plan
         assert plan.step_count == cap
-        assert len(plan.remainder) == 7 - cap
+        assert len(plan.remainder) == 5 - cap
         context = result.clarification_request["questions"][0]["context"]
         assert "Cumulative executed-step summary:\nNone." in context
         assert "Unexecuted remainder" in context
-        assert "repair component 7" in context
+        assert "repair component 5" in context
         assert kernel.staging_calls == kernel.dispatches == []
         _continue_plan_review(kernel, "ses-split")
         assert len(kernel.staging_calls) == 1
@@ -1846,7 +1868,7 @@ class TestStageSplitting:
         context = outcome.frame["questions"][0]["context"]
         assert "Cumulative executed-step summary" in context
         assert f"Stage 1, step {cap} ({plan.plan_id})" in context
-        planning = [c for c in kernel.calls if c.response_schema is PLAN_PROPOSAL_SCHEMA][-1]
+        planning = [c for c in kernel.calls if c.session_id.endswith("::orch::planning")][-1]
         assert "Cumulative executed steps (do not repeat)" in planning.message
         assert "Unexecuted remainder (re-evaluate, do not replay)" in planning.message
         assert len(kernel.postcheck_calls) == cap
@@ -1872,8 +1894,9 @@ class TestStageSplitting:
                         key=lambda e: e["details"]["step_index"])
         assert [e["details"]["step_index"] for e in staged] == [1, 2]
         assert len({e["details"]["confirm_id"] for e in staged}) == 2
-        assert all(e["details"]["plan_id"] == result.plan.plan_id for e in events)
-        assert all(e["details"]["stage"] == 1 for e in events)
+        plan_events = [e for e in events if e["details"].get("phase") != "remediation_composition"]
+        assert all(e["details"]["plan_id"] == result.plan.plan_id for e in plan_events)
+        assert all(e["details"]["stage"] == 1 for e in plan_events)
         fanout = [e for e in events if e["event_type"] == "chat_completed"
                   and e["details"].get("phase") == "post_execution_diagnosis"]
         assert fanout and all(e["agent_role"] == "diagnostician" for e in fanout)
@@ -1905,7 +1928,7 @@ class TestStageSplitting:
     def test_boundary_abort_stages_nothing_more(self, monkeypatch):
         lifecycle = TestPlanReviewLifecycle()
         client, session, kernel, fake, result = lifecycle._start(
-            monkeypatch, steps=[_CANDIDATES[0]] * 7,
+            monkeypatch, steps=[_CANDIDATES[0]] * 5,
         )
         lifecycle._answer(client, session, result.clarification_request, selected=["Continue"])
         for _ in range(3):
@@ -2071,6 +2094,8 @@ class TestChainNextPlanStep:
         return profile, plan
 
     def _chain(self, kernel, session="ses-chain", confirm_id="cf1", decision="approve"):
+        # These legacy loop fixtures seed an already-admitted free-form plan.
+        kernel.settings = replace(kernel.settings, remediation_plan_freeform_enabled=True)
         return _run(
             chain_next_plan_step(
                 kernel, session_id=session, user_name="alice", bearer_token="tok",
@@ -2400,7 +2425,9 @@ class TestChainNextPlanStep:
             probe_evidence="must never be gathered",
         )
         outcome = self._chain(kernel)
-        assert outcome.kind == "staged"
+        assert outcome.kind == "diverged"
+        assert "diagnosis_incomplete" in outcome.narrative
+        assert kernel.staging_calls == []
         assert kernel.probe_calls == []
 
     def test_probe_error_falls_back_and_still_stages(self):

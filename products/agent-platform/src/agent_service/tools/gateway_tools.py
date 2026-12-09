@@ -20,6 +20,7 @@ so the tools built here are plain ``FunctionTool`` instances.
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import json
 import logging
@@ -140,6 +141,52 @@ async def discover_tools(gateway_url: str, bearer_token: str | None = None) -> l
     except Exception as exc:
         LOGGER.warning("failed to discover tools from gateway: %s", exc)
         return []
+
+
+async def discover_composition_tools(
+    gateway_url: str, bearer_token: str | None = None,
+) -> list[dict]:
+    """Strict bounded delegated metadata; separate from legacy toolkit discovery.
+
+    Never logs transport/schema bodies and never converts failure to an empty
+    catalog. Cancellation propagates; redirects and retries are not introduced.
+    """
+    from agent_service.services.remediation_composition import (
+        CompositionRejected, DISCOVERY_SECONDS, RAW_BYTES,
+    )
+
+    if not bearer_token:
+        raise CompositionRejected("missing_identity")
+
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise CompositionRejected("invalid_catalog")
+            result[key] = value
+        return result
+
+    def invalid_constant(value):
+        raise CompositionRejected("invalid_json")
+
+    async with asyncio.timeout(DISCOVERY_SECONDS):
+        async with httpx.AsyncClient(timeout=DISCOVERY_SECONDS, follow_redirects=False) as client:
+            async with client.stream("GET", f"{gateway_url}/api/v2/tools",
+                                     headers=_auth_headers(bearer_token)) as response:
+                response.raise_for_status()
+                body = bytearray()
+                async for chunk in response.aiter_bytes(chunk_size=8192):
+                    if len(body) + len(chunk) > RAW_BYTES:
+                        raise CompositionRejected("discovery_byte_limit")
+                    body.extend(chunk)
+    try:
+        definitions = json.loads(body, object_pairs_hook=unique_object,
+                                 parse_constant=invalid_constant)
+    except (ValueError, UnicodeError, RecursionError):
+        raise CompositionRejected("invalid_catalog") from None
+    if type(definitions) is not list or len(definitions) > 256:
+        raise CompositionRejected("invalid_catalog")
+    return definitions
 
 
 async def invoke_gateway_tool(

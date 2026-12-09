@@ -16,11 +16,16 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+from agent_service.runtime_settings import RuntimeSettings
+from agent_service.services.remediation_composition import CompositionResult
+
 from agent_service.runtime_kernel import BlockingReply
 from agent_service.services.agent_role import AgentRole, current_agent_role_value
 from agent_service.services.orchestration import (
     PLAN_PROPOSAL_SCHEMA,
     DiagnosisProfile,
+    DiagnosisResult,
     MemberStep,
     _extract_candidates,
     _plan_proposal_prompt,
@@ -49,6 +54,8 @@ class FakeKernel:
     """Records each turn and returns a canned structured payload."""
 
     def __init__(self, structured):
+        self.settings = RuntimeSettings(api_key="offline", tool_gateway_url="https://invalid.example",
+                                        remediation_plan_freeform_enabled=True)
         self._structured = structured
         self.calls: list[_Call] = []
 
@@ -63,6 +70,7 @@ class FakeKernel:
         model_id=None,
         read_only=False,
         routing_allowed=False,
+        structured_redactor=None,
     ):
         self.calls.append(
             _Call(
@@ -79,12 +87,21 @@ class FakeKernel:
         return BlockingReply("prose", self._structured)
 
 
-def _compose(kernel, **over) -> list[dict]:
+@pytest.fixture(autouse=True)
+def offline_catalog(monkeypatch):
+    async def discover(*args, **kwargs):
+        return [{"name": name, "risk_level": "write", "parameters_schema": {
+            "type": "object", "properties": {"name": {"type": "string"},
+                "namespace": {"type": "string"}}, "required": ["name"],
+        }} for name in _ADMITTED]
+    monkeypatch.setattr("agent_service.tools.gateway_tools.discover_composition_tools", discover)
+
+
+def _compose(kernel, **over) -> CompositionResult:
     kwargs = dict(
         profile=_profile(),
         goal="restore checkout",
-        diagnosis="pod is crash-looping",
-        admitted_tools=_ADMITTED,
+        diagnosis=DiagnosisResult(_profile().name, "restore checkout", "pod is crash-looping", (), 1, 20, False),
         session_id="ses-1",
         user_name="alice",
         bearer_token="tok",
@@ -99,20 +116,22 @@ def test_compose_normalizes_structured_steps() -> None:
             "steps": [
                 {
                     "tool_name": "k8s.delete_pod",
-                    "arguments": {"namespace": "default", "pod": "checkout-7d9"},
+                    "arguments": {"namespace": "default", "name": "checkout-7d9"},
                     "intent": "Drain the bad pod",
                     "expected_postcondition": "the pod is recreated and Ready",
                 },
                 {
                     "tool_name": "k8s.restart_deploy",
-                    "arguments": {"namespace": "default", "deploy": "checkout"},
+                    "arguments": {"namespace": "default", "name": "checkout"},
                     "intent": "Restart the deployment",
                     "expected_postcondition": "the rollout completes",
                 },
             ]
         }
     )
-    candidates = _compose(kernel)
+    result = _compose(kernel)
+    assert result.outcome == "valid"
+    candidates = result.candidates
     assert [c["tool_name"] for c in candidates] == [
         "k8s.delete_pod",
         "k8s.restart_deploy",
@@ -131,18 +150,17 @@ def test_compose_binds_executor_read_only_on_the_planning_subsession() -> None:
     assert call.role == AgentRole.EXECUTOR.value
     assert call.read_only is True
     assert call.session_id == "ses-1::orch::planning"
-    assert call.response_schema is PLAN_PROPOSAL_SCHEMA
+    assert call.response_schema is not PLAN_PROPOSAL_SCHEMA
+    assert call.response_schema["properties"]["steps"]["items"]["properties"]["tool_name"]["enum"] == sorted(_ADMITTED)
 
 
 def test_compose_returns_empty_when_no_structured_output() -> None:
-    # A turn that produced no structured payload composes no free-form plan, so
-    # the tier-3 declared step stands (never a raise).
-    assert _compose(FakeKernel(None)) == []
+    assert _compose(FakeKernel(None)).outcome == "invalid"
 
 
 def test_compose_returns_empty_when_steps_missing_or_invalid() -> None:
-    assert _compose(FakeKernel({})) == []
-    assert _compose(FakeKernel({"steps": "not-a-list"})) == []
+    assert _compose(FakeKernel({})).outcome == "invalid"
+    assert _compose(FakeKernel({"steps": "not-a-list"})).outcome == "invalid"
 
 
 def test_extract_candidates_skips_non_dict_steps() -> None:

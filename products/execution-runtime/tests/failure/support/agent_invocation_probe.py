@@ -371,7 +371,10 @@ def _plan(data):
         return iso(datetime.now(timezone.utc) + timedelta(seconds=offset - 2))
 
     async def discover(*args, **kwargs):
-        return [{"name": "test.increment", "risk_level": "write"}]
+        return [{"name": "test.increment", "risk_level": "write", "parameters_schema": {
+            "type": "object", "properties": {"step": {"type": "integer"}},
+            "required": ["step"], "additionalProperties": False,
+        }}]
 
     class UserMessage:
         def __init__(self, name, content):
@@ -460,6 +463,7 @@ def _plan(data):
               patch.object(kernel, "remember_error", capture_error),
               patch.object(kernel, "_snapshot_state", lambda *a, **k: None),
               patch("agent_service.tools.gateway_tools.discover_tools", discover),
+              patch("agent_service.tools.gateway_tools.discover_composition_tools", discover),
               patch.object(execution_signing, "_utc_now_iso", database_now),
               patch("agent_service.runtime_kernel.emit_audit_event", lambda settings, event: audits.append(event)),
               patch("agent_service.services.audit_emitter.emit_audit_event", lambda settings, event: audits.append(event)),

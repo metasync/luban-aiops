@@ -50,7 +50,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Iterable
 
 from agent_service.runtime_settings import RuntimeSettings
 from agent_service.services.delegated_identity import (
@@ -165,6 +165,7 @@ class TurnStreamer:
         model_id: str | None = None,
         read_only: bool = False,
         routing_allowed: bool = False,
+        structured_redactor: Callable[[object, Iterable[str]], object] | None = None,
     ) -> BlockingReply:
         """Run one blocking turn.
 
@@ -178,6 +179,12 @@ class TurnStreamer:
 
         ``read_only`` restricts the turn's toolkit to read-level tools
         (automated diagnostic turns such as incident triage).
+
+        ``structured_redactor`` overrides the blanket prose-literal masking
+        of the structured output with a field-aware projection (SPEC-083
+        composition: internal execution input stays raw; every display/durable
+        consumer masks independently). ``None`` keeps the default
+        ``redact_structure`` posture for every other caller.
         """
         from agent_service.runtime_kernel import BlockingReply, extract_text
         from agent_service.services.agent_role import AgentRole, current_agent_role
@@ -216,7 +223,8 @@ class TurnStreamer:
                                  confirmation_request=confirmation)
 
         if not self._kernel.is_configured():
-            return BlockingReply(self._kernel.build_unconfigured_message(message, session_id))
+            return BlockingReply(self._kernel.build_unconfigured_message(message, session_id),
+                                 failure_code="provider_unconfigured")
 
         from agent_service.tools.gateway_tools import (
             CHAT_SESSION_ID,
@@ -287,17 +295,24 @@ class TurnStreamer:
                     extract_text(getattr(reply_msg, "content", reply_msg)),
                     prose.literals,
                 ),
-                redact_structure(structured, prose.literals),
+                redact_structure(structured, prose.literals)
+                if structured_redactor is None
+                else structured_redactor(structured, prose.literals),
                 auth_turn.challenge if auth_turn is not None else None,
                 routed_model,
             )
         except Exception as exc:  # pragma: no cover - defensive fallback
             self._kernel.remember_error(exc, prose.literals if prose is not None else ())
-            LOGGER.error("AgentScope reply failed; falling back to runtime error response: %s", self._kernel._last_error)
+            if read_only and session_id.endswith("::orch::planning"):
+                # Proposal bodies and provider exception text are not log evidence.
+                LOGGER.warning("composition provider unavailable: session_id=%s", session_id)
+            else:
+                LOGGER.error("AgentScope reply failed; falling back to runtime error response: %s", self._kernel._last_error)
             return BlockingReply(
                 self._kernel.build_provider_error_message(
                     message, session_id, serving_model or model_id
                 ),
+                failure_code="provider_unavailable",
             )
 
     def normalize_event(

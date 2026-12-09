@@ -91,6 +91,7 @@ class FakeKernel:
         model_id=None,
         read_only=False,
         routing_allowed=False,
+        structured_redactor=None,
     ):
         self.calls.append(
             _Call(
@@ -413,6 +414,7 @@ class IdentityFakeKernel:
         model_id=None,
         read_only=False,
         routing_allowed=False,
+        structured_redactor=None,
     ):
         human = self._token_to_human.get(bearer_token)
         var = REQUESTER_IDENTITY.set(human)
@@ -527,6 +529,9 @@ class TestSameTokenIdentity:
                     assert {kw.arg for kw in node.keywords} <= {
                         "message", "session_id", "user_name", "bearer_token",
                         "model_id", "response_schema", "read_only",
+                        # SPEC-083: a process-local masking seam (a callable),
+                        # never an SDK argument, header, claim or wire field.
+                        "structured_redactor",
                     }
                 if isinstance(node.func, ast.Name) and node.func.id == "_enforce_staging_role_axis":
                     assert isinstance(parents[node], ast.Expr)
@@ -534,7 +539,7 @@ class TestSameTokenIdentity:
                 assert node.value.lower().replace("-", "_") not in {
                     "agent_role", "x_agent_role",
                 }
-        assert len(audit_roles) == 1
+        assert len(audit_roles) == 2  # Plan lifecycle and SPEC-083 composition outcome.
         assert role_scopes
 
 
@@ -575,6 +580,7 @@ class AttributionFakeKernel:
         model_id=None,
         read_only=False,
         routing_allowed=False,
+        structured_redactor=None,
     ):
         role_value = current_agent_role_value()
         request_id = f"req::{session_id}"
@@ -739,6 +745,7 @@ class StagingFakeKernel:
         model_id=None,
         read_only=False,
         routing_allowed=False,
+        structured_redactor=None,
     ):
         pending = PendingConfirmation(
             confirm_id=f"cf::{session_id}",

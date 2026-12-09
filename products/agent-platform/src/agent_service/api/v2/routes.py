@@ -444,7 +444,7 @@ async def chat(
                 session_id=session.session_id,
                 user_name=user_id,
                 bearer_token=_bearer_token(authorization),
-                model_id=resolved_model,
+                model_id=resolved_model, request_id=request_id,
             )
         except FreeFormStepRejected as exc:
             # SPEC-081 R-1: a free-form step that violates the guardrail package
@@ -777,7 +777,7 @@ async def chat_stream(
                     session_id=session.session_id,
                     user_name=user_id,
                     bearer_token=bearer_token,
-                    model_id=resolved_model,
+                    model_id=resolved_model, request_id=request_id,
                 )
             except FreeFormStepRejected:
                 # SPEC-081 R-1 fail-closed: the plan is refused with ZERO parks.
@@ -925,6 +925,9 @@ async def chat_confirm(
         # to v0.62.x).
         terminal_event: AgentStreamEvent | None = None
         plan_resume_failed = False
+        # Capture the existing ephemeral requester token before resume cleanup
+        # erases it. Free-form discovery must never borrow the approver's token.
+        chain_owner_token = pending.requester_delegated_token
         async for chunk in kernel.resume_confirmation(
             session_id=session.session_id,
             pending=pending,
@@ -968,14 +971,19 @@ async def chat_confirm(
         # carries no authority, ADR-0011). Knob-off / single-proposal / non-plan
         # sessions correlate to no active plan and chain nothing.
         if terminal_event is not None:
+            from agent_service.services.hitl_confirmations import PLAN_REGISTRY
+            active_plan = PLAN_REGISTRY.get(session.session_id)
+            chain_token = (chain_owner_token if active_plan is not None
+                           and active_plan.plan.source == "freeform"
+                           else _bearer_token(authorization))
             chain = await chain_next_plan_step(
                 kernel,
                 session_id=session.session_id,
                 user_name=session.user_id,
-                bearer_token=_bearer_token(authorization),
+                bearer_token=chain_token,
                 model_id=resume_model,
                 executed_confirm_id=pending.confirm_id,
-                decision=body.decision,
+                decision=body.decision, request_id=request_id,
             )
             # A "staged" outcome carries step k+1's confirmation card; a "replan"
             # outcome carries the deterministic re-plan clarification card. Either
@@ -1146,6 +1154,7 @@ async def answer_clarification(
                         session_id=session.session_id, user_name=user_id,
                         bearer_token=_bearer_token(authorization), model_id=resume_model,
                         require_plan_review=True, prior_plan=review_plan.plan,
+                        request_id=request_id,
                     )
                 except FreeFormStepRejected:
                     # SPEC-081 R-1 fail-closed: a refused revision/reorder
@@ -1225,7 +1234,7 @@ async def answer_clarification(
                 user_name=user_id,
                 bearer_token=_bearer_token(authorization),
                 model_id=resume_model,
-                prior_plan=plan.plan,
+                prior_plan=plan.plan, request_id=request_id,
             )
         except FreeFormStepRejected:
             # SPEC-081 R-1 fail-closed: a refused re-plan projects the bounded

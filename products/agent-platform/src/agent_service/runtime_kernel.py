@@ -96,6 +96,8 @@ class BlockingReply:
     effective_model: str | None = None
     # Internal projection of the existing HITL frame, never a new wire field.
     confirmation_request: dict | None = None
+    # Internal terminal failure, independent of display prose and two-value iteration.
+    failure_code: str | None = None
 
     def __iter__(self):
         """Preserve the existing two-value internal unpacking contract."""
@@ -768,6 +770,7 @@ class AgentKernel:
         model_id: str | None = None,
         read_only: bool = False,
         routing_allowed: bool = False,
+        structured_redactor=None,
     ) -> BlockingReply:
         """Run one blocking turn — delegates to TurnStreamer (byte-identical)."""
         return await self._stream.reply_text(
@@ -779,6 +782,7 @@ class AgentKernel:
             model_id=model_id,
             read_only=read_only,
             routing_allowed=routing_allowed,
+            structured_redactor=structured_redactor,
         )
 
     def normalize_event(
