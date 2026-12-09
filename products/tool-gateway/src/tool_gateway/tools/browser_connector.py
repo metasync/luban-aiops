@@ -1144,15 +1144,14 @@ class WebTypeTool(_WebInteractionTool):
             name="web.type",
             description=(
                 "Type text into the element identified by a web.snapshot "
-                "ref. Write tier, though typing submits nothing: the text is "
-                "model-chosen and is the payload of the change, so the gate "
-                "belongs here — a later submitting click would not reveal "
-                "what was submitted. Requires operator confirmation either "
-                "under a bound, approved write-class web-check flow, or "
-                "ad-hoc with no flow bound, where the call parks its own "
-                "per-action approval card. The live page origin must stay on "
-                "the allowlist. Never type credentials with this tool — use "
-                "web.fill_credential."
+                "ref. Write tier: the text is model-chosen and is the payload "
+                "of the change, so the gate belongs here — a later submitting "
+                "click would not reveal what was submitted. Requires operator "
+                "confirmation either under a bound, approved write-class "
+                "web-check flow, or ad-hoc with no flow bound, where the call "
+                "parks its own per-action approval card. The live page origin "
+                "must stay on the allowlist. Never type credentials with this "
+                "tool — use web.fill_credential."
             ),
             risk_level="write",
             category=CATEGORY,
