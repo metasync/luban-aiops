@@ -250,6 +250,16 @@ that limitation resolved. Positive live acceptance must not bypass it.
   the release commit carries the bump, CHANGELOG close into
   `## 0.65.0 — 2026-12-09`, the dated release note + index, and the
   spec/index/roadmap `delivered` flips. Annotated tag `v0.65.0`.
-- Remaining separate gates: the offered L3 deep security review before push,
-  push, `make build` + `make deploy` (dev-k8s), and post-deploy verification.
-  SPEC-083 status: `delivered` as of the release commit.
+- Release handoff closed (2026-12-09): the offered L3 deep security review
+  ran on the committed changes and returned **no findings**; `main` pushed to
+  origin (`b47879f9..eff906d0`) with the annotated tag `v0.65.0`. `make build`
+  exit 0 (all images `0.65.0-dev-k8s-eff906d0`); `make deploy` (dev-k8s)
+  exit 0 with every rollout successful.
+- Post-deploy verification PASSED: all pods Running/Ready (the transient
+  old-replicaset tool-gateway pod terminated; every old RS scaled to 0); all
+  eight product deployments on `0.65.0-dev-k8s-eff906d0` and all eight installed
+  distributions report **0.65.0** (no 0.64.0 residue); agent `/api/v2/health`
+  `ready` (agentscope, postgres session/agent state ready); portal
+  `https://aiops.luban.metasync.cc/` HTTP **200**; the rehearsal workload stays
+  restored (`sleep 600`, 2/2 Running, RollingUpdate). SPEC-083 status:
+  `delivered` as of the release commit; the release train is fully closed.

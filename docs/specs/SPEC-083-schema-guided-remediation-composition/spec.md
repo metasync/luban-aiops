@@ -40,7 +40,8 @@
 > verify` green end-to-end (agent-platform 2493 + 32 subtests, tool-gateway
 > 1087, portal 622, SPEC-063 campaign 797 passed exit 0), the 27-surface
 > lockstep bump, split commits, and the annotated tag landed in the release
-> train; push and deployment remain separate gates recorded in [tasks](tasks.md).
+> train; the offered L3 deep review (no findings), push, dev-k8s deployment,
+> and post-deploy verification are recorded in [tasks](tasks.md).
 
 ## Summary
 
@@ -402,8 +403,10 @@ instruction on 2026-12-09; the resolved decisions are retained below.
   Split commits: composition feature, gateway catalog-contract fix, gated
   positive-acceptance machinery, portal drain ceiling, spec/guidance records,
   and the release commit carrying the bump + delivered flips; annotated tag
-  `v0.65.0`. Push (after the offered L3 deep review) and deployment remain
-  separate gates.
+  `v0.65.0`. The offered L3 deep review returned no findings; push, dev-k8s
+  build/deploy (`0.65.0-dev-k8s-eff906d0`), and post-deploy verification
+  (pods Ready, all services 0.65.0, portal 200) closed the same day — see
+  [tasks](tasks.md).
 - 2026-12-09: positive live acceptance PASSED (drive r8, dev-k8s, deny-only,
   zero execution) under the ratified authorization; evidence archived in
   `.workspaces/spec083-r8-evidence/`. Live-found fixes ratified and implemented:
