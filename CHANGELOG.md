@@ -11,6 +11,97 @@ portal is enforced by `make validate-version`.
 Versions prior to 0.1.0 were not numbered; Release 0 foundation work and
 Release 1 entries are grouped retrospectively under 0.1.0.
 
+## 0.66.0 — 2026-12-11
+
+A verification release: **approve-and-execute live acceptance** (SPEC-084) —
+the harness-only spec that closed the last unproven leg of the diagnose→act
+loop on the real dev-k8s cluster. Every prior live acceptance
+(SPEC-077/081/082/083) was deny-only with zero dispatch; this release carries
+the execute-mode acceptance machinery plus its two ratified live drives:
+**Drive A ([[1]] one-step) PASSED end-to-end** — standing-accept grounding on
+exact conformance, distinct-human approval on the production confirm route,
+ONE signed v3 dispatch executing the admitted `k8s.delete_pod`, operator-side
+verified recovery (replacement Ready / 0 restarts / clean start), and
+exactly-once audit-family evidence; **Drive B ([[2]] two-step) CLOSED by
+operator decision** — attempt 8 proved every safety property with a REAL
+step-1 mutation (exact-order conformance, one signed dispatch, exactly-once
+accounting, real recovery) before the delivered SPEC-081/082 postcheck seam
+graded `met=False` and the controller fail-closed `chain_diverged` with step 2
+never dispatched. That substantive grading finding (non-attribution of the
+deletion, masking-redacted recovery evidence, whole-workload strictness) is
+filed as **SPEC-085** (draft, non-blocking, explicitly out of v0.66.0 scope).
+No product source, contract, policy, wire, portal, or ADR change; no offline
+guard weakened; the controller's `chain_diverged` refusal was not relaxed.
+
+### Added
+
+- **Execute-mode live acceptance harness (SPEC-084).** A new
+  `execute_composition.py` controller + `mode: "execute"` authorization class
+  (strict loader; cross-rejected by the byte-identical deny-only loader as
+  `authorization_invalid`), an additive adapter approve leg on the production
+  `POST /api/v2/chat/confirm` with a bounded receipt wait, exactly-once
+  audit-family assertions against the durable record store, operator-side
+  read-tier recovery checks, independent probe-verdict capture on the
+  delivered SPEC-082 seam, and the gated two-leg
+  `execute-remediation-livecheck.sh` (mocked leg inside `make verify`,
+  read-only `--live` pre-flight, billable `--live-execute` only under a
+  separately ratified execute authorization). The recoverable fault is an
+  operator-injected emptyDir fault-marker on `scratch-restart-demo` —
+  pod-ephemeral state the admitted `k8s.delete_pod` genuinely clears — with
+  operator-side injection/restore and always-runs dispose-only cleanup.
+- **Live acceptance drives under separately ratified authorizations.**
+  Drive A PASSED 2026-12-11 (attempt 7; `execution_id 09ad7ee0…`, handoff
+  200, replacement `7d5b4` Ready / 0 restarts, exactly-once green, cleanup
+  ran). Drive B ran eight fail-closed-or-executing attempts under three
+  operator-ratified amendments (two-drive sequencing, order amendments
+  §12–§13, worst-first §14): attempt 8 really executed step 1 exactly-once
+  (`execution_id f2112ee3…`, replacement `ptlvn` recovered) and then halted
+  fail-closed at the delivered postcheck — accepted by the operator as a
+  live fail-closed divergence demonstration; SPEC-085 filed for the
+  two-step happy-path grading gap.
+- **SPEC-085 draft (postcheck chain attribution & masking).** A draft,
+  non-blocking product follow-up capturing the Drive B finding: the
+  post-execution re-diagnosis cannot attribute the mutation to its own step,
+  field-aware masking can redact the recovery evidence the grader needs, and
+  whole-workload grading treats the still-faulted step-2 target as an uncleared
+  fault — so a registered two-step plan fail-closes at step 1's postcheck.
+  Remediation directions only; no implementation authorized.
+
+### Fixed
+
+- **Exactly-once evidence counted audit rows, not dispatches (harness defect,
+  found live on Drive A attempt 5).** The delivered platform emits TWO audit
+  rows per execution event by design — the SPEC-037 kernel trail plus the
+  SPEC-063 worker ledger mirror (`state=dispatch_claimed`/`result_recorded`),
+  sharing one `execution_id` — so the adapter's raw-row accounting blocked a
+  fully correct execution as `execution_count_mismatch`. Under a ratified
+  amendment `execute_family_evidence` now counts DISTINCT execution_ids
+  (fail-closed on a missing id), the offline scripted double faithfully emits
+  the worker-mirror rows, and a new conflicting-mirror regression flips the
+  mirror's outcome and expects the mismatch block. Full agent-platform suite
+  2525 passed; root `make verify` exit 0.
+- **Two test-harness-only `make verify` flakes under acceptance load.** The
+  portal vitest scheduler-drain ceiling rises 6 → 10 → 16 (an
+  AuthorizationCard-adjacent commit chain outlived six while all 622 tests
+  passed, and the release-train rerun on a loaded battery machine let a
+  GraduateAsSkillButton-adjacent chain outlive ten the same way; documented
+  raise-in-place guidance followed, standalone reruns green throughout), and
+  the telemetry/observability tests now shut down global OTel providers
+  (`shutdown_otel_globals`) in teardown so lingering export threads cannot
+  trip later offline guards in the same session. No offline guard weakened;
+  no product runtime change.
+
+### Documentation
+
+- SPEC-084 spec/plan/tasks, the promotion spike memo, the G-1 execute
+  authorization memo, and the recoverable-fault operator guidance (§1–§14:
+  injection/restore procedure, two-drive sequencing, standing conditional
+  accepts, dual-emitter dedup amendment, order and worst-first amendments)
+  record the full acceptance trail attempt-by-attempt, including evidence
+  file names and the operator's G-3 closure decision. Spec/index/roadmap
+  status flips to `delivered` with this release; SPEC-085 is indexed as
+  `draft`. Historical comparison evidence remains separate and unchanged.
+
 ## 0.65.0 — 2026-12-09
 
 A feature release: **schema-guided remediation composition** (SPEC-083) — the

@@ -10,6 +10,23 @@ waves and validation outcomes rather than published product releases.
 
 ## Available Notes
 
+- `2026-12-11-spec-084-approve-and-execute-live-acceptance.md`
+  - verification (v0.66.0) — the harness-only execute-mode live acceptance
+    closing the last unproven leg of the diagnose→act loop: every prior live
+    acceptance was deny-only/zero-dispatch. Carries the execute controller +
+    `mode: "execute"` authorization class (cross-rejected by the deny-only
+    loader), the additive adapter approve leg on the production confirm route,
+    exactly-once audit-family evidence (amended to count distinct
+    execution_ids after the live dual-emitter finding), operator-side recovery
+    checks, the gated two-leg livecheck, and the recoverable emptyDir
+    fault-marker procedure. **Drive A ([[1]]) PASSED** (attempt 7: one signed
+    dispatch, real `k8s.delete_pod`, verified recovery, exactly-once green);
+    **Drive B ([[2]]) CLOSED by operator decision** (attempt 8: real step-1
+    execution exactly-once, then the delivered postcheck graded `met=False`
+    and the controller fail-closed `chain_diverged`, step 2 never dispatched);
+    the two-step postcheck grading gap is filed as SPEC-085 (draft,
+    non-blocking). No product source, contract, policy, wire, portal, or ADR
+    change; no offline guard weakened.
 - `2026-12-09-spec-083-schema-guided-remediation-composition.md`
   - feature (v0.65.0) — the opt-in tier-2 free-form path composes against a
     request-local catalog of discovered mutation parameter schemas, a fresh
