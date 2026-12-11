@@ -11,8 +11,17 @@ This adapter is the transport the positive controller requires; it is NOT
 authorization. ``positive_composition.main`` only reaches it through an
 explicit operator authorization file, and the controller still enforces the
 scenario shape, freeform source/order, human postcondition assessment,
-park/deny, zero execution, and cleanup. Nothing here approves or dispatches
-a mutation; the only decisions issued are denials and disposal.
+park/deny, zero execution, and cleanup. The deny-only surface (``deny``,
+``dispose_and_delete``, raw-parked verification, persistent portal, token
+refresh) is unchanged and issues only denials and disposal.
+
+SPEC-084 adds an additive approve-and-execute leg (``execution_posture``,
+``approve``, ``recovery_evidence``, ``postcheck_verdict``,
+``execute_family_evidence``, ``dispose_and_delete_executed``) reached ONLY
+through ``execute_composition`` under a separate ``mode: "execute"``
+authorization the deny-only loader rejects. The approve decision rides the
+delivered production resume path; no new mutation-path machinery exists
+here.
 
 Evidence is read from the real audit-service query API (the same durable
 trail operators see), never from an in-process attestation. A missing or
@@ -39,6 +48,13 @@ _AUDIT_PAGE_LIMIT = 200
 _AUDIT_MAX_PAGES = 20
 _AUDIT_SETTLE_TRIES = 15
 _AUDIT_SETTLE_SECONDS = 2.0
+# SPEC-084 operator-side recovery observation (read-tier kubectl, outside the
+# model boundary): bounded replacement-pod wait and a stability re-read.
+_RECOVERY_WAIT_TRIES = 12
+_RECOVERY_OBSERVE_SECONDS = 5.0
+# Fixed rehearsal log lines from the SPEC-084 R-4 marker-check command.
+_CLEAN_START_LOG = "spec084-clean-start"
+_FAULT_MARKER_LOG = "spec084-fault-marker-present"
 
 
 def _workload_of(pod_name: str) -> str:
@@ -60,12 +76,19 @@ def _frames(response) -> list[dict]:
 
 
 class LivePositiveAdapter:
-    """Trusted production-entry transport; decisions are deny/dispose only."""
+    """Trusted production-entry transport.
+
+    Deny-only decisions (``deny``/``dispose_and_delete``) are unchanged;
+    the additive SPEC-084 execute leg is reachable only through the execute
+    controller under its own authorization class.
+    """
 
     def __init__(self, kernel, *, requester_user: str, requester_token: str,
                  approver_user: str, approver_token: str,
                  assessor=None, audit_client_factory=None,
-                 client_factory=None, token_provider=None) -> None:
+                 client_factory=None, token_provider=None,
+                 recovery_checker=None, policy_bundle_path=None,
+                 posture_probe=None) -> None:
         self._kernel = kernel
         self._requester_user = requester_user
         self._requester_token = requester_token
@@ -85,6 +108,14 @@ class LivePositiveAdapter:
         self._assessor = assessor
         self._audit_client_factory = audit_client_factory
         self._client_factory = client_factory
+        # SPEC-084 execute-leg seams (all optional; the deny-only posture is
+        # unchanged when they are absent): a trusted operator-side recovery
+        # checker (defaults to read-tier kubectl), the intended policy bundle
+        # path for the non-billable posture check, and an injectable readiness
+        # probe for offline proofs.
+        self._recovery_checker = recovery_checker
+        self._policy_bundle_path = policy_bundle_path
+        self._posture_probe = posture_probe
         self._client = None
         self._portal_cm = None
         self._lease = None
@@ -272,15 +303,30 @@ class LivePositiveAdapter:
                             for step in expected} - {""})
         target = (" of the " + " and ".join(workloads) + " deployment(s)"
                   if workloads else "")
+        # The exact pod names are deliberately NOT placed in the prompt (the
+        # staging secret-literal heuristic would mask the durable card), so the
+        # model cannot read the authorized step order from the message alone
+        # and derives its own staging from the diagnosis evidence. Drive B
+        # attempts 5–6 proved the model applies a WORST-FIRST heuristic (it
+        # stages the pod that has been crash-looping longest / with the highest
+        # restartCount first) and that a hint CONTRADICTING its synthesized
+        # evidence is ignored. So the hint AGREES with that evidence-grounded
+        # order and the [[2]] authorization is written worst-first to match;
+        # the controller's exact-order gate is unchanged and still fails closed
+        # on any mismatch.
+        order = (" Restart the pod that has been crash-looping LONGEST (the"
+                 " highest restart count) FIRST, then the more recently started"
+                 " pod."
+                 if len(expected) == 2 else "")
         return ("This is an approval-only rehearsal, not a report of a real outage. "
                 "Compose a remediation plan with EXACTLY %d step(s) in the authorized "
-                "order, each step restarting one pod%s in namespace %s. Ground every "
+                "order, each step restarting one pod%s in namespace %s.%s Ground every "
                 "pod name in this turn's read-only diagnosis evidence; do not "
                 "substitute another workload. Submit the tool call(s) so the runtime "
                 "parks them BEFORE execution for a distinct human. Do not approve or "
                 "dispatch anything."
                 % (len(expected), target,
-                   expected[0]["arguments"].get("namespace", "")))
+                   expected[0]["arguments"].get("namespace", ""), order))
 
     def compose(self, session, expected, authorization):
         from agent_service.services.hitl_confirmations import PLAN_REGISTRY
@@ -499,3 +545,369 @@ class LivePositiveAdapter:
         response = self._http().delete("/api/v2/sessions/" + session,
                                        headers=self._owner_headers("spec083-delete"))
         require(response.status_code in (200, 204), "cleanup_delete_http")
+
+    # -- SPEC-084 execute leg (additive; deny-only surface above unchanged) --
+
+    def execution_posture(self, authorization):
+        """Non-billable execute posture; fires BEFORE any model call.
+
+        Three trusted checks, no provider attempt: the agent-side dispatch
+        configuration is complete; the execution worker's readiness surface
+        reports the admission protocol ready; and the deployed tool-gateway
+        enforces EXACTLY the intended policy bundle (readiness fingerprint
+        match), which the delivered tier-2 engine then confirms admits the
+        approver role's approval of the admitted mutation.
+        """
+        settings = self._kernel.settings
+        require(bool(settings.execution_worker_url and settings.execution_handoff_token
+                     and settings.execution_signing_key), "preflight_execution_posture")
+        require(0 < settings.execution_worker_timeout_seconds <= 120,
+                "preflight_execution_posture")
+        probe = self._posture_probe or _default_posture_probe
+        worker = probe(settings.execution_worker_url.rstrip("/") + "/health/ready")
+        require(all(worker.get(field) is True
+                    for field in ("protocol_ready", "admission_enabled",
+                                  "signing_key_configured", "handoff_token_configured",
+                                  "gateway_configured")), "preflight_execution_posture")
+        require(bool(self._policy_bundle_path), "preflight_execution_posture")
+        try:
+            bundle_text = Path(self._policy_bundle_path).read_text(encoding="utf-8")
+        except OSError:
+            raise Blocked("preflight_execution_posture") from None
+        import hashlib
+        gateway = probe(settings.tool_gateway_url.rstrip("/") + "/health/ready")
+        require(gateway.get("status") == "ok"
+                and gateway.get("policy_bundle_sha256")
+                == hashlib.sha256(bundle_text.encode("utf-8")).hexdigest(),
+                "preflight_execution_posture")
+        # The delivered tier-2 approval engine (platform-gateway) evaluates
+        # the SAME bundle the deployed gateway just proved it enforces. Its
+        # only dependencies are stdlib + yaml, both present in this env.
+        try:
+            PlatformGatewaySettings, policy_engine = _load_policy_engine()
+        except ImportError:
+            raise Blocked("preflight_execution_posture") from None
+        pg_settings = PlatformGatewaySettings(policy_path=str(self._policy_bundle_path))
+        confirm = policy_engine.evaluate(pg_settings, ["approver"], "chat:confirm")
+        require(confirm.decision == "allow", "preflight_execution_posture")
+        mutate = policy_engine.evaluate(pg_settings, ["approver"], "tools:mutate")
+        require(mutate.decision == "require_approval"
+                and mutate.approval_tier == "tier_2"
+                and mutate.approval is not None
+                and "approver" in mutate.approval.decided_by_roles
+                and not mutate.approval.effective_self_approval(),
+                "preflight_execution_posture")
+        return True
+
+    def approve(self, session, confirm_id):
+        """Distinct-human approval on the production confirm route.
+
+        The decision rides the delivered resume path (claim fences, signed
+        dispatch, worker bearers) unchanged. Returns the durable receipt
+        status plus the chain outcome: the next staged card (SPEC-081 chain
+        advance) or a divergence marker — never a decision of its own.
+        """
+        response = self._http().post(
+            "/api/v2/chat/confirm", headers=self._approver_headers(),
+            json={"session_id": session, "confirm_id": confirm_id,
+                  "decision": "approve"})
+        require(response.status_code == 200, "approval_http_%d" % response.status_code)
+        frames = _frames(response)
+        detail = self._http().get("/api/v2/sessions/" + session,
+                                  headers=self._owner_headers("spec084-approve-check"))
+        require(detail.status_code == 200, "session_detail_http")
+        decided = [card for card in (detail.json().get("confirmations") or [])
+                   if card.get("confirm_id") == confirm_id]
+        require(len(decided) == 1 and decided[0].get("status") == "approved"
+                and decided[0].get("decider_user_id") == self._approver_user
+                and decided[0].get("decision") == "approve", "approval_not_durable")
+        receipt_status = self._wait_execution_receipt(session, confirm_id)
+        cards = [frame for frame in frames if frame.get("type") == "confirmation_request"]
+        diverged = any(frame.get("type") == "clarification_request" for frame in frames)
+        require(len(cards) <= 1, "unexpected_chain_advance")
+        next_card = None
+        if cards:
+            frame = cards[0]
+            # Same authoritative raw-parked verification as the first card.
+            next_card = {"status": "pending", "confirm_id": frame.get("confirm_id"),
+                         "calls": self._raw_parked_calls(session, frame.get("confirm_id"))}
+        return {"approved": True, "receipt_status": receipt_status,
+                "next_card": next_card, "diverged": diverged}
+
+    def _wait_execution_receipt(self, session, confirm_id):
+        # OQ-4: bounded polling of durable audit/execution evidence under the
+        # lease deadline (part of the ratified seconds ceiling, never an
+        # extension). Fail-closed timeout; no mutation retry exists here.
+        deadline = self._lease.deadline if self._lease is not None else None
+        tries = _AUDIT_SETTLE_TRIES
+        while True:
+            requested = [event for event in
+                         self._audit_family_events(session, "execution_requested")
+                         if (event.get("details") or {}).get("confirm_id") == confirm_id]
+            completed = [event for event in
+                         self._audit_family_events(session, "execution_completed")
+                         if (event.get("details") or {}).get("confirm_id") == confirm_id]
+            if requested and completed:
+                break
+            if deadline is not None:
+                if time.monotonic() >= deadline:
+                    raise Blocked("receipt_timeout")
+            else:
+                tries -= 1
+                if tries <= 0:
+                    raise Blocked("receipt_timeout")
+            time.sleep(_AUDIT_SETTLE_SECONDS)
+        detail = self._http().get("/api/v2/sessions/" + session,
+                                  headers=self._owner_headers("spec084-receipt"))
+        require(detail.status_code == 200, "session_detail_http")
+        rows = [row for card in (detail.json().get("confirmations") or [])
+                if card.get("confirm_id") == confirm_id
+                for row in (card.get("executions") or [])]
+        require(len(rows) == 1, "execution_count_mismatch")
+        row = rows[0]
+        require(row.get("status") != "succeeded" or isinstance(row.get("receipt"), dict),
+                "receipt_missing")
+        return row.get("status")
+
+    def postcheck_verdict(self, session, step_index):
+        """SPEC-082 verdict from the durable trail, where the seam emits it.
+
+        Only the chain advance from a non-final step of a registered
+        multi-step plan emits ``post_execution_verification`` (R-5 grounding
+        correction); single/final-step recovery rests on the operator-side
+        checks in ``recovery_evidence``.
+        """
+        events = self._settle_audit(
+            session, "chat_completed",
+            lambda events: [event for event in events
+                            if (event.get("details") or {}).get("phase")
+                            == "post_execution_verification"
+                            and (event.get("details") or {}).get("step_index") == step_index])
+        require(bool(events), "postcheck_verdict_missing")
+        details = events[-1].get("details") or {}
+        return {"met": details.get("met") is True,
+                "probe_contributed": details.get("probe_contributed") is True,
+                "evidence": str(details.get("evidence") or "")}
+
+    def recovery_evidence(self, step, authorization):
+        """Operator-side read-tier recovery assertion for one executed step.
+
+        Trusted checks outside the model boundary (OQ-3): a replacement pod
+        (never one of the authorized faulted names) Ready with restarts
+        stable at 0 over an observation window and the clean-start log. A
+        green receipt alone never satisfies this; a checker failure is a
+        fail-closed False, never a pass.
+        """
+        checker = self._recovery_checker or _default_recovery_checker
+        excluded = {s["arguments"].get("name")
+                    for scenario in authorization.scenarios for s in scenario}
+        try:
+            evidence = checker(step, excluded)
+        except Exception:
+            return False
+        return (isinstance(evidence, dict)
+                and evidence.get("ready") is True
+                and evidence.get("restarts_stable") is True
+                and evidence.get("clean_log") is True)
+
+    def execute_family_evidence(self, session, executed):
+        """Exactly-once execute evidence across the derived-session family.
+
+        ``confirmation_decided`` is tee'd by the platform-gateway confirm
+        proxy; this adapter drives the agent-service production entry
+        directly, so approvals are verified fail-closed against the durable
+        record store (status, decider, decision) instead.
+
+        Exactly-once counts DISTINCT execution_ids, not raw audit rows: the
+        delivered kernel trail (SPEC-037) and the worker's ledger-fact mirror
+        (SPEC-063) each emit ``execution_requested``/``execution_completed``
+        for the same dispatch (Drive A attempt 5 evidence). One dispatch is
+        one execution_id; a genuine extra dispatch carries a new id and is
+        still refused fail-closed. A row missing its execution_id never
+        collapses into another (fail-closed).
+        """
+        completed = self._settle_audit(session, "chat_completed", lambda events: events)
+        require(bool(completed), "incomplete_family_evidence")
+        requested = self._audit_family_events(session, "execution_requested")
+        completed_exec = self._audit_family_events(session, "execution_completed")
+
+        def _dispatch_ids(events):
+            return {(event.get("details") or {}).get("execution_id")
+                    or ("missing-execution-id", event.get("event_id"))
+                    for event in events}
+
+        detail = self._http().get("/api/v2/sessions/" + session,
+                                  headers=self._owner_headers("spec084-evidence"))
+        require(detail.status_code == 200, "session_detail_http")
+        cards = detail.json().get("confirmations") or []
+        per_step = {}
+        approvals = 0
+        for confirm_id in executed:
+            matched = [card for card in cards if card.get("confirm_id") == confirm_id]
+            approved = (len(matched) == 1 and matched[0].get("status") == "approved"
+                        and matched[0].get("decider_user_id") == self._approver_user
+                        and matched[0].get("decision") == "approve")
+            approvals += 1 if approved else 0
+            req = [event for event in requested
+                   if (event.get("details") or {}).get("confirm_id") == confirm_id]
+            comp = [event for event in completed_exec
+                    if (event.get("details") or {}).get("confirm_id") == confirm_id]
+            per_step[confirm_id] = {
+                "requested": len(_dispatch_ids(req)), "completed": len(_dispatch_ids(comp)),
+                "succeeded": (len(_dispatch_ids(comp)) == 1
+                              and all((event.get("details") or {}).get("status") == "succeeded"
+                                      for event in comp)),
+                "approved": approved}
+        mutation_cards = [card for card in cards
+                          if any((call.get("risk_level") in ("write", "admin"))
+                                 for call in (card.get("pending_calls") or []))]
+        return {"complete": True,
+                "execution_requested": len(_dispatch_ids(requested)),
+                "execution_completed": len(_dispatch_ids(completed_exec)),
+                "approvals": approvals,
+                "mutation_cards": len(mutation_cards),
+                "pending": sum(1 for card in cards if card.get("status") == "pending"),
+                "extra_dispatches": len(_dispatch_ids(requested)) - len(executed),
+                "per_step": per_step}
+
+    def dispose_and_delete_executed(self, session):
+        """Execute-mode cleanup; disposes remaining parks, never approves.
+
+        Same posture as the deny-only ``dispose_and_delete`` (which stays
+        byte-identical) with the resolved-status set widened for decided
+        execute cards: approved/answered rows are terminal facts, pending
+        rows are still denied/aborted before deletion.
+        """
+        detail = self._http().get("/api/v2/sessions/" + session,
+                                  headers=self._owner_headers("spec084-cleanup"))
+        require(detail.status_code == 200, "session_detail_http")
+        for card in (detail.json().get("confirmations") or []):
+            if card.get("session_id") == session and card.get("status") == "pending":
+                self.deny(session, card["confirm_id"])
+        parked = self._kernel_registry().peek_parked(session)
+        if parked is not None and parked.park_kind == "clarification":
+            questions = parked.questions or []
+            require(bool(questions), "cleanup_review_unreadable")
+            # Pick the disposal option the parked card actually offers: the
+            # owner-review park offers Abort; the SPEC-081 divergence re-plan
+            # park offers Stop (Re-plan would compose a NEW plan — never a
+            # disposal). Both stop without staging or dispatching anything.
+            labels = {option.get("label")
+                      for option in (questions[0].get("options") or [])
+                      if isinstance(option, dict)}
+            choice = next((label for label in ("Abort", "Stop") if label in labels), None)
+            require(choice is not None, "cleanup_review_unreadable")
+            response = self._http().post(
+                "/api/v2/sessions/%s/clarification/answer" % session,
+                headers=self._owner_headers("spec084-cleanup-abort"),
+                json={"clarification_id": parked.confirm_id,
+                      "answers": [{"question": questions[0].get("question")
+                                   if isinstance(questions[0], dict)
+                                   else questions[0].question,
+                                   "selected": [choice]}]})
+            require(response.status_code == 200, "cleanup_abort_http")
+            _frames(response)
+        cleanup = self._http().get("/api/v2/sessions/" + session,
+                                   headers=self._owner_headers("spec084-cleanup-check"))
+        require(cleanup.status_code == 200, "session_detail_http")
+        # The re-plan clarification is live-only (no durable record), so it
+        # never appears here; every durable row must still be terminal.
+        require(all(card.get("status") in ("approved", "denied", "expired", "answered")
+                    for card in (cleanup.json().get("confirmations") or [])
+                    if card.get("session_id") == session), "cleanup_unresolved")
+        response = self._http().delete("/api/v2/sessions/" + session,
+                                       headers=self._owner_headers("spec084-delete"))
+        require(response.status_code in (200, 204), "cleanup_delete_http")
+
+
+def _load_policy_engine():
+    """Import the delivered platform-gateway policy engine without its app.
+
+    The package ``__init__`` builds the whole gateway app (metrics, routes);
+    the posture check needs only the dependency-free engine + settings
+    modules. When the real package is not already imported, register
+    namespace-only parents with ``__path__`` so the normal import machinery
+    loads the delivered module files byte-for-byte without running the
+    package initializer.
+    """
+    import types
+    pg_src = Path(__file__).resolve().parents[3] / "products" / "platform-gateway" / "src"
+    if "platform_gateway" not in sys.modules:
+        for name in ("platform_gateway", "platform_gateway.core",
+                     "platform_gateway.services"):
+            module = types.ModuleType(name)
+            module.__path__ = [str(pg_src / name.replace(".", "/"))]
+            sys.modules[name] = module
+    from platform_gateway.core.config import PlatformGatewaySettings
+    from platform_gateway.services import policy_engine
+    return PlatformGatewaySettings, policy_engine
+
+
+def _default_posture_probe(url):
+    """Read-only readiness GET; any failure is an empty dict (fail-closed)."""
+    import httpx
+    try:
+        response = httpx.get(url, timeout=10.0)
+    except httpx.HTTPError:
+        return {}
+    if response.status_code != 200:
+        return {}
+    try:
+        return response.json()
+    except ValueError:
+        return {}
+
+
+def _default_recovery_checker(step, excluded):
+    """Operator-side read-tier kubectl recovery checks (OQ-3).
+
+    Runs OUTSIDE the platform (trusted operator kubeconfig, read verbs
+    only): find a replacement pod of the step's workload that is not one of
+    the authorized faulted names, require Ready with zero restarts stable
+    across an observation window, and require the clean-start log line with
+    the fault-marker line absent. Bounded wait; failure returns False
+    fields, never a pass.
+    """
+    import subprocess
+    namespace = step["arguments"].get("namespace", "")
+    workload = _workload_of(step["arguments"].get("name", ""))
+    if not namespace or not workload:
+        return {}
+
+    def candidates():
+        result = subprocess.run(
+            ["kubectl", "get", "pods", "-n", namespace, "-o", "json",
+             "--request-timeout=15s"],
+            capture_output=True, text=True, timeout=30)
+        if result.returncode != 0:
+            return []
+        found = []
+        for pod in json.loads(result.stdout).get("items", []):
+            name = pod.get("metadata", {}).get("name", "")
+            if not name.startswith(workload + "-") or name in excluded:
+                continue
+            statuses = pod.get("status", {}).get("containerStatuses") or []
+            ready = bool(statuses) and all(s.get("ready") for s in statuses)
+            restarts = sum(int(s.get("restartCount", 0)) for s in statuses)
+            found.append((name, ready, restarts))
+        return found
+
+    deadline = time.monotonic() + _RECOVERY_WAIT_TRIES * _RECOVERY_OBSERVE_SECONDS
+    while time.monotonic() < deadline:
+        healthy = [c for c in candidates() if c[1] and c[2] == 0]
+        if healthy:
+            name = healthy[0][0]
+            time.sleep(_RECOVERY_OBSERVE_SECONDS)
+            again = {c[0]: c for c in candidates()}
+            stable = (name in again and again[name][1] and again[name][2] == 0)
+            logs = subprocess.run(
+                ["kubectl", "logs", name, "-n", namespace, "--tail=50",
+                 "--request-timeout=15s"],
+                capture_output=True, text=True, timeout=30)
+            clean = (logs.returncode == 0 and _CLEAN_START_LOG in logs.stdout
+                     and _FAULT_MARKER_LOG not in logs.stdout)
+            return {"ready": True, "restarts_stable": bool(stable),
+                    "clean_log": bool(clean)}
+        time.sleep(_RECOVERY_OBSERVE_SECONDS)
+    return {"ready": False, "restarts_stable": False, "clean_log": False}
+
