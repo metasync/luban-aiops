@@ -55,7 +55,14 @@ if (typeof window.matchMedia === "undefined") {
 // choreography. Three covered a plain dialog until a loaded machine let the
 // IncidentsView preview-modal enter chain outlive it (2026-12-09: the suite
 // exited non-zero with `window is not defined` while every test passed);
-// six covers that chain plus margin. The frame and
+// six covered that chain plus margin — until the SPEC-084 root `make verify`
+// run (2026-12-09, heavier concurrent load) let an AuthorizationCard-adjacent
+// commit chain outlive six while all 622 tests passed and the standalone
+// rerun stayed green; ten covered that load plus margin — until the v0.66.0
+// release-train `make verify` rerun (2026-12-11, battery + k3s + campaign
+// concurrency) let a GraduateAsSkillButton-adjacent chain outlive ten with
+// all 622 passing and the standalone rerun green again; sixteen covers that
+// load plus margin. The frame and
 // the immediate are interleaved rather than batched (all frames, then one
 // immediate) because work drained by the immediate — a React commit — can
 // itself queue the next frame, which a trailing immediate would leave behind.
@@ -63,7 +70,7 @@ if (typeof window.matchMedia === "undefined") {
 // enter) and the suite starts exiting non-zero with `window is not defined`
 // blamed on an unrelated file, that is this ceiling being exceeded: raise it
 // here rather than adding a per-file drain.
-const DRAIN_ITERATIONS = 6;
+const DRAIN_ITERATIONS = 16;
 
 afterEach(async () => {
   // `act` needs this flag, but it must not be left set: React's dev build

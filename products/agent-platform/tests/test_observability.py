@@ -20,6 +20,14 @@ def _sample(name: str, labels: dict[str, str] | None = None) -> float:
 
 
 class MetricsEndpointTests(unittest.TestCase):
+    def tearDown(self) -> None:
+        # The OTel-enabled test below installs process-global providers whose
+        # background export threads would otherwise retry localhost:4318 for
+        # the rest of the session (see shutdown_otel_globals for the SPEC-084
+        # make verify flake this prevents). Stop them at the source.
+        from test_telemetry import shutdown_otel_globals
+        shutdown_otel_globals()
+
     def test_metrics_returns_prometheus_exposition(self) -> None:
         client = TestClient(create_app())
         client.get("/api/v2/health")

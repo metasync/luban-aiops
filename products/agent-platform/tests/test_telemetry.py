@@ -18,6 +18,35 @@ import agent_service.core.metrics as metrics_module
 import agent_service.core.telemetry as telemetry
 
 
+def shutdown_otel_globals() -> None:
+    """Stop the process-global OTel push pipeline installed by enabled-path tests.
+
+    ``setup_telemetry`` installs global providers whose background export
+    threads (BatchSpanProcessor / PeriodicExportingMetricReader /
+    BatchLogRecordProcessor) keep retrying the black-hole endpoint for the
+    rest of the pytest session. Under load those retries can land inside a
+    later offline guard's monkeypatched ``socket.connect`` window (the SPEC-084
+    root ``make verify`` run tripped the tier-2 experiment's
+    ``_no_network_or_mutation`` teardown this way, 2026-12-09). Shutting the
+    providers down here keeps every later offline guard strict — no guard is
+    weakened, the leak is stopped at its source. Idempotent; safe when nothing
+    was initialized (the default proxy providers expose no ``shutdown``).
+    """
+    from opentelemetry import _logs, metrics as otel_metrics, trace
+    from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
+
+    for provider in (trace.get_tracer_provider(),
+                     otel_metrics.get_meter_provider(),
+                     _logs.get_logger_provider()):
+        shutdown = getattr(provider, "shutdown", None)
+        if callable(shutdown):
+            shutdown()
+    HTTPXClientInstrumentor().uninstrument()
+    # The enabled path detaches OTel's own loggers from the root bridge;
+    # restore the default so later logging tests see stock behaviour.
+    logging.getLogger("opentelemetry").propagate = True
+
+
 class TelemetryGatingTests(unittest.TestCase):
     def setUp(self) -> None:
         from opentelemetry.instrumentation.logging.handler import LoggingHandler
@@ -27,6 +56,18 @@ class TelemetryGatingTests(unittest.TestCase):
         self._attached = telemetry._log_bridge_attached
         telemetry._providers_initialized = False
         telemetry._log_bridge_attached = False
+        # OTel's global provider setters are set-once; without resetting the
+        # guards a second setup_telemetry would build ORPHAN providers (their
+        # export threads still run, but shutdown_otel_globals could never
+        # reach them). Resetting makes each test's providers the globals, so
+        # tearDown shuts down exactly what the test started.
+        from opentelemetry import trace
+        from opentelemetry.metrics import _internal as metrics_internal
+        from opentelemetry._logs import _internal as logs_internal
+        for once in (trace._TRACER_PROVIDER_SET_ONCE,
+                     metrics_internal._METER_PROVIDER_SET_ONCE,
+                     logs_internal._LOGGER_PROVIDER_SET_ONCE):
+            once._done = False
 
     def tearDown(self) -> None:
         root = logging.getLogger()
@@ -35,6 +76,7 @@ class TelemetryGatingTests(unittest.TestCase):
                 root.removeHandler(handler)
         telemetry._providers_initialized = self._initialized
         telemetry._log_bridge_attached = self._attached
+        shutdown_otel_globals()
 
     def _root_has_bridge(self) -> bool:
         root = logging.getLogger()
