@@ -499,3 +499,19 @@ Acceptance criteria:
   `SERVICE_VERSION`/`__version__` imports all 0.66.0); spec/index/roadmap
   flipped to `delivered`; SPEC-085 indexed as `draft`. Commit/tag, the L3
   deep review + push, and deployment remain separate gates.
+- 2026-12-12: **release handoff record closed (G-5).** Split commits
+  `ba64bc14` (harness), `17ef3ced` (offline proofs + verify-flake fixes),
+  `2f08a7a6` (spec/guidance records + SPEC-085 draft), `f0249dde` (release
+  v0.66.0); annotated tag `v0.66.0` on `f0249dde`. The offered L3 deep
+  review ran clean (**0 findings**, operator-ratified) before push; pushed
+  `ca0a7785..f0249dde main` + tag `v0.66.0`. `make build` produced the
+  coordinated clean tag `0.66.0-dev-k8s-f0249dde` (no `-dirty`); `make
+  deploy` to dev-k8s exit 0. Post-deploy verification: all 8 products +
+  web-ui running `luban-aiops/*:0.66.0-dev-k8s-f0249dde`, pods 1/1 Ready
+  with 0 restarts (the out-of-band sample app acme-admin intentionally
+  remains on its own tag; scratch-restart-demo restored 2/2 on the clean
+  spec per G-4); portal served HTTP 200 with the fresh asset
+  `assets/index-C2Dqg2xI.js`; gateway `/metrics` 200 and the auth-gated
+  policy route 401 as expected; temporary port-forwards torn down (0
+  listeners). This handoff-record commit is the last gate before its own
+  push.

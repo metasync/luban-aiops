@@ -183,10 +183,10 @@ drive, release, and deployment remain separate gates.
   tool-gateway 18002, audit 18003, skills-hub 18004, execution-runtime 18005,
   postgres 15432) terminated — 0 listening. Every drive attempt's cleanup
   disposed its parks and deleted its session (audit-confirmed).)*
-- [ ] G-5 Release train: 27-surface lockstep bump, CHANGELOG/release note,
+- [x] G-5 Release train: 27-surface lockstep bump, CHANGELOG/release note,
   delivered flips, split commits, annotated tag, offered L3 deep review before
   push, deploy dev-k8s, post-deploy verification.
-  *(In progress 2026-12-11/12: root `make verify` rerun green end-to-end
+  *(Closed 2026-12-12: root `make verify` rerun green end-to-end
   (`MAKE_VERIFY_EXIT=0`, SPEC-063 campaign 797 passed; run 1's campaign
   failure proven environmental — the evidence recorded
   `host_suspension.suspended=true`, ~67 min host sleep mid-campaign killed the
@@ -197,4 +197,9 @@ drive, release, and deployment remain separate gates.
   (`make validate-version`, eight `uv lock --check`, frozen imports all
   0.66.0); CHANGELOG 0.66.0 section, release note + index entry, and the
   spec/index/roadmap `delivered` flips landed; SPEC-085 indexed as `draft`.
-  Commits/tag, the offered L3 deep review + push, and deploy remain.)*
+  Commits `ba64bc14`/`17ef3ced`/`2f08a7a6`/`f0249dde` + annotated tag
+  `v0.66.0`; offered L3 deep review clean (0 findings) before push;
+  `ca0a7785..f0249dde main` + tag pushed; build `0.66.0-dev-k8s-f0249dde`
+  (clean); deploy exit 0; post-deploy verification green — all products +
+  web-ui on the new tag, pods Ready 0 restarts, portal HTTP 200 fresh asset,
+  gateway `/metrics` 200 / auth-gated route 401, port-forwards torn down.)*
