@@ -696,6 +696,44 @@ def test_execute_recovery_checker_exception_fails_closed(monkeypatch):
         assert str(err.value) == "recovery_unverified"
 
 
+def test_execute_snapshot_failure_fails_closed(monkeypatch):
+    # When the pre-delete pod snapshot is unavailable (kubectl failure,
+    # timeout), recovery_evidence must fail closed rather than reverting
+    # to the pre-fix behavior where a surviving original could pass R-5.
+    with _drive(monkeypatch) as (adapter, authorization, audits, staged,
+                                 handoffs, recovery, state):
+        adapter._pod_snapshotter = lambda step: None  # signals failure
+        with pytest.raises(pc.Blocked) as err:
+            ec.run_execute(adapter, authorization)
+        assert str(err.value) == "recovery_unverified"
+        # The approve/dispatch still happened (snapshot is pre-approve but
+        # the block is at recovery); handoff count confirms execution.
+        assert len(handoffs) == 1
+
+
+def test_execute_surviving_original_excluded_from_recovery(monkeypatch):
+    # End-to-end proof that a surviving original replica cannot satisfy R-5:
+    # the recovery_checker receives the survivor in its excluded set, so even
+    # if the survivor is the only healthy pod, the checker cannot select it.
+    with _drive(monkeypatch) as (adapter, authorization, audits, staged,
+                                 handoffs, recovery, state):
+        # Simulate: the only healthy candidate is the survivor (excluded),
+        # so the checker finds nothing and returns all-False.
+        def strict_checker(step, excluded):
+            recovery.append({"step": step, "excluded": set(excluded)})
+            # Verify the survivor IS in the excluded set
+            assert "fixture-pod-survivor" in excluded
+            # No genuine replacement exists → fail
+            return {"ready": False, "restarts_stable": False, "clean_log": False}
+
+        adapter._recovery_checker = strict_checker
+        with pytest.raises(pc.Blocked) as err:
+            ec.run_execute(adapter, authorization)
+        assert str(err.value) == "recovery_unverified"
+        assert len(recovery) == 1
+        assert "fixture-pod-survivor" in recovery[0]["excluded"]
+
+
 def test_execute_chain_divergence_blocks_and_aborts(monkeypatch):
     with _drive(monkeypatch) as (adapter, authorization, audits, staged,
                                  handoffs, recovery, state):

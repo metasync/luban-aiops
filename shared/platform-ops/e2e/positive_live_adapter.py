@@ -696,13 +696,17 @@ class LivePositiveAdapter:
 
         Called BEFORE approve/dispatch so recovery_evidence can positively
         identify the replacement (a pod that did NOT exist before deletion)
-        rather than accepting a surviving original replica.
+        rather than accepting a surviving original replica.  Returns
+        ``None`` when the snapshot is unavailable (kubectl failure, timeout)
+        so the caller can fail closed rather than proceeding with a weakened
+        exclusion set.
         """
         snapshotter = self._pod_snapshotter or _default_pod_snapshotter
         try:
-            return frozenset(snapshotter(step))
+            result = snapshotter(step)
+            return frozenset(result) if result is not None else None
         except Exception:
-            return frozenset()
+            return None
 
     def recovery_evidence(self, step, authorization, *, pre_existing=None):
         """Operator-side read-tier recovery assertion for one executed step.
@@ -716,6 +720,11 @@ class LivePositiveAdapter:
         checker = self._recovery_checker or _default_recovery_checker
         excluded = {s["arguments"].get("name")
                     for scenario in authorization.scenarios for s in scenario}
+        if pre_existing is None:
+            # Snapshot unavailable — cannot positively identify the
+            # replacement, so fail closed rather than reverting to the
+            # pre-fix behavior (surviving original could pass).
+            return False
         if pre_existing:
             excluded |= pre_existing
         try:
@@ -881,18 +890,20 @@ def _default_pod_snapshotter(step):
     Called BEFORE the approve/dispatch so that recovery_evidence can
     positively identify the post-deletion replacement: any healthy pod
     whose name was NOT in this pre-existing set is a genuine replacement.
+    Returns ``None`` on kubectl failure (distinct from an empty successful
+    listing) so the caller can fail closed.
     """
     import subprocess
     namespace = step["arguments"].get("namespace", "")
     workload = _workload_of(step["arguments"].get("name", ""))
     if not namespace or not workload:
-        return set()
+        return None
     result = subprocess.run(
         ["kubectl", "get", "pods", "-n", namespace, "-o", "json",
          "--request-timeout=15s"],
         capture_output=True, text=True, timeout=30)
     if result.returncode != 0:
-        return set()
+        return None
     names = set()
     for pod in json.loads(result.stdout).get("items", []):
         name = pod.get("metadata", {}).get("name", "")
