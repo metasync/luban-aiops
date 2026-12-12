@@ -15,7 +15,9 @@
   checks + probe-verdict capture on the delivered seam, recoverable-fault
   operator guidance (its §6 records the two-drive sequencing consequence of
   real execution as a G-1 ratification point), and the gated
-  `execute-remediation-livecheck.sh` (28-proof mocked leg + read-only `--live`
+  `execute-remediation-livecheck.sh` (28-proof mocked leg at implementation;
+  32 in the delivered file after the dual-emitter and two-drive amendments
+  + read-only `--live`
   pre-flight + authorization-gated `--live-execute`). Focused suites 58/58;
   full agent-platform 2,520 passed + 32 subtests; root `make verify` green
   end-to-end 2026-12-10 (incl. the 797-case SPEC-063 crash campaign), with two

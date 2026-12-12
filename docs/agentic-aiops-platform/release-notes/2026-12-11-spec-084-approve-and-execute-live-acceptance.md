@@ -34,7 +34,7 @@ finding Drive B surfaced in the delivered postcheck seam.
   and `execute_family_evidence` counting **distinct execution_ids** across
   the derived-session family (see the dedup fix below).
 - **Gated two-leg livecheck** (`execute-remediation-livecheck.sh`): the
-  mocked leg (28 offline proofs) runs inside `make verify`; `--live` is a
+  mocked leg (32 offline proofs) runs inside `make verify`; `--live` is a
   read-only pre-flight; `--live-execute` is billable and mutates only under
   a separately ratified execute authorization file, never by default.
 - **Recoverable fault procedure** (operator guidance §1–§14): an emptyDir
@@ -93,11 +93,13 @@ and a conflicting mirror still fails closed.
 
 Two `make verify` flakes under acceptance load, test-harness only (no
 offline guard weakened, no product runtime change): the portal vitest
-scheduler-drain ceiling rises 6 → 10 → 16 following its documented
-raise-in-place guidance (all 622 portal tests passed each time while a
-commit chain outlived the ceiling under heavy concurrent load — first an
-AuthorizationCard-adjacent chain, then a GraduateAsSkillButton-adjacent one
-on the battery-powered release-train rerun), and the telemetry/observability
+scheduler-drain ceiling rises 6 → 16 in one committed step (the historical
+progression was 6 → 10 → 16 following its documented raise-in-place guidance
+— all 622 portal tests passed each time while a commit chain outlived the
+ceiling under heavy concurrent load, first an AuthorizationCard-adjacent
+chain during implementation, then a GraduateAsSkillButton-adjacent one on the
+battery-powered release-train rerun; the intermediate 10 was superseded
+before commit), and the telemetry/observability
 tests now shut down global OTel providers in teardown (`shutdown_otel_globals`)
 so lingering export threads cannot trip later offline guards in the same
 session.

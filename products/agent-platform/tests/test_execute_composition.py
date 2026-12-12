@@ -506,6 +506,13 @@ def _execute_fixture(monkeypatch, scenarios, *, probe=None):
         recovery_checks.append({"step": step, "excluded": set(excluded)})
         return dict(state["recovery"])
 
+    # Pre-delete snapshot: includes the faulted pods AND a surviving original
+    # replica that was never faulted. Recovery must exclude ALL of these so
+    # only a genuine post-deletion replacement can satisfy R-5.
+    def pod_snapshotter(step):
+        pod_name = step["arguments"].get("name", "")
+        return {pod_name, "fixture-pod-survivor"}
+
     client = TestClient(create_app())
     adapter = LivePositiveAdapter(
         kernel, requester_user="alice", requester_token="fixture-owner",
@@ -513,6 +520,7 @@ def _execute_fixture(monkeypatch, scenarios, *, probe=None):
         assessor=lambda proposal, preflight: True,
         audit_client_factory=_AuditClient, client_factory=lambda: client,
         recovery_checker=recovery_checker,
+        pod_snapshotter=pod_snapshotter,
         policy_bundle_path=str(DEV_K8S_BUNDLE),
         posture_probe=probe if probe is not None else _posture_probe(DEV_K8S_BUNDLE))
     return adapter, kernel, audits, staged, handoffs, recovery_checks, state, client
@@ -599,9 +607,12 @@ def test_run_execute_both_scenarios_green(monkeypatch):
         assert all(a["details"]["status"] == "succeeded" for a in completed)
         assert len({a["details"]["confirm_id"] for a in requested}) == 3
         # Operator-side recovery asserted for EVERY executed step, with the
-        # authorized faulted names excluded from replacement candidates.
+        # authorized faulted names AND pre-existing survivors excluded from
+        # replacement candidates (only a genuine post-deletion replacement
+        # can satisfy R-5).
         assert len(recovery) == 3
         assert all("fixture-pod-1" in check["excluded"] for check in recovery)
+        assert all("fixture-pod-survivor" in check["excluded"] for check in recovery)
         assert staged == [1, 1, 2], "chain stages step 2 after step 1 executes"
         # Cleanup ran inside the controller: nothing left parked or planned.
         confirmations, plans = _registries()

@@ -50,7 +50,9 @@ drive, release, and deployment remain separate gates.
 - [x] T-8 Two-leg livecheck entry: mocked-I/O pytest leg with scripted
   dispatch/receipt double collected by the ordinary suite; gated `--live`
   drive reachable only via `--authorization <file>` (R-6, OQ-5).
-  *(2026-12-09: `execute-remediation-livecheck.sh` — `--local` (28 proofs),
+  *(2026-12-09: `execute-remediation-livecheck.sh` — `--local` (28 proofs at
+  implementation; 32 in the delivered file after the dual-emitter and
+  two-drive amendments),
   `--live` read-only pre-flight, `--live-execute --authorization <file>`;
   default-blocked and usage legs verified.)*
 - [x] T-9 Focused + full agent-platform regression gates; root `make verify`
@@ -84,9 +86,16 @@ drive, release, and deployment remain separate gates.
   deny-only loader. Exact faulted pod names are recorded post-injection (§4)
   and operator-confirmed before each drive; placeholders are not drive-ready.
   G-2 injection authorized to proceed under this ratification.)*
-- [ ] G-2 Operator-side fault injection under G-1 (ratified two-drive
+- [x] G-2 Operator-side fault injection under G-1 (ratified two-drive
   sequencing: Drive A faults ONE pod; Drive B faults BOTH current pods;
   deterministic marker log); preflight posture check green.
+  *(Closed 2026-12-11: Drive A injection evidenced (guidance §3–§4,
+  `.workspaces/spec084-drive-a-*-evidence.log`); Drive B both-pod injection
+  evidenced (guidance §12, `.workspaces/spec084-drive-b-injection-evidence.log`);
+  re-injection for the dedup-amendment re-drive evidenced
+  (`.workspaces/spec084-drive-a-reinjection-evidence.log`). Preflight posture
+  green on every drive attempt. G-2 is an operator-side cluster action whose
+  evidence lives in the guidance trail and `.workspaces/` logs.)*
 - [x] G-3 Live drive: single-step approve → signed dispatch → execute →
   postcheck → verified recovery; two-step chain likewise; exactly-once audit
   family; evidence archived (proposals, assessments, verdicts, receipts, probe

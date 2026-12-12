@@ -85,6 +85,10 @@ def run_execute(adapter, authorization: Authorization):
                     # parked payload BEFORE every approval, including the
                     # chain-staged step-2 card.
                     require(card.get("calls") == [step], "card_call_mismatch")
+                    # Snapshot the workload's pods BEFORE deletion so recovery
+                    # can positively identify the replacement (not a surviving
+                    # original replica).
+                    pre_existing = adapter.snapshot_workload_pods(step)
                     outcome = adapter.approve(session, card["confirm_id"])
                     require(outcome.get("approved") is True, "approval_not_durable")
                     require(outcome.get("receipt_status") == "succeeded", "execution_failed")
@@ -93,7 +97,10 @@ def run_execute(adapter, authorization: Authorization):
                     require(not outcome.get("diverged"), "chain_diverged")
                     # Independent recovery evidence: operator-side read-tier
                     # cluster checks, never the receipt or a model-mediated read.
-                    require(adapter.recovery_evidence(step, a) is True, "recovery_unverified")
+                    # pre_existing excludes surviving originals so only a genuine
+                    # post-deletion replacement can satisfy R-5.
+                    require(adapter.recovery_evidence(step, a, pre_existing=pre_existing) is True,
+                            "recovery_unverified")
                     executed.append(card["confirm_id"])
                     if index < len(expected):
                         # Chain advance through the delivered SPEC-081 seam.

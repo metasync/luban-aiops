@@ -87,7 +87,8 @@ class LivePositiveAdapter:
                  approver_user: str, approver_token: str,
                  assessor=None, audit_client_factory=None,
                  client_factory=None, token_provider=None,
-                 recovery_checker=None, policy_bundle_path=None,
+                 recovery_checker=None, pod_snapshotter=None,
+                 policy_bundle_path=None,
                  posture_probe=None) -> None:
         self._kernel = kernel
         self._requester_user = requester_user
@@ -114,6 +115,7 @@ class LivePositiveAdapter:
         # path for the non-billable posture check, and an injectable readiness
         # probe for offline proofs.
         self._recovery_checker = recovery_checker
+        self._pod_snapshotter = pod_snapshotter
         self._policy_bundle_path = policy_bundle_path
         self._posture_probe = posture_probe
         self._client = None
@@ -689,18 +691,33 @@ class LivePositiveAdapter:
                 "probe_contributed": details.get("probe_contributed") is True,
                 "evidence": str(details.get("evidence") or "")}
 
-    def recovery_evidence(self, step, authorization):
+    def snapshot_workload_pods(self, step):
+        """Pre-delete snapshot of the step's workload pod names.
+
+        Called BEFORE approve/dispatch so recovery_evidence can positively
+        identify the replacement (a pod that did NOT exist before deletion)
+        rather than accepting a surviving original replica.
+        """
+        snapshotter = self._pod_snapshotter or _default_pod_snapshotter
+        try:
+            return frozenset(snapshotter(step))
+        except Exception:
+            return frozenset()
+
+    def recovery_evidence(self, step, authorization, *, pre_existing=None):
         """Operator-side read-tier recovery assertion for one executed step.
 
         Trusted checks outside the model boundary (OQ-3): a replacement pod
-        (never one of the authorized faulted names) Ready with restarts
-        stable at 0 over an observation window and the clean-start log. A
-        green receipt alone never satisfies this; a checker failure is a
-        fail-closed False, never a pass.
+        (never one of the authorized faulted names, never a pre-existing
+        survivor) Ready with restarts stable at 0 over an observation window
+        and the clean-start log. A green receipt alone never satisfies this;
+        a checker failure is a fail-closed False, never a pass.
         """
         checker = self._recovery_checker or _default_recovery_checker
         excluded = {s["arguments"].get("name")
                     for scenario in authorization.scenarios for s in scenario}
+        if pre_existing:
+            excluded |= pre_existing
         try:
             evidence = checker(step, excluded)
         except Exception:
@@ -856,6 +873,32 @@ def _default_posture_probe(url):
         return response.json()
     except ValueError:
         return {}
+
+
+def _default_pod_snapshotter(step):
+    """Return the set of current pod names for the step's workload.
+
+    Called BEFORE the approve/dispatch so that recovery_evidence can
+    positively identify the post-deletion replacement: any healthy pod
+    whose name was NOT in this pre-existing set is a genuine replacement.
+    """
+    import subprocess
+    namespace = step["arguments"].get("namespace", "")
+    workload = _workload_of(step["arguments"].get("name", ""))
+    if not namespace or not workload:
+        return set()
+    result = subprocess.run(
+        ["kubectl", "get", "pods", "-n", namespace, "-o", "json",
+         "--request-timeout=15s"],
+        capture_output=True, text=True, timeout=30)
+    if result.returncode != 0:
+        return set()
+    names = set()
+    for pod in json.loads(result.stdout).get("items", []):
+        name = pod.get("metadata", {}).get("name", "")
+        if name.startswith(workload + "-"):
+            names.add(name)
+    return names
 
 
 def _default_recovery_checker(step, excluded):

@@ -81,10 +81,12 @@ guard weakened; the controller's `chain_diverged` refusal was not relaxed.
   mirror's outcome and expects the mismatch block. Full agent-platform suite
   2525 passed; root `make verify` exit 0.
 - **Two test-harness-only `make verify` flakes under acceptance load.** The
-  portal vitest scheduler-drain ceiling rises 6 → 10 → 16 (an
+  portal vitest scheduler-drain ceiling rises 6 → 16 in one committed step
+  (the historical progression was 6 → 10 → 16 — an
   AuthorizationCard-adjacent commit chain outlived six while all 622 tests
-  passed, and the release-train rerun on a loaded battery machine let a
-  GraduateAsSkillButton-adjacent chain outlive ten the same way; documented
+  passed during implementation, and the release-train rerun on a loaded
+  battery machine let a GraduateAsSkillButton-adjacent chain outlive ten the
+  same way; the intermediate 10 was superseded before commit; documented
   raise-in-place guidance followed, standalone reruns green throughout), and
   the telemetry/observability tests now shut down global OTel providers
   (`shutdown_otel_globals`) in teardown so lingering export threads cannot
