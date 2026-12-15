@@ -33,6 +33,14 @@ Depends on:    SPEC-081 (multi-step remediation plans; the R-2 verification seam
 > best-effort prompt tightening; criteria 1 (reword) and 3 (never executes a real
 > mutation) are met, and the acceptance leg validates the tier-3 declared-step path
 > (free-form off), as at v0.63.0.
+>
+> **Superseding note (SPEC-085, v0.67.0).** The grading-input path delivered
+> here is hardened by SPEC-085 (step-scoped receipt attribution, masking-robust
+> raw-evidence grading, per-step chain scoping, and a bounded default-off
+> recovery settling window). The probe seam, read-only authority, and
+> fail-closed semantics delivered by SPEC-082 are unchanged; SPEC-085 affects
+> only what the grader receives and how it scopes its verdict in multi-step
+> chains. See `docs/specs/SPEC-085-postcheck-chain-attribution-and-masking/`.
 
 ## Summary
 

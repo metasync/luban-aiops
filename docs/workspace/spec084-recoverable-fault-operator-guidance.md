@@ -536,3 +536,36 @@ Evidence: `.workspaces/spec084-live-drive-b-attempt{7,8}.log`,
 `spec084b-{proposal,verdict,assessment}-attempt8.json`,
 `spec084-drive-b-attempt{7,8}-audit-evidence.log`,
 `spec084-drive-b-attempt8-postcheck-evidence.log`.
+
+## 15. SPEC-085 resolution — postcheck grading hardened (v0.67.0)
+
+The three root causes identified in §14 (attempt 8) are addressed by
+[SPEC-085](../specs/SPEC-085-postcheck-chain-attribution-and-masking/spec.md)
+(approved 2026-12-14, target v0.67.0):
+
+1. **Non-attribution → R-1 step-scoped receipt.** The confirmed execution
+   receipt (tool, execution_id, status, completed_at) is loaded from the
+   durable record store and injected into the grading prompt as a structural
+   causation block. The model grades only the state half ("is the replacement
+   Ready?") and is no longer asked to prove who caused the deletion.
+2. **Masking-blinded evidence → R-2 raw-evidence grading.** The grading path
+   taps the pre-redaction text (`preserve_raw=True` on `reply_text`); the
+   human-facing card and durable audit copy remain fully masked. A
+   postcondition is never graded `met=False` solely because a display mask
+   redacted the evidence.
+3. **Residual second fault → R-3 per-step chain scoping.** For non-final
+   steps of a registered multi-step plan, the prompt instructs the grader to
+   evaluate ONLY this step's declared postcondition; a residual fault that is
+   a later step's target does not by itself force `met=False`.
+
+Additionally, **R-4** adds a bounded recovery settling window
+(`AGENT_POSTCHECK_SETTLE_SECONDS`, default **0** = off, ceiling 60 s). When
+enabled, the seam re-probes at 5 s intervals after an initial `met=False`
+before failing closed — accommodating eventually-consistent recovery without
+widening authority or weakening the fail-closed guarantee on expiry.
+
+**Operator action for future two-step drives:** set
+`AGENT_POSTCHECK_SETTLE_SECONDS=30` (or up to 60) in the agent-service
+environment to allow replacement-pod convergence. The default-off setting
+preserves the exact v0.66.0 behavior; no drive authorization or controller
+change is needed. The `chain_diverged` safety property is unchanged.

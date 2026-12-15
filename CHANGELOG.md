@@ -11,6 +11,57 @@ portal is enforced by `make validate-version`.
 Versions prior to 0.1.0 were not numbered; Release 0 foundation work and
 Release 1 entries are grouped retrospectively under 0.1.0.
 
+## 0.67.0 — 2026-12-15
+
+A usability-hardening release: **postcondition verification chain attribution,
+masking-robust grading, and recovery settling** (SPEC-085) — the product
+follow-up to the SPEC-084 Drive B finding that the delivered postcheck seam
+could never advance a two-step recovery chain past step 1. Four targeted
+changes to the grading-input path let a registered multi-step plan confirm
+step k's postcondition and stage step k+1, without weakening any fail-closed
+guarantee, display/durable masking, or the controller's `chain_diverged`
+refusal.
+
+### Added
+
+- **R-1 step-scoped receipt attribution.** The confirmed execution receipt
+  (tool, execution_id, status, completed_at) is loaded from the durable record
+  store and injected into the postcondition grading prompt as a structural
+  causation block. The model grades only the state half of the postcondition
+  and is no longer asked to prove causation it cannot observe.
+- **R-2 masking-robust grading.** `BlockingReply.raw_content` (additive field)
+  carries the pre-redaction text when `preserve_raw=True`; the grading path
+  uses the raw diagnosis/probe evidence while human-facing display and durable
+  audit copies remain fully masked (SPEC-083 redaction never weakened).
+- **R-3 per-step chain scoping.** For non-final steps of a registered
+  multi-step plan, the grading prompt instructs the model to evaluate ONLY
+  this step's declared postcondition; a residual fault addressed by a later
+  step does not by itself force `met=False`.
+- **R-4 bounded recovery settling window.** New env knob
+  `AGENT_POSTCHECK_SETTLE_SECONDS` (default **0** = off, ceiling 60 s).
+  When enabled, the seam re-probes at 5 s intervals after an initial
+  `met=False` before failing closed — accommodating eventually-consistent
+  pod recovery without widening authority. On expiry the fail-closed
+  divergence path fires exactly as before.
+- 9 new offline proofs (`TestSpec085PostconditionPrompt`,
+  `TestSpec085MaskingRobustGrading`, `TestSpec085SettlingWindow`).
+- `plan.md` + `tasks.md` triad for SPEC-085.
+- Configuration-reference row for `AGENT_POSTCHECK_SETTLE_SECONDS`.
+- Operator guidance §15 documenting the resolution and drive-knob usage.
+
+### Changed
+
+- `orchestration.py`: `_postcondition_prompt` / `verify_step_postcondition`
+  gain `receipt_context` and `chain_position` kwargs; `_chain_next_plan_step`
+  loads the receipt, threads raw diagnosis, passes chain position, and runs
+  the bounded settling loop.
+- `kernel_streaming.py`: `reply_text` gains `preserve_raw: bool = False`.
+- `runtime_kernel.py`: `BlockingReply` gains `raw_content: str | None = None`.
+- `runtime_settings.py`: `postcheck_settle_seconds` field + env parse +
+  startup validation (0–60).
+- `DiagnosisResult` gains `raw_diagnosis: str | None = None`.
+- SPEC-082 spec.md: superseding note pointing to SPEC-085.
+
 ## 0.66.0 — 2026-12-11
 
 A verification release: **approve-and-execute live acceptance** (SPEC-084) —

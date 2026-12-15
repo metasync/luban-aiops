@@ -2,14 +2,21 @@
 
 ## Status
 
-- status: `draft`
+- status: `delivered`
 - owner: chi
 - created: 2026-12-11
-- release slice: unassigned (follow-up finding; explicitly **not** part of v0.66.0)
+- approved: 2026-12-14
+- delivered: 2026-12-15 as v0.67.0
+- release slice: R4 bounded-action usability hardening; **v0.67.0**, pinned on approval
 - related ADRs: ADR-0011 (composition carries no authority), ADR-0017 (bounded
   read-only multi-agent orchestration)
 - discovered by: SPEC-084 approve-and-execute live acceptance, Drive B
   ([[2]] two-step chain), attempts 4 and 8
+
+> **Approved 2026-12-14:** the operator ratified all four Open Questions
+> exactly as recommended (`draft → approved`); target **v0.67.0** is
+> pinned and implementation is authorized to begin. Commit/push, version
+> bump, release, and deployment remain separate gates.
 
 ## Summary
 
@@ -138,21 +145,45 @@ Acceptance criteria:
 - living state docs to update on delivery: SPEC-082 spec.md (superseding
   note), the recoverable-fault operator guidance, delivery-roadmap if sliced.
 
-## Open Questions
+## Open Questions (resolved 2026-12-14)
 
-- Should attribution (R-1) be derived from the confirmed dispatch/receipt
-  record, or should the executed step's effect be passed into the postcheck
-  turn as governed context?
-- For R-2, is the correct fix to grade on the structured tool-read result
-  (pre-masking) or to exempt recovery-critical fields from the display mask's
-  grading copy?
-- Does R-4's settling window belong in the seam or as a controller-side
-  re-check, and what ceiling is acceptable for live clusters?
-- Which release slice owns this (R4 approval-gated bounded action hardening,
-  or R5)?
+- **OQ-1 (R-1 attribution source):** Resolved — the confirmed dispatch/receipt
+  is a **structural precondition** for causation, not a model-inferred judgment.
+  The receipt facts (tool, arguments, execution_id, status=succeeded) enter the
+  grading prompt as governed context; the model grades only the **state half**
+  ("is the replacement Ready with sustained low restartCount?"). The read-only
+  re-diagnosis still runs and still informs state; it is simply no longer asked
+  to prove causation it cannot observe. Aligns with ADR-0011 (composition
+  carries no authority) and mirrors SPEC-084's RAW-payload verification pattern.
+- **OQ-2 (R-2 masking-robust grading input):** Resolved — grade on the
+  **structured tool-read result (pre-masking)**. The field-aware
+  `structured_redactor` (SPEC-083) operates on the display/durable copy for
+  humans; the grading path taps the raw structured result before redaction.
+  No field-exemption allowlist (fragile, drifts with new tools, blurs the
+  masking boundary). Human-facing card and durable audit copy remain fully
+  masked — redaction is never weakened.
+- **OQ-3 (R-4 settling window location + ceiling):** Resolved — inside the
+  seam (`observe_step_postcondition` / the grading path), **default-off**
+  (`POSTCHECK_SETTLE_SECONDS=0`), ceiling **60 s** (matches the SPEC-084
+  adapter's proven `_RECOVERY_WAIT_TRIES=12 × 5 s`). The controller is
+  unchanged; `chain_diverged` safety property stays verbatim. On expiry
+  without confirmation → `met=False` as today. Read-only: the settle loop
+  re-polls the same read-tier probe (no extra mutations, no widened authority).
+- **OQ-4 (release slice):** Resolved — **R4** (approval-gated bounded-action
+  hardening), target **v0.67.0**. Direct usability follow-up to the
+  execute-mode acceptance proven in v0.66.0; hardens the delivered multi-step
+  chain so it can advance past step 1. R5 (external-API productization) is
+  parked with no second consumer.
 
 ## Changelog
 
+- 2026-12-15: **delivered** as v0.67.0 — R-1..R-4 landed; root `make verify`
+  exit 0 (2549 agent-platform + 797 crash campaign); 29-surface bump
+  validated; 9 new offline proofs; livecheck --local 34 passed.
+- 2026-12-14: **approved** — all four Open Questions resolved exactly as
+  recommended; target v0.67.0 pinned (R4 bounded-action hardening slice).
+  Implementation authorized to begin; commit/push, version bump, release, and
+  deployment remain separate gates.
 - 2026-12-11: created as `draft` from the SPEC-084 Drive B attempt-4/8
   fail-closed divergence finding; filed as a non-blocking product follow-up
   (operator decision), explicitly out of scope for v0.66.0.

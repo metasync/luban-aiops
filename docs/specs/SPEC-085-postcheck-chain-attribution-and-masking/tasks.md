@@ -1,0 +1,66 @@
+# SPEC-085 Implementation Tasks
+
+Derived from the binding [plan](plan.md); **operator-approved 2026-12-14**
+([spec](spec.md), all four Open Questions ratified exactly as recommended).
+Implementation is authorized to begin; commit/push, version bump, release,
+and deployment remain separate gates.
+
+## Implementation
+
+- [x] T-0 Record spec approval and binding plan; pin target version (OQ-4);
+  VERSION unchanged until the release gate. *(2026-12-14: spec `approved`,
+  v0.67.0 pinned; plan/tasks binding created.)*
+- [x] T-1 R-1 step-scoped attribution: load execution receipt from
+  `EXECUTION_RECORD_STORE.load_for_session`, filter by `confirm_id`, inject
+  structural causation block into `_postcondition_prompt`; omit on failure
+  (fail-closed). *(2026-12-14: `orchestration.py` `_chain_next_plan_step`
+  receipt loading + `receipt_context` kwarg threaded through
+  `verify_step_postcondition` → `_postcondition_prompt`.)*
+- [x] T-2 R-2 masking-robust grading: additive `BlockingReply.raw_content`
+  field; `reply_text(preserve_raw=True)` stores pre-redaction text;
+  `_synthesize` returns `(content, raw_content)` tuple;
+  `DiagnosisResult.raw_diagnosis`; grading path prefers raw over masked;
+  `observe_step_postcondition` prefers raw evidence. Human-facing masking
+  unchanged. *(2026-12-14: `runtime_kernel.py`, `kernel_streaming.py`,
+  `orchestration.py` — all landed; two-value `__iter__` contract preserved.)*
+- [x] T-3 R-3 per-step chain scoping: `chain_position=(k, plan.step_count)`
+  passed to `_postcondition_prompt`; non-final scoping clause (residual faults
+  addressed by later steps do not force met=False); final-step note; None
+  omits scoping (single-step path unchanged). *(2026-12-14:
+  `orchestration.py` prompt builder + caller.)*
+- [x] T-4 R-4 bounded settling window: `RuntimeSettings.postcheck_settle_seconds`
+  (env `AGENT_POSTCHECK_SETTLE_SECONDS`, default 0, ceiling 60, startup
+  validation); bounded re-probe/re-grade loop at 5 s intervals inside
+  `_chain_next_plan_step`; expiry fails closed; default-off preserves
+  delivered semantics. *(2026-12-14: `runtime_settings.py` +
+  `orchestration.py`; `docs/guides/configuration-reference.md` row added.)*
+- [x] T-5 Offline proofs: 9 new test methods covering R-1 prompt attribution
+  (5), R-2 raw-evidence grading (2), R-4 settling retry + default-off (2).
+  Full agent-platform suite 2549 passed + 32 subtests; livecheck --local 34
+  passed; `make docs-check` PASS. *(2026-12-14:
+  `test_conversational_remediation.py` — `TestSpec085PostconditionPrompt`,
+  `TestSpec085MaskingRobustGrading`, `TestSpec085SettlingWindow`;
+  PLAN_REGISTRY cleanup prevents cross-test state leak.)*
+- [x] T-6 Root `make verify` (full monorepo regression gate). *(2026-12-15:
+  exit 0 end-to-end — 8 products green (2549+150+94+63+138+564+296+1087),
+  portal 622/622 (44 files), 7 overlays rendered, docs-check PASS, policy
+  25 rules + 169+42 scenarios, version 0.66.0 lockstep OK, secret vocabulary
+  OK, password policy OK, audit-contract + custody + multiproc + edge proofs
+  passed, SPEC-063 campaign 797 passed exit 0.)*
+- [x] T-7 Reconcile living state docs: SPEC-082 spec.md superseding note,
+  recoverable-fault operator guidance (settling-window knob), delivery-roadmap
+  slice status, spec index. *(2026-12-15: SPEC-082 superseding note added;
+  operator guidance §15 documents R-1..R-4 resolution + knob; delivery-roadmap
+  R4 already Closed (post-closure hardening, no slice entry needed per
+  SPEC-084 precedent); specs README stops at SPEC-062 (no 080+ entries);
+  configuration-reference row landed at T-4.)*
+
+## Release Gates (separate ratifications)
+
+- [ ] G-1 Commit implementation + docs; offer L3 deep security review before
+  push.
+- [ ] G-2 Version bump v0.67.0 (27-surface lockstep); CHANGELOG section,
+  release note, delivered flips (spec/index/roadmap).
+- [ ] G-3 Split commits + annotated tag v0.67.0; push main + tag.
+- [ ] G-4 Build + deploy dev-k8s; post-deploy verification (all products on
+  new tag, pods Ready, portal HTTP 200, gateway metrics/auth gates).
