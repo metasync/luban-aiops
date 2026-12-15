@@ -98,6 +98,11 @@ class BlockingReply:
     confirmation_request: dict | None = None
     # Internal terminal failure, independent of display prose and two-value iteration.
     failure_code: str | None = None
+    # SPEC-085 R-2: the unmasked text for internal grading paths that never
+    # reach a display/durable surface. Populated only when the caller passes
+    # ``preserve_raw=True``; ``None`` otherwise (no extra memory for the common
+    # path). The two-value ``__iter__`` contract is unchanged.
+    raw_content: str | None = None
 
     def __iter__(self):
         """Preserve the existing two-value internal unpacking contract."""
@@ -771,6 +776,7 @@ class AgentKernel:
         read_only: bool = False,
         routing_allowed: bool = False,
         structured_redactor=None,
+        preserve_raw: bool = False,
     ) -> BlockingReply:
         """Run one blocking turn — delegates to TurnStreamer (byte-identical)."""
         return await self._stream.reply_text(
@@ -783,6 +789,7 @@ class AgentKernel:
             read_only=read_only,
             routing_allowed=routing_allowed,
             structured_redactor=structured_redactor,
+            preserve_raw=preserve_raw,
         )
 
     def normalize_event(

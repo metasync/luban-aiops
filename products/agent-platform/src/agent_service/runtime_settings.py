@@ -413,6 +413,14 @@ class RuntimeSettings:
     # overlay (on in dev-k8s, the SPEC-072 flag-transparency posture); off falls
     # back to the v0.63.0 generic-only verdict, so the seam stays byte-identical.
     remediation_postcheck_probe_enabled: bool = False
+    # SPEC-085 R-4: bounded recovery settling window (seconds) before the
+    # postcheck seam grades ``met=False``. Default **0** (disabled, preserving
+    # current fail-closed semantics); ceiling **60 s** (matches the SPEC-084
+    # adapter's proven 12×5 s recovery wait). When >0 the seam re-polls the
+    # read-only probe at 5 s intervals until the window expires or the
+    # postcondition is confirmed. Read-only: no extra mutations, no widened
+    # authority. Validated at startup.
+    postcheck_settle_seconds: int = 0
 
     @staticmethod
     def default_provider_options(provider: RuntimeProvider) -> RuntimeProviderOptions:
@@ -575,6 +583,12 @@ class RuntimeSettings:
         if not 1 <= self.remediation_plan_max_steps <= 5:
             raise ValueError(
                 "AGENT_REMEDIATION_PLAN_MAX_STEPS must be between 1 and 5."
+            )
+        # SPEC-085 R-4: settling window is bounded 0..60; 0 disables the
+        # retry loop (current fail-closed behavior preserved).
+        if not 0 <= self.postcheck_settle_seconds <= 60:
+            raise ValueError(
+                "AGENT_POSTCHECK_SETTLE_SECONDS must be between 0 and 60."
             )
         try:
             from zoneinfo import ZoneInfo
@@ -805,6 +819,9 @@ class RuntimeSettings:
             ),
             remediation_postcheck_probe_enabled=(
                 _optional_bool("AGENT_REMEDIATION_POSTCHECK_PROBE_ENABLED") or False
+            ),
+            postcheck_settle_seconds=int(
+                os.getenv("AGENT_POSTCHECK_SETTLE_SECONDS", "0")
             ),
         )
 

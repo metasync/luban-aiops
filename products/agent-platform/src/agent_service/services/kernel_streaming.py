@@ -166,6 +166,7 @@ class TurnStreamer:
         read_only: bool = False,
         routing_allowed: bool = False,
         structured_redactor: Callable[[object, Iterable[str]], object] | None = None,
+        preserve_raw: bool = False,
     ) -> BlockingReply:
         """Run one blocking turn.
 
@@ -185,6 +186,11 @@ class TurnStreamer:
         composition: internal execution input stays raw; every display/durable
         consumer masks independently). ``None`` keeps the default
         ``redact_structure`` posture for every other caller.
+
+        ``preserve_raw`` (SPEC-085 R-2) stores the unmasked text in
+        ``BlockingReply.raw_content`` for internal grading paths that never
+        reach a display/durable surface. The masked ``content`` is unchanged;
+        display/durable consumers keep their existing posture.
         """
         from agent_service.runtime_kernel import BlockingReply, extract_text
         from agent_service.services.agent_role import AgentRole, current_agent_role
@@ -290,16 +296,15 @@ class TurnStreamer:
                         "model_selected_by": "router",
                     },
                 )
+            raw_text = extract_text(getattr(reply_msg, "content", reply_msg))
             return BlockingReply(
-                redact_assistant_text(
-                    extract_text(getattr(reply_msg, "content", reply_msg)),
-                    prose.literals,
-                ),
+                redact_assistant_text(raw_text, prose.literals),
                 redact_structure(structured, prose.literals)
                 if structured_redactor is None
                 else structured_redactor(structured, prose.literals),
                 auth_turn.challenge if auth_turn is not None else None,
                 routed_model,
+                raw_content=raw_text if preserve_raw else None,
             )
         except Exception as exc:  # pragma: no cover - defensive fallback
             self._kernel.remember_error(exc, prose.literals if prose is not None else ())

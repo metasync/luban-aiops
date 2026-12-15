@@ -130,6 +130,10 @@ class DiagnosisResult:
     declared member step ran, so the diagnosis is a best-effort **partial** result
     (R-1 fail-closed). ``steps_used`` counts member read steps only; the
     orchestrator's synthesis turn holds no gateway tools and is not a read step.
+
+    ``raw_diagnosis`` (SPEC-085 R-2) carries the unmasked synthesis text for
+    internal grading paths; ``None`` when the caller did not request raw
+    preservation. Display/durable consumers always use ``diagnosis``.
     """
 
     profile: str
@@ -139,6 +143,7 @@ class DiagnosisResult:
     steps_used: int
     budget: int
     budget_limited: bool
+    raw_diagnosis: str | None = None
 
 
 def _member_prompt(goal: str, step: MemberStep) -> str:
@@ -205,6 +210,7 @@ async def run_bounded_diagnosis(
     bearer_token: str | None,
     model_id: str | None = None,
     max_steps: int | None = None,
+    preserve_raw: bool = False,
 ) -> DiagnosisResult:
     """Run one bounded read-only orchestration and return its diagnosis.
 
@@ -220,6 +226,10 @@ async def run_bounded_diagnosis(
     closed to a budget-limited partial diagnosis and never widens to a mutating
     step (R-1/OQ-2). Each member turn runs on its own derived session id so
     member memory never crosses and the leader sees only summaries (memo §3.1).
+
+    ``preserve_raw`` (SPEC-085 R-2) threads to the synthesis turn so the
+    returned ``DiagnosisResult.raw_diagnosis`` carries the unmasked text for
+    internal grading. Display/durable consumers use ``diagnosis`` unchanged.
 
     No agentscope orchestration/pipeline type is constructed on this path
     (ADR-0017 Decision 5).
@@ -275,7 +285,7 @@ async def run_bounded_diagnosis(
         steps_used += 1
         summaries.append(MemberSummary(task_id=step.task_id, summary=content))
 
-    diagnosis = await _synthesize(
+    diagnosis, raw_diagnosis = await _synthesize(
         kernel,
         goal=goal,
         profile=profile,
@@ -285,6 +295,7 @@ async def run_bounded_diagnosis(
         user_name=user_name,
         bearer_token=bearer_token,
         model_id=model_id,
+        preserve_raw=preserve_raw,
     )
     return DiagnosisResult(
         profile=profile.name,
@@ -294,6 +305,7 @@ async def run_bounded_diagnosis(
         steps_used=steps_used,
         budget=budget,
         budget_limited=budget_limited,
+        raw_diagnosis=raw_diagnosis,
     )
 
 
@@ -308,8 +320,14 @@ async def _synthesize(
     user_name: str,
     bearer_token: str | None,
     model_id: str | None,
-) -> str:
-    """Run the ``orchestrator`` synthesis turn over the member summaries."""
+    preserve_raw: bool = False,
+) -> tuple[str, str | None]:
+    """Run the ``orchestrator`` synthesis turn over the member summaries.
+
+    Returns ``(masked_diagnosis, raw_diagnosis)``. ``raw_diagnosis`` is ``None``
+    unless ``preserve_raw`` is True (SPEC-085 R-2: internal grading path taps
+    the pre-masking text so field-aware redaction cannot blind the grader).
+    """
     prompt = _synthesis_prompt(goal, profile, summaries, budget_limited)
     # SPEC-076 R-2: the synthesizer binds the orchestrator role, whose gateway
     # toolkit is empty (it delegates, never invokes). read_only=True is belt-and-
@@ -322,9 +340,10 @@ async def _synthesize(
             bearer_token=bearer_token,
             model_id=model_id,
             read_only=True,
+            preserve_raw=preserve_raw,
         )
     content, _structured = reply
-    return content
+    return content, reply.raw_content
 
 
 # ---------------------------------------------------------------------------
@@ -1545,19 +1564,63 @@ class PostConditionCheck:
     evidence: str
 
 
-def _postcondition_prompt(diagnosis: str, step: RemediationStep) -> str:
+def _postcondition_prompt(
+    diagnosis: str,
+    step: RemediationStep,
+    *,
+    receipt_context: str | None = None,
+    chain_position: tuple[int, int] | None = None,
+) -> str:
     """Compose the read-only ``orchestrator`` turn that judges step k's effect.
 
     ``diagnosis`` may carry BOTH the generic profile re-diagnosis and a targeted
     post-condition probe's evidence (SPEC-082 R-1); the verdict weighs them
     together and stays strict — a contradiction between them is not a
     confirmation (OQ-4).
+
+    SPEC-085 R-1: ``receipt_context`` carries the confirmed dispatch/receipt
+    facts as structural causation. The model grades only the **state half**
+    ("is the postcondition now holding?"); causation is established by the
+    platform's signed receipt, not re-derived from a read-only re-diagnosis.
+
+    SPEC-085 R-3: ``chain_position`` is ``(step_index, step_count)``. For a
+    non-final step, the prompt explicitly scopes grading to the step's own
+    declared postcondition and notes that later steps address remaining faults.
     """
-    return (
+    parts: list[str] = [
         "You are the orchestrator checking whether a remediation step achieved its "
         "declared post-condition. You only read the fresh diagnosis below (which "
         "may include targeted post-condition probe evidence); you mutate nothing, "
-        "propose nothing, and dispatch nothing.\n"
+        "propose nothing, and dispatch nothing.\n",
+    ]
+    # R-1: structural causation from the signed receipt.
+    if receipt_context:
+        parts.append(
+            f"Execution receipt (structural causation — platform-proven, not "
+            f"model-inferred):\n{receipt_context}\n"
+            "Causation is ESTABLISHED by the signed receipt above. The step's "
+            "declared action was dispatched and completed successfully. Do NOT "
+            "re-derive or question who caused the observed state change — grade "
+            "only whether the declared post-condition NOW holds in the fresh "
+            "diagnosis below.\n"
+        )
+    # R-3: per-step chain scoping.
+    if chain_position:
+        k, n = chain_position
+        if k < n:
+            parts.append(
+                f"Chain position: step {k} of {n} (non-final). Later steps "
+                f"address remaining faults BY DESIGN. Evaluate ONLY this step's "
+                f"own declared post-condition; a residual fault that is a later "
+                f"step's target does NOT by itself make this step's "
+                f"post-condition unmet.\n"
+            )
+        else:
+            parts.append(
+                f"Chain position: step {k} of {n} (final). All declared faults "
+                f"should now be addressed.\n"
+            )
+    parts.append(
         f"Step {step.step_index} intent: {step.intent}\n"
         f"Declared expected post-condition: {step.expected_postcondition}\n"
         f"Fresh post-execution diagnosis:\n{diagnosis}\n"
@@ -1568,6 +1631,7 @@ def _postcondition_prompt(diagnosis: str, step: RemediationStep) -> str:
         "the evidence contradicts itself. Be strict: absent clear confirmation, "
         "return met=false."
     )
+    return "".join(parts)
 
 
 async def verify_step_postcondition(
@@ -1579,6 +1643,8 @@ async def verify_step_postcondition(
     user_name: str,
     bearer_token: str | None,
     model_id: str | None = None,
+    receipt_context: str | None = None,
+    chain_position: tuple[int, int] | None = None,
 ) -> PostConditionCheck:
     """Confirm step k's post-condition against a fresh diagnosis (SPEC-081 R-2).
 
@@ -1587,10 +1653,19 @@ async def verify_step_postcondition(
     :func:`compose_remediation_candidates`). It mutates nothing and parks nothing.
     A missing/invalid/false verdict fails closed to ``met=False`` so step k+1 never
     stages on an unconfirmed post-condition.
+
+    SPEC-085 R-1: ``receipt_context`` passes the signed execution receipt facts
+    as structural causation so the model grades state only.
+    SPEC-085 R-3: ``chain_position`` scopes grading to the step's own declared
+    postcondition in a multi-step chain.
     """
     with agent_role_scope(AgentRole.ORCHESTRATOR):
         reply = await kernel.reply_text(
-            message=_postcondition_prompt(diagnosis, step),
+            message=_postcondition_prompt(
+                diagnosis, step,
+                receipt_context=receipt_context,
+                chain_position=chain_position,
+            ),
             session_id=f"{session_id}::orch::postcheck",
             user_name=user_name,
             bearer_token=bearer_token,
@@ -1660,6 +1735,12 @@ async def observe_step_postcondition(
     any error/empty result so the caller falls back to grading the generic
     re-diagnosis alone — a probe failure never widens authority and never crashes
     the chain (R-1.4).
+
+    SPEC-085 R-2: the returned evidence is the **raw** (pre-masking) text so the
+    grading model sees unredacted recovery fields. This is safe because the
+    return value is consumed only by the internal grading path — never displayed
+    to humans and never written to a durable surface. Display/durable masking is
+    unchanged (SPEC-083 posture preserved).
     """
     probe_session = f"{session_id}::orch::postcheck::probe"
     # SPEC-082 R-4: the probe's structured fields ride the log MESSAGE (printf-
@@ -1681,6 +1762,7 @@ async def observe_step_postcondition(
                 bearer_token=bearer_token,
                 model_id=model_id,
                 read_only=True,
+                preserve_raw=True,
             )
     except Exception:
         LOGGER.warning(
@@ -1691,8 +1773,11 @@ async def observe_step_postcondition(
             exc_info=True,
         )
         return ""
+    # SPEC-085 R-2: prefer raw_content (unmasked) for grading; fall back to
+    # masked content if raw preservation was not populated (defensive).
+    raw = reply.raw_content
     content, _structured = reply
-    evidence = content.strip() if isinstance(content, str) else ""
+    evidence = (raw or content).strip() if isinstance(raw or content, str) else ""
     # SPEC-082 R-4: structured probe result log. Only the evidence LENGTH is
     # logged (never the text) so a probe that surfaces a secret cannot leak it
     # into logs; ``probe_contributed`` records whether it will be graded. Both
@@ -1865,6 +1950,39 @@ async def _chain_next_plan_step(
         raise FreeFormStepRejected("missing_identity")
 
     executed_step = plan.steps[k - 1]
+
+    # SPEC-085 R-1: load the signed execution receipt for the just-executed step
+    # as structural causation. The receipt is platform-proven (HMAC-signed,
+    # durable) — the grading model no longer needs to re-derive who mutated the
+    # cluster from a read-only re-diagnosis that cannot observe its own session's
+    # dispatch. A missing/failed record degrades to the pre-085 behavior (no
+    # receipt context) rather than blocking the chain.
+    receipt_context: str | None = None
+    try:
+        from agent_service.services.execution_records import EXECUTION_RECORD_STORE
+
+        _records = [
+            r for r in EXECUTION_RECORD_STORE.load_for_session(session_id)
+            if r.get("confirm_id") == executed_confirm_id
+        ]
+        if _records and _records[0].get("status") == "succeeded":
+            _rec = _records[0]
+            _receipt = _rec.get("receipt") or {}
+            receipt_context = (
+                f"tool={_rec.get('tool_name')}, "
+                f"execution_id={_rec.get('execution_id')}, "
+                f"status={_receipt.get('status', 'succeeded')}, "
+                f"completed_at={_rec.get('completed_at', 'unknown')}"
+            )
+    except Exception:
+        LOGGER.debug(
+            "execution receipt unavailable for postcheck attribution; "
+            "grading without receipt context: session_id=%s confirm_id=%s",
+            session_id,
+            executed_confirm_id,
+            exc_info=True,
+        )
+
     # R-2: re-diagnose the POST-EXECUTION state, then confirm step k's
     # declared post-condition against it before anything further stages.
     with plan_step_scope(PlanStepContext(
@@ -1878,6 +1996,7 @@ async def _chain_next_plan_step(
             user_name=user_name,
             bearer_token=bearer_token,
             model_id=model_id,
+            preserve_raw=True,  # SPEC-085 R-2: raw for grading
         )
         # SPEC-082 R-1/R-3: when the postcondition probe is enabled and the
         # shared orchestration budget still has room after the generic
@@ -1886,7 +2005,12 @@ async def _chain_next_plan_step(
         # disabled flag, an exhausted budget, or any probe failure falls back to
         # the generic diagnosis alone (v0.63.0 behavior); the probe never widens
         # authority and never stages a step.
-        graded_diagnosis = re_diagnosis.diagnosis
+        #
+        # SPEC-085 R-2: the grading path uses the RAW (pre-masking) diagnosis
+        # and probe evidence so field-aware redaction cannot blind the grader.
+        # Display/durable surfaces continue to use the masked copy.
+        raw_diag = re_diagnosis.raw_diagnosis or re_diagnosis.diagnosis
+        graded_diagnosis = raw_diag
         probe_contributed = False
         if (
             kernel.settings.remediation_postcheck_probe_enabled
@@ -1904,9 +2028,13 @@ async def _chain_next_plan_step(
             if probe_evidence:
                 probe_contributed = True
                 graded_diagnosis = (
-                    f"{re_diagnosis.diagnosis}\n\n"
+                    f"{raw_diag}\n\n"
                     f"Post-condition probe evidence:\n{probe_evidence}"
                 )
+        # SPEC-085 R-3: chain position scopes grading to this step's own
+        # declared postcondition; residual faults addressed by later steps do
+        # not force met=False for a non-final step.
+        chain_position = (k, plan.step_count)
         check = await verify_step_postcondition(
             kernel,
             diagnosis=graded_diagnosis,
@@ -1915,7 +2043,74 @@ async def _chain_next_plan_step(
             user_name=user_name,
             bearer_token=bearer_token,
             model_id=model_id,
+            receipt_context=receipt_context,
+            chain_position=chain_position,
         )
+        # SPEC-085 R-4: bounded recovery settling window. When the initial
+        # grade is met=False and the settle knob is >0, re-poll the read-only
+        # probe at 5 s intervals and re-grade until confirmed or the window
+        # expires. Read-only: no extra mutations, no widened authority. On
+        # expiry without confirmation the seam still fails closed exactly as
+        # before (the final check is returned unchanged).
+        settle_seconds = getattr(kernel.settings, "postcheck_settle_seconds", 0)
+        if not check.met and settle_seconds > 0:
+            settle_deadline = time.monotonic() + settle_seconds
+            settle_interval = 5
+            settle_attempts = 0
+            LOGGER.info(
+                "postcheck settling window active: session_id=%s step_index=%s "
+                "ceiling=%ds",
+                session_id,
+                k,
+                settle_seconds,
+            )
+            while time.monotonic() + settle_interval <= settle_deadline:
+                await asyncio.sleep(settle_interval)
+                settle_attempts += 1
+                # Re-probe: fresh read-only observation of the (now more settled)
+                # state. The probe never mutates and never widens authority.
+                retry_evidence = await observe_step_postcondition(
+                    kernel,
+                    goal=active.goal,
+                    step=executed_step,
+                    session_id=session_id,
+                    user_name=user_name,
+                    bearer_token=bearer_token,
+                    model_id=model_id,
+                )
+                retry_diagnosis = (
+                    f"{raw_diag}\n\n"
+                    f"Post-condition probe evidence (settle attempt {settle_attempts}):\n"
+                    f"{retry_evidence}"
+                ) if retry_evidence else raw_diag
+                check = await verify_step_postcondition(
+                    kernel,
+                    diagnosis=retry_diagnosis,
+                    step=executed_step,
+                    session_id=session_id,
+                    user_name=user_name,
+                    bearer_token=bearer_token,
+                    model_id=model_id,
+                    receipt_context=receipt_context,
+                    chain_position=chain_position,
+                )
+                if check.met:
+                    LOGGER.info(
+                        "postcheck settling confirmed: session_id=%s step_index=%s "
+                        "attempts=%d",
+                        session_id,
+                        k,
+                        settle_attempts,
+                    )
+                    break
+            else:
+                LOGGER.info(
+                    "postcheck settling window expired without confirmation: "
+                    "session_id=%s step_index=%s attempts=%d",
+                    session_id,
+                    k,
+                    settle_attempts,
+                )
         # SPEC-082 R-4: record the post-execution verdict and whether the targeted
         # probe contributed evidence to it. This rides the SAME closed audit
         # vocabulary as the diagnosis fan-out (chat_completed + a free-form
