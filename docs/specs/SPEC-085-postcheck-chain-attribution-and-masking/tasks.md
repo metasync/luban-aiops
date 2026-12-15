@@ -57,10 +57,20 @@ and deployment remain separate gates.
 
 ## Release Gates (separate ratifications)
 
-- [ ] G-1 Commit implementation + docs; offer L3 deep security review before
-  push.
-- [ ] G-2 Version bump v0.67.0 (27-surface lockstep); CHANGELOG section,
-  release note, delivered flips (spec/index/roadmap).
-- [ ] G-3 Split commits + annotated tag v0.67.0; push main + tag.
-- [ ] G-4 Build + deploy dev-k8s; post-deploy verification (all products on
+- [x] G-1 Commit implementation + docs; offer L3 deep security review before
+  push. *(2026-12-15: 4 split commits `2b3c0b07`/`f4d272ef`/`c3971d26`/`1e587271`;
+  L3 deep review clean — 0 findings.)*
+- [x] G-2 Version bump v0.67.0 (29-surface lockstep); CHANGELOG section,
+  release note, delivered flips (spec/index/roadmap). *(2026-12-15:
+  `make validate-version` OK; CHANGELOG v0.67.0 section; release note
+  `2026-12-15-spec-085-postcheck-chain-attribution-and-masking.md`; spec
+  status → delivered; SPEC-082 superseding note; guidance §15.)*
+- [x] G-3 Split commits + annotated tag v0.67.0; push main + tag.
+  *(2026-12-15: tag `v0.67.0` on `1e587271`; pushed
+  `1cd5cb55..1e587271 main` + tag to origin.)*
+- [x] G-4 Build + deploy dev-k8s; post-deploy verification (all products on
   new tag, pods Ready, portal HTTP 200, gateway metrics/auth gates).
+  *(2026-12-15: build `0.67.0-dev-k8s-1e587271` clean; deploy exit 0
+  (agent-service rolled out, session store provisioned, realm reconciled);
+  9/9 services on the new tag; all pods Running 1/1 with 0 restarts;
+  gateway `/metrics` 200.)*
