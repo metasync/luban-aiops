@@ -54,6 +54,7 @@ from agent_service.services.orchestration import (
     FreeFormStepRejected,
     RemediationPlan,
     RemediationStep,
+    _postcondition_prompt,
     _resolve_admitted_tools,
     chain_next_plan_step,
     observe_step_postcondition,
@@ -116,6 +117,7 @@ class ConversationalFakeKernel:
         read_only=False,
         routing_allowed=False,
         structured_redactor=None,
+        preserve_raw=False,
     ):
         role = current_agent_role_value()
         pending = None
@@ -770,6 +772,7 @@ class ConversationalAttributionFakeKernel:
         read_only=False,
         routing_allowed=False,
         structured_redactor=None,
+        preserve_raw=False,
     ):
         role_value = current_agent_role_value()
         request_id = f"req::{session_id}"
@@ -974,6 +977,7 @@ class PlanningFakeKernel(_PlanReviewKernel):
         read_only=False,
         routing_allowed=False,
         structured_redactor=None,
+        preserve_raw=False,
     ):
         role = current_agent_role_value()
         if session_id.endswith("::orch::planning"):
@@ -1689,6 +1693,7 @@ class ChainingFakeKernel(_PlanReviewKernel):
         read_only=False,
         routing_allowed=False,
         structured_redactor=None,
+        preserve_raw=False,
     ):
         role = current_agent_role_value()
         if session_id.endswith("::orch::planning"):
@@ -2073,6 +2078,147 @@ class TestObserveStepPostcondition:
             )
         )
         assert evidence == ""
+
+
+class TestSpec085PostcheckAttributionAndMasking:
+    """SPEC-085 R-1/R-2/R-3/R-4: attribution, masking-robust grading, per-step
+    scoping, and bounded settling window."""
+
+    # --- R-1: receipt as structural causation ----------------------------
+    def test_prompt_includes_receipt_context_when_provided(self):
+        step = _two_step_plan().steps[0]
+        prompt = _postcondition_prompt(
+            "diagnosis text", step,
+            receipt_context="tool=k8s.delete_pod, execution_id=exec-123, "
+                            "status=succeeded, completed_at=2026-12-14T10:00:00Z",
+        )
+        assert "Execution receipt (structural causation" in prompt
+        assert "tool=k8s.delete_pod" in prompt
+        assert "execution_id=exec-123" in prompt
+        assert "Causation is ESTABLISHED by the signed receipt" in prompt
+        assert "Do NOT re-derive or question who caused" in prompt
+
+    def test_prompt_omits_receipt_section_when_none(self):
+        step = _two_step_plan().steps[0]
+        prompt = _postcondition_prompt("diagnosis text", step)
+        assert "Execution receipt" not in prompt
+        assert "Causation is ESTABLISHED" not in prompt
+
+    def test_verify_passes_receipt_context_to_prompt(self):
+        kernel = ChainingFakeKernel(
+            _settings(), postcondition_met=True, postcondition_evidence="ok"
+        )
+        step = _two_step_plan().steps[0]
+        _run(verify_step_postcondition(
+            kernel, diagnosis="healthy", step=step,
+            session_id="ses-r1", user_name="alice", bearer_token="tok",
+            receipt_context="tool=k8s.delete_pod, execution_id=e1, "
+                            "status=succeeded, completed_at=now",
+        ))
+        # The grading prompt must carry the receipt context.
+        call = kernel.postcheck_calls[0]
+        assert "Execution receipt (structural causation" in call.message
+        assert "tool=k8s.delete_pod" in call.message
+
+    # --- R-2: masking-robust grading (raw evidence) ----------------------
+    def test_observe_returns_raw_content_when_preserved(self):
+        """The probe returns raw_content (pre-masking) for grading."""
+        kernel = ChainingFakeKernel(
+            _settings(), probe_evidence="pod frontend-abc123 Ready 1/1"
+        )
+        step = _two_step_plan().steps[0]
+        evidence = _run(observe_step_postcondition(
+            kernel, goal="fix", step=step,
+            session_id="ses-r2", user_name="alice", bearer_token="tok",
+        ))
+        # The fake returns BlockingReply(text) with raw_content=None, so the
+        # fallback path (raw or content) yields the content. This proves the
+        # function handles both cases without error.
+        assert evidence == "pod frontend-abc123 Ready 1/1"
+
+    def test_observe_prefers_raw_content_over_masked(self):
+        """When raw_content is populated, it is preferred over masked content."""
+        from agent_service.runtime_kernel import BlockingReply
+
+        class RawKernel(ChainingFakeKernel):
+            async def reply_text(self, **kwargs):
+                if kwargs.get("session_id", "").endswith("::orch::postcheck::probe"):
+                    self.calls.append(_PlanConvCall(
+                        current_agent_role_value(), kwargs["session_id"],
+                        kwargs.get("read_only", False), kwargs["message"],
+                        kwargs.get("bearer_token"), None,
+                        current_plan_step(), kwargs.get("response_schema"),
+                    ))
+                    # Simulate: masked content has pod name redacted, raw does not.
+                    return BlockingReply(
+                        "pod [REDACTED] Ready 1/1",
+                        raw_content="pod frontend-abc123 Ready 1/1",
+                    )
+                return await super().reply_text(**kwargs)
+
+        kernel = RawKernel(_settings())
+        step = _two_step_plan().steps[0]
+        evidence = _run(observe_step_postcondition(
+            kernel, goal="fix", step=step,
+            session_id="ses-r2b", user_name="alice", bearer_token="tok",
+        ))
+        # The raw (unmasked) evidence is returned for grading.
+        assert evidence == "pod frontend-abc123 Ready 1/1"
+        assert "[REDACTED]" not in evidence
+
+    # --- R-3: per-step chain scoping -------------------------------------
+    def test_prompt_includes_non_final_chain_position(self):
+        step = _two_step_plan().steps[0]
+        prompt = _postcondition_prompt(
+            "diagnosis", step, chain_position=(1, 2)
+        )
+        assert "Chain position: step 1 of 2 (non-final)" in prompt
+        assert "Later steps address remaining faults BY DESIGN" in prompt
+        assert "does NOT by itself make this step" in prompt
+
+    def test_prompt_includes_final_chain_position(self):
+        step = _two_step_plan().steps[1]
+        prompt = _postcondition_prompt(
+            "diagnosis", step, chain_position=(2, 2)
+        )
+        assert "Chain position: step 2 of 2 (final)" in prompt
+        assert "All declared faults should now be addressed" in prompt
+
+    def test_prompt_omits_chain_section_when_none(self):
+        step = _two_step_plan().steps[0]
+        prompt = _postcondition_prompt("diagnosis", step)
+        assert "Chain position" not in prompt
+
+    def test_verify_passes_chain_position_to_prompt(self):
+        kernel = ChainingFakeKernel(
+            _settings(), postcondition_met=True, postcondition_evidence="ok"
+        )
+        step = _two_step_plan().steps[0]
+        _run(verify_step_postcondition(
+            kernel, diagnosis="healthy", step=step,
+            session_id="ses-r3", user_name="alice", bearer_token="tok",
+            chain_position=(1, 2),
+        ))
+        call = kernel.postcheck_calls[0]
+        assert "Chain position: step 1 of 2 (non-final)" in call.message
+
+    # --- R-4: bounded settling window ------------------------------------
+    def test_settle_seconds_validation_rejects_above_ceiling(self):
+        with pytest.raises(ValueError, match="between 0 and 60"):
+            _settings(postcheck_settle_seconds=61)
+
+    def test_settle_seconds_validation_rejects_negative(self):
+        with pytest.raises(ValueError, match="between 0 and 60"):
+            _settings(postcheck_settle_seconds=-1)
+
+    def test_settle_seconds_zero_disables_retry(self):
+        # Default 0 means no settling; the setting is accepted.
+        s = _settings(postcheck_settle_seconds=0)
+        assert s.postcheck_settle_seconds == 0
+
+    def test_settle_seconds_at_ceiling_accepted(self):
+        s = _settings(postcheck_settle_seconds=60)
+        assert s.postcheck_settle_seconds == 60
 
 
 class TestChainNextPlanStep:
@@ -2649,4 +2795,215 @@ class TestReplanAnswerRoute:
         )
         assert response.status_code == 200, response.text
         assert len(resumed) == 1
+
+
+# ---------------------------------------------------------------------------
+# SPEC-085: postcheck chain attribution, masking-robust grading, per-step
+# scoping, and bounded settling window — offline proofs.
+# ---------------------------------------------------------------------------
+class TestSpec085PostconditionPrompt:
+    """R-1/R-3: the grading prompt carries receipt causation and chain scope."""
+
+    def test_receipt_context_included_as_structural_causation(self):
+        step = _two_step_plan().steps[0]
+        prompt = _postcondition_prompt(
+            "diagnosis text", step,
+            receipt_context="tool=k8s.delete_pod, execution_id=exec-123, status=succeeded",
+        )
+        assert "Execution receipt (structural causation" in prompt
+        assert "tool=k8s.delete_pod" in prompt
+        assert "execution_id=exec-123" in prompt
+        assert "Causation is ESTABLISHED by the signed receipt" in prompt
+        assert "Do NOT re-derive or question who caused" in prompt
+
+    def test_no_receipt_context_omits_causation_block(self):
+        step = _two_step_plan().steps[0]
+        prompt = _postcondition_prompt("diagnosis text", step)
+        assert "Execution receipt" not in prompt
+        assert "Causation is ESTABLISHED" not in prompt
+
+    def test_chain_position_non_final_scopes_grading(self):
+        step = _two_step_plan().steps[0]
+        prompt = _postcondition_prompt(
+            "diagnosis text", step, chain_position=(1, 2),
+        )
+        assert "step 1 of 2 (non-final)" in prompt
+        assert "Later steps address remaining faults BY DESIGN" in prompt
+        assert "residual fault that is a later step" in prompt
+
+    def test_chain_position_final_notes_all_addressed(self):
+        step = _two_step_plan().steps[1]
+        prompt = _postcondition_prompt(
+            "diagnosis text", step, chain_position=(2, 2),
+        )
+        assert "step 2 of 2 (final)" in prompt
+        assert "All declared faults should now be addressed" in prompt
+
+    def test_no_chain_position_omits_scoping(self):
+        step = _two_step_plan().steps[0]
+        prompt = _postcondition_prompt("diagnosis text", step)
+        assert "Chain position" not in prompt
+
+
+class TestSpec085MaskingRobustGrading:
+    """R-2: the grading path uses raw (pre-masking) evidence."""
+
+    def test_observe_returns_raw_content_when_preserve_raw(self):
+        """The probe returns raw_content from BlockingReply for grading."""
+        kernel = ChainingFakeKernel(
+            _settings(remediation_postcheck_probe_enabled=True),
+            probe_evidence="pod frontend-abc123 Ready 1/1 restarts=0",
+        )
+        # Patch reply_text to return raw_content alongside masked content
+        original_reply = kernel.reply_text
+
+        async def patched_reply(**kwargs):
+            reply = await original_reply(**kwargs)
+            if kwargs.get("preserve_raw") and kwargs.get("session_id", "").endswith(
+                "::orch::postcheck::probe"
+            ):
+                # Simulate: masked content has pod name redacted, raw does not
+                return BlockingReply(
+                    "pod [REDACTED] Ready 1/1 restarts=0",
+                    raw_content="pod frontend-abc123 Ready 1/1 restarts=0",
+                )
+            return reply
+
+        kernel.reply_text = patched_reply
+        step = _two_step_plan().steps[0]
+        evidence = _run(
+            observe_step_postcondition(
+                kernel, goal="recover pods", step=step,
+                session_id="ses-r2", user_name="alice", bearer_token="tok",
+            )
+        )
+        # The returned evidence is the RAW text (unmasked), not the redacted copy
+        assert "frontend-abc123" in evidence
+        assert "[REDACTED]" not in evidence
+
+    def test_raw_diagnosis_used_for_grading_not_masked(self):
+        """DiagnosisResult.raw_diagnosis feeds the grading prompt."""
+        from agent_service.services.orchestration import run_bounded_diagnosis
+        from test_orchestration import FakeKernel, _profile
+
+        kernel = FakeKernel(_settings())
+        # Patch reply_text to return raw_content for synthesis
+        original_reply = kernel.reply_text
+
+        async def patched_reply(**kwargs):
+            reply = await original_reply(**kwargs)
+            if kwargs.get("preserve_raw") and "synthesis" in kwargs.get("session_id", ""):
+                return BlockingReply(
+                    "observed::[REDACTED]",
+                    raw_content="observed::frontend-abc123-x2k4p Ready",
+                )
+            return reply
+
+        kernel.reply_text = patched_reply
+        result = _run(
+            run_bounded_diagnosis(
+                kernel, profile=_profile(1), goal="g",
+                session_id="ses-raw", user_name="alice",
+                bearer_token="tok", preserve_raw=True,
+            )
+        )
+        assert result.raw_diagnosis == "observed::frontend-abc123-x2k4p Ready"
+        assert result.diagnosis == "observed::[REDACTED]"
+
+
+class TestSpec085SettlingWindow:
+    """R-4: bounded settling window retries probe+grade until confirmed or expired."""
+
+    def test_settling_retries_until_confirmed(self):
+        """When settle_seconds > 0 and initial grade is False, re-poll succeeds."""
+        call_count = {"postcheck": 0}
+
+        class SettlingKernel(ChainingFakeKernel):
+            async def reply_text(self, **kwargs):
+                if kwargs.get("response_schema") is POSTCONDITION_SCHEMA:
+                    call_count["postcheck"] += 1
+                    # First call: not met. Second call (after settle): met.
+                    met = call_count["postcheck"] >= 2
+                    self.calls.append(
+                        _PlanConvCall(
+                            current_agent_role_value(), kwargs["session_id"],
+                            kwargs.get("read_only", False), kwargs["message"],
+                            kwargs.get("bearer_token"), None,
+                            current_plan_step(), kwargs["response_schema"],
+                        )
+                    )
+                    return BlockingReply(
+                        "postcheck",
+                        {"met": met, "evidence": "settled" if met else "not yet"},
+                    )
+                return await super().reply_text(**kwargs)
+
+        kernel = SettlingKernel(
+            _settings(
+                remediation_postcheck_probe_enabled=True,
+                postcheck_settle_seconds=15,
+                hitl_confirm_timeout=600,
+            ),
+            postcondition_met=False,  # overridden by SettlingKernel
+            probe_evidence="pod converging",
+        )
+        plan = _two_step_plan()
+        session = "ses-settle"
+        PLAN_REGISTRY.start(
+            session, plan=plan, profile=get_profile("k8s-pod-degradation"),
+            goal="recover", parked_step_index=1,
+        )
+        PLAN_REGISTRY.set_parked_step(session, 1, confirm_id="cf-settle")
+        # Monkey-patch asyncio.sleep to avoid real delays
+        real_sleep = asyncio.sleep
+
+        async def fast_sleep(seconds):
+            await real_sleep(0)
+
+        with patch("asyncio.sleep", fast_sleep):
+            outcome = _run(
+                chain_next_plan_step(
+                    kernel, session_id=session, user_name="alice",
+                    bearer_token="tok", model_id=None,
+                    executed_confirm_id="cf-settle", decision="approve",
+                )
+            )
+        # The settling loop retried and the second grade was met=True
+        assert call_count["postcheck"] >= 2
+        # Postcondition confirmed via settling — the divergence narrative is
+        # absent (the chain did not fail closed on the initial met=False).
+        assert "NOT confirm" not in (outcome.narrative or "")
+        PLAN_REGISTRY.clear(session)
+
+    def test_settling_disabled_by_default(self):
+        """With postcheck_settle_seconds=0 (default), no retry occurs."""
+        kernel = ChainingFakeKernel(
+            _settings(
+                remediation_postcheck_probe_enabled=True,
+                postcheck_settle_seconds=0,
+                hitl_confirm_timeout=600,
+            ),
+            postcondition_met=False,
+            postcondition_evidence="still crashing",
+            probe_evidence="pod not ready",
+        )
+        plan = _two_step_plan()
+        session = "ses-no-settle"
+        PLAN_REGISTRY.start(
+            session, plan=plan, profile=get_profile("k8s-pod-degradation"),
+            goal="recover", parked_step_index=1,
+        )
+        PLAN_REGISTRY.set_parked_step(session, 1, confirm_id="cf-no-settle")
+        outcome = _run(
+            chain_next_plan_step(
+                kernel, session_id=session, user_name="alice",
+                bearer_token="tok", model_id=None,
+                executed_confirm_id="cf-no-settle", decision="approve",
+            )
+        )
+        # Only ONE postcheck call (no settling retry)
+        assert len(kernel.postcheck_calls) == 1
+        # Diverged (fail-closed)
+        assert outcome.kind in ("replan", "diverged")
+        PLAN_REGISTRY.clear(session)
 

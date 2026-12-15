@@ -92,6 +92,7 @@ class FakeKernel:
         read_only=False,
         routing_allowed=False,
         structured_redactor=None,
+        preserve_raw=False,
     ):
         self.calls.append(
             _Call(
@@ -415,6 +416,7 @@ class IdentityFakeKernel:
         read_only=False,
         routing_allowed=False,
         structured_redactor=None,
+        preserve_raw=False,
     ):
         human = self._token_to_human.get(bearer_token)
         var = REQUESTER_IDENTITY.set(human)
@@ -532,6 +534,9 @@ class TestSameTokenIdentity:
                         # SPEC-083: a process-local masking seam (a callable),
                         # never an SDK argument, header, claim or wire field.
                         "structured_redactor",
+                        # SPEC-085 R-2: internal grading path flag, never a wire
+                        # field or SDK argument.
+                        "preserve_raw",
                     }
                 if isinstance(node.func, ast.Name) and node.func.id == "_enforce_staging_role_axis":
                     assert isinstance(parents[node], ast.Expr)
@@ -581,6 +586,7 @@ class AttributionFakeKernel:
         read_only=False,
         routing_allowed=False,
         structured_redactor=None,
+        preserve_raw=False,
     ):
         role_value = current_agent_role_value()
         request_id = f"req::{session_id}"
@@ -746,6 +752,7 @@ class StagingFakeKernel:
         read_only=False,
         routing_allowed=False,
         structured_redactor=None,
+        preserve_raw=False,
     ):
         pending = PendingConfirmation(
             confirm_id=f"cf::{session_id}",

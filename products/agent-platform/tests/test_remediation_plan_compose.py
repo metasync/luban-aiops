@@ -71,6 +71,7 @@ class FakeKernel:
         read_only=False,
         routing_allowed=False,
         structured_redactor=None,
+        preserve_raw=False,
     ):
         self.calls.append(
             _Call(
