@@ -2968,11 +2968,79 @@ class TestSpec085SettlingWindow:
                     executed_confirm_id="cf-settle", decision="approve",
                 )
             )
-        # The settling loop retried and the second grade was met=True
-        assert call_count["postcheck"] >= 2
+        # Stability confirmation (2026-12-16 security-review hardening): the
+        # lone met=True flip on call 2 is NOT sufficient — the chain advances
+        # only after call 3 repeats met=True (two consecutive met grades).
+        assert call_count["postcheck"] >= 3
         # Postcondition confirmed via settling — the divergence narrative is
         # absent (the chain did not fail closed on the initial met=False).
         assert "NOT confirm" not in (outcome.narrative or "")
+        PLAN_REGISTRY.clear(session)
+
+    def test_settling_single_flip_fails_closed(self):
+        """A lone met=True flip that never repeats must NOT advance the chain.
+
+        2026-12-16 security-review hardening (CWE-693): the probabilistic
+        grade must be stable (two consecutive met grades); on expiry the seam
+        fails closed on the first-pass met=False grade.
+        """
+        call_count = {"postcheck": 0}
+
+        class SingleFlipKernel(ChainingFakeKernel):
+            async def reply_text(self, **kwargs):
+                if kwargs.get("response_schema") is POSTCONDITION_SCHEMA:
+                    call_count["postcheck"] += 1
+                    # Only the first settle re-grade flips to met; the grade
+                    # never repeats, so stability confirmation must fail closed.
+                    met = call_count["postcheck"] == 2
+                    self.calls.append(
+                        _PlanConvCall(
+                            current_agent_role_value(), kwargs["session_id"],
+                            kwargs.get("read_only", False), kwargs["message"],
+                            kwargs.get("bearer_token"), None,
+                            current_plan_step(), kwargs["response_schema"],
+                        )
+                    )
+                    return BlockingReply(
+                        "postcheck",
+                        {"met": met, "evidence": "flipped" if met else "not met"},
+                    )
+                return await super().reply_text(**kwargs)
+
+        kernel = SingleFlipKernel(
+            _settings(
+                remediation_postcheck_probe_enabled=True,
+                postcheck_settle_seconds=15,
+                hitl_confirm_timeout=600,
+            ),
+            postcondition_met=False,  # overridden by SingleFlipKernel
+            probe_evidence="pod converging",
+        )
+        plan = _two_step_plan()
+        session = "ses-settle-flip"
+        PLAN_REGISTRY.start(
+            session, plan=plan, profile=get_profile("k8s-pod-degradation"),
+            goal="recover", parked_step_index=1,
+        )
+        PLAN_REGISTRY.set_parked_step(session, 1, confirm_id="cf-flip")
+        real_sleep = asyncio.sleep
+
+        async def fast_sleep(seconds):
+            await real_sleep(0)
+
+        with patch("asyncio.sleep", fast_sleep):
+            outcome = _run(
+                chain_next_plan_step(
+                    kernel, session_id=session, user_name="alice",
+                    bearer_token="tok", model_id=None,
+                    executed_confirm_id="cf-flip", decision="approve",
+                )
+            )
+        # Re-graded up to the explicit attempt cap; the lone flip never
+        # stabilized, so the divergence narrative is present (fail closed on
+        # the first-pass grade) and the chain did NOT advance.
+        assert call_count["postcheck"] >= 3
+        assert "NOT confirm" in (outcome.narrative or "")
         PLAN_REGISTRY.clear(session)
 
     def test_settling_disabled_by_default(self):

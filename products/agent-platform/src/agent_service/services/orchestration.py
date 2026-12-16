@@ -2048,23 +2048,35 @@ async def _chain_next_plan_step(
         )
         # SPEC-085 R-4: bounded recovery settling window. When the initial
         # grade is met=False and the settle knob is >0, re-poll the read-only
-        # probe at 5 s intervals and re-grade until confirmed or the window
-        # expires. Read-only: no extra mutations, no widened authority. On
-        # expiry without confirmation the seam still fails closed exactly as
-        # before (the final check is returned unchanged).
+        # probe at 5 s intervals and re-grade until STABLY confirmed (two
+        # consecutive met grades) or the window expires. Hardened per the
+        # 2026-12-16 L3 security review (CWE-693): a single probabilistic
+        # grade flip never advances the chain — the met grade must repeat on
+        # the next re-grade; on expiry without stable confirmation the seam
+        # fails closed on the first-pass grade exactly as before. Read-only:
+        # no extra mutations, no widened authority.
         settle_seconds = getattr(kernel.settings, "postcheck_settle_seconds", 0)
+        settle_attempts = 0
+        settle_verdicts = []
+        settled = False
         if not check.met and settle_seconds > 0:
             settle_deadline = time.monotonic() + settle_seconds
             settle_interval = 5
-            settle_attempts = 0
+            # Explicit re-grade cap, independent of clock behaviour
+            # (belt-and-braces with the deadline; the 60 s knob ceiling over
+            # the 5 s interval bounds it to 12).
+            settle_max_attempts = max(1, min(12, settle_seconds // settle_interval))
+            first_pass_check = check
             LOGGER.info(
                 "postcheck settling window active: session_id=%s step_index=%s "
-                "ceiling=%ds",
+                "ceiling=%ds max_attempts=%d",
                 session_id,
                 k,
                 settle_seconds,
+                settle_max_attempts,
             )
-            while time.monotonic() + settle_interval <= settle_deadline:
+            while (time.monotonic() + settle_interval <= settle_deadline
+                   and settle_attempts < settle_max_attempts):
                 await asyncio.sleep(settle_interval)
                 settle_attempts += 1
                 # Re-probe: fresh read-only observation of the (now more settled)
@@ -2094,10 +2106,12 @@ async def _chain_next_plan_step(
                     receipt_context=receipt_context,
                     chain_position=chain_position,
                 )
-                if check.met:
+                settle_verdicts.append(bool(check.met))
+                if check.met and len(settle_verdicts) >= 2 and settle_verdicts[-2]:
+                    settled = True
                     LOGGER.info(
-                        "postcheck settling confirmed: session_id=%s step_index=%s "
-                        "attempts=%d",
+                        "postcheck settling confirmed (2 consecutive met grades): "
+                        "session_id=%s step_index=%s attempts=%d",
                         session_id,
                         k,
                         settle_attempts,
@@ -2105,12 +2119,16 @@ async def _chain_next_plan_step(
                     break
             else:
                 LOGGER.info(
-                    "postcheck settling window expired without confirmation: "
-                    "session_id=%s step_index=%s attempts=%d",
+                    "postcheck settling window expired without stable "
+                    "confirmation: session_id=%s step_index=%s attempts=%d",
                     session_id,
                     k,
                     settle_attempts,
                 )
+            if not settled:
+                # Fail closed on the first-pass grade: a lone met flip inside
+                # the window never authorizes the chain advance.
+                check = first_pass_check
         # SPEC-082 R-4: record the post-execution verdict and whether the targeted
         # probe contributed evidence to it. This rides the SAME closed audit
         # vocabulary as the diagnosis fan-out (chat_completed + a free-form
@@ -2125,6 +2143,13 @@ async def _chain_next_plan_step(
                 "met": check.met,
                 "evidence": check.evidence,
                 "probe_contributed": probe_contributed,
+                # Settling trail (2026-12-16 security-review hardening): a
+                # late-stabilized grade stays distinguishable from a first-pass
+                # grade, and every intermediate verdict is durable in the
+                # closed audit vocabulary (same event_type, phase detail only).
+                "settle_attempts": settle_attempts,
+                "settle_verdicts": settle_verdicts,
+                "settled": settled,
             },
             outcome="success" if check.met else "error",
         )
