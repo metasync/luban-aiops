@@ -517,3 +517,16 @@ Acceptance criteria:
   policy route 401 as expected; temporary port-forwards torn down (0
   listeners). This handoff-record commit is the last gate before its own
   push.
+- 2026-12-16: **G-3 re-drive addendum — Drive B [[2]] two-step happy path
+  PASSED on the real dev-k8s cluster (attempt 1)** under SPEC-085's hardened
+  postcheck seam (v0.67.0), closing the gap attempt 8 left. Operator-ratified
+  R-A/R-B/R-C gates; exact-order conformance with zero retries; step-1
+  postcheck `met=True` (receipt attribution + raw evidence + per-step
+  scoping; settling armed at 30 s, not needed); step 2 staged/approved/
+  executed/recovered; plan completed without `chain_diverged`; exactly-once
+  audit family per step; always-restore cleanup verified (settle knob
+  reverted). Verification-only: harness + product source unchanged. Records:
+  tasks.md G-3 addendum, operator guidance §16,
+  `docs/workspace/spec085-drive-b-live-redrive-plan.md` §12, evidence
+  `.workspaces/spec085-*`. A docs-only v0.67.1 verification release remains a
+  separate operator gate.

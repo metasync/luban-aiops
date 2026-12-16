@@ -181,6 +181,27 @@ drive, release, and deployment remain separate gates.
   whole-workload grading; the operator filed this as **SPEC-085** (draft,
   non-blocking, explicitly out of scope for v0.66.0). The controller's
   `chain_diverged` refusal was NOT weakened. Proceed to G-4 cleanup + G-5.)*
+  *(2026-12-16 **G-3 RE-DRIVE ADDENDUM — Drive B [[2]] happy path PASSED on
+  the real cluster, attempt 1**, under SPEC-085's hardened seam (v0.67.0).
+  Operator-ratified gates R-A (staggered worst-first injection, refreshed
+  after an ~11 h pause eroded the gap; RS `588999d455`, targets `h9khq` →
+  `lss4d`), R-B (exact-target [[2]] authorization + `AGENT_POSTCHECK_SETTLE_SECONDS=30`
+  deployed AND mirrored into the drive kernel + guidance §16 standing
+  conditional accept), R-C (billable drive). Result: freeform proposal matched
+  the ratified order exactly (zero retries); step 1 approved → ONE signed
+  dispatch → real recovery → postcheck `met=True` (R-1 receipt attribution +
+  R-2 raw evidence + R-3 per-step scoping; R-4 armed at 30 s, initial grade
+  already met) → step 2 staged → approved → ONE signed dispatch → recovery →
+  plan completed, no `chain_diverged`. Exactly-once audit family per step
+  (distinct execution_ids `f6d394f8`/`7b1a2412`, dual-emitter rows, ONE
+  step-1 verdict row, zero extra dispatches). Always-restore cleanup verified
+  (clean sleep-600 RS `7c4b6585bd` 2/2 Ready 0 restarts; settle knob reverted
+  to default-off; forwards terminated). Harness + product source unchanged.
+  Binding plan + outcome record:
+  `docs/workspace/spec085-drive-b-live-redrive-plan.md` (§12); guidance §16;
+  evidence `.workspaces/spec085-*`. Bookkeeping: this addendum (operator
+  decision 2026-12-16); a docs-only v0.67.1 verification release remains a
+  separate gate.)*
 - [x] G-4 Cleanup verified: workload restored (clean sleep-600 spec /
   RollingUpdate / replicas 2), parks disposed, sessions deleted, forwards
   terminated.

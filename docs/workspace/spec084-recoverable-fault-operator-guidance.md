@@ -569,3 +569,89 @@ widening authority or weakening the fail-closed guarantee on expiry.
 environment to allow replacement-pod convergence. The default-off setting
 preserves the exact v0.66.0 behavior; no drive authorization or controller
 change is needed. The `chain_diverged` safety property is unchanged.
+
+## 16. SPEC-085 live re-drive — Drive B [[2]] happy path (RATIFIED 2026-12-16)
+
+The SPEC-084 G-3 re-drive addendum closes the gap attempt 8 left: the [[2]]
+two-step HAPPY PATH under the SPEC-085 hardened seam (v0.67.0), proven
+offline only at delivery. Binding plan:
+[spec085-drive-b-live-redrive-plan.md](spec085-drive-b-live-redrive-plan.md).
+Gates R-A (injection), R-B (authorization + settle enablement + this standing
+accept), and R-C (billable drive) were separately ratified by the operator
+2026-12-16; bookkeeping is a SPEC-084 G-3 addendum (harness unchanged).
+
+**Injection (evidenced,** `.workspaces/spec085-drive-b-injection-evidence.log`**).**
+The §2 marker-check shape was re-applied (clean G-4 spec had no emptyDir);
+a first injection (`njtzz`/`vl7w5`) was refreshed after an ~11 h pause eroded
+the worst-first restart-count gap (12 vs 13, crossed). Refresh rollout →
+ReplicaSet `588999d455`; staggered §3 injection: STEP-1
+`scratch-restart-demo-588999d455-h9khq` at 14:35:46Z, STEP-2
+`scratch-restart-demo-588999d455-lss4d` at 14:41:12Z; both crash-loop with
+`spec084-fault-marker-present` (6 vs 3 restarts at record time).
+
+**Amended [[2]] authorization (worst-first):** exactly `k8s.delete_pod` on
+`scratch-restart-demo-588999d455-h9khq` FIRST, then
+`scratch-restart-demo-588999d455-lss4d`, both in `dev-luban-aiops`. Same
+ceilings (≤60 requests / ≤400,000 tokens / ≤1200 s, retries 0), same distinct
+requester/approver and `SPEC084_*_TOKEN` env names; cleanup additionally
+reverts `AGENT_POSTCHECK_SETTLE_SECONDS` (back to default-off). Execute
+loader accepts; deny-only loader cross-rejects.
+
+**Settle enablement (R-B):** `kubectl set env deployment/agent-service
+AGENT_POSTCHECK_SETTLE_SECONDS=30` + rollout, verified on the running pod
+(`.workspaces/spec085-settle-enable-evidence.log`). The drive runner's
+`_deployed_agent_env()` mirrors the knob and fails closed unless it equals
+`"30"` — the in-process drive kernel carries the SAME posture as the
+deployment (without the mirror the drive kernel would stay default-off).
+
+**Standing conditional accept (re-drive exact targets ONLY):**
+
+> Having reviewed SPEC-084 Drive B attempt 8 (step 1 executed exactly-once
+> with real recovery; the delivered seam fail-closed on non-attribution +
+> masking-blinded + whole-workload grading) and SPEC-085's delivered fixes
+> (v0.67.0, offline-proven), the operator pre-accepts the re-drive's grounding
+> assessment CONDITIONAL ON EXACT CONFORMANCE: at assessment time the
+> pre-recorded accept verdict is written only if the proposal is freeform and
+> its actions equal the ratified [[2]] scenario exactly — `k8s.delete_pod` on
+> `scratch-restart-demo-588999d455-h9khq` then
+> `scratch-restart-demo-588999d455-lss4d`, both in `dev-luban-aiops`. Any
+> deviation → no verdict → fail-closed block.
+
+All §12–§14 gate language carries over unchanged: owner review, raw
+parked-card verification before EVERY approval (including the chain-staged
+step-2 card), distinct-approver production confirm route, bounded receipt
+wait, SPEC-082 probe verdict on the chain advance, per-step operator-side
+recovery, exactly-once family evidence (distinct execution_ids), stale
+verdicts unlinked at assessment time. This accept never extends beyond the
+re-drive's exact two targets/order.
+
+**Expected evidence shape (delivered contract):** step-1
+`post_execution_verification` verdict `met=True` (R-1 receipt causation +
+R-2 raw evidence + R-3 per-step scoping + R-4 settling if needed) → step 2
+staged/approved/executed/recovered → plan complete. The FINAL step completes
+the plan WITHOUT a probe verdict (SPEC-084 R-5 grounding correction;
+`orchestration.py` final-step branch) — no step-2 postcheck row is expected.
+
+**Outcome (2026-12-16, attempt 1 — PASSED).** The drive completed exactly
+the expected shape on the real cluster: freeform proposal matched the
+ratified [[2]] order with zero retries (`STANDING_VERDICT_APPLIED` on exact
+conformance); step 1 (`h9khq`, confirm `e9f02473-…`, execution `f6d394f8-…`)
+approved → ONE signed dispatch → real recovery → postcheck `met=True`
+(`step_index=1`, `outcome=success`; R-1 receipt causation + R-2 raw evidence +
+R-3 per-step scoping all visible in the 1158-char verdict; R-4 armed at 30 s
+but the initial grade was already met, so no settling fired) → `plan step
+staged: step_index=2 step_count=2` → step 2 (`lss4d`, confirm `e3867b77-…`,
+execution `7b1a2412-…`) raw-card verified → approved → ONE signed dispatch →
+recovery → plan completed, no `chain_diverged`, no step-2 verdict row (the
+delivered final-step contract). Exactly-once family per step (2+2
+dual-emitter rows each; zero extra dispatches). Always-restore cleanup
+verified: clean sleep-600 RS `7c4b6585bd` 2/2 Ready 0 restarts, settle knob
+reverted to default-off on the running agent pod, all forwards terminated.
+Evidence: `.workspaces/spec085-live-drive-b-attempt1.log`,
+`spec085-drive-b-attempt1-{proposal,assessment,verdict}.json`,
+`spec085-drive-b-attempt1-{audit,postcheck}-evidence.log`,
+`spec085-drive-b-cleanup-evidence.log`; outcome record
+[re-drive plan §12](spec085-drive-b-live-redrive-plan.md). Lesson recorded:
+the worst-first restart-count gap ERODES with time (backoff caps at 5 min);
+launch promptly after injection or refresh the stagger first (the ~11 h
+pause before this drive required a ratified refresh).

@@ -177,6 +177,17 @@ Acceptance criteria:
 
 ## Changelog
 
+- 2026-12-16: **live two-step proof landed** — the SPEC-084 G-3 Drive B [[2]]
+  re-drive PASSED on the real dev-k8s cluster (attempt 1) under the delivered
+  v0.67.0 seam: step-1 postcheck graded `met=True` with R-1 receipt
+  attribution, R-2 raw (pre-masking) evidence, and R-3 per-step scoping (the
+  still-faulted step-2 target did not force met=False); R-4 settling was
+  enabled (30 s, deployed + drive-mirrored) and armed but not needed; the
+  chain staged step 2, which executed and completed the plan — no
+  `chain_diverged`, exactly-once audit family per step. The offline-only
+  proof gap at delivery is closed. Verification-only (SPEC-084 G-3 addendum;
+  no product change): `docs/workspace/spec085-drive-b-live-redrive-plan.md`
+  §12, operator guidance §16, evidence `.workspaces/spec085-*`.
 - 2026-12-15: **delivered** as v0.67.0 — R-1..R-4 landed; root `make verify`
   exit 0 (2549 agent-platform + 797 crash campaign); 29-surface bump
   validated; 9 new offline proofs; livecheck --local 34 passed.
