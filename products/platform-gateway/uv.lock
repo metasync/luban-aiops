@@ -812,7 +812,7 @@ wheels = [
 
 [[package]]
 name = "platform-gateway"
-version = "0.67.1"
+version = "0.67.2"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },
