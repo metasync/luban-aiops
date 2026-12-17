@@ -230,6 +230,8 @@ SPEC-085 spec.md changelog note (live two-step proof). A new lightweight spec
 would add triad overhead for zero product change. If a release follows, it
 mirrors the v0.66.0 verification-release pattern as a docs-only **v0.67.1**
 patch (29-surface lockstep, CHANGELOG, release note) — separate gates.
+*(Superseded: the shipped v0.67.1 also carried the R-4 settling-stability
+hardening per the 2026-12-16 L3 finding — not docs-only.)*
 
 ## 11. Guardrails (unchanged)
 
@@ -290,4 +292,6 @@ eroded the worst-first gap (operator-ratified).
 Bookkeeping landed as the ratified SPEC-084 G-3 addendum (SPEC-084 tasks.md
 G-3 note + spec changelog, guidance §16 outcome, SPEC-085 spec changelog
 live-proof note). A docs-only v0.67.1 verification release remains a separate
-operator gate.
+operator gate. *(Superseded 2026-12-17: v0.67.1 shipped with the R-4
+settling-stability hardening, `14c88472`, per the 2026-12-16 L3 finding —
+not docs-only.)*

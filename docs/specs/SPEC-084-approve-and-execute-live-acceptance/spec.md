@@ -529,4 +529,6 @@ Acceptance criteria:
   tasks.md G-3 addendum, operator guidance §16,
   `docs/workspace/spec085-drive-b-live-redrive-plan.md` §12, evidence
   `.workspaces/spec085-*`. A docs-only v0.67.1 verification release remains a
-  separate operator gate.
+  separate operator gate. *(Superseded 2026-12-17: v0.67.1 shipped with the
+  R-4 settling-stability hardening (`14c88472`) per the 2026-12-16 L3
+  finding — not docs-only; see the v0.67.1 CHANGELOG and release note.)*

@@ -10,6 +10,15 @@ waves and validation outcomes rather than published product releases.
 
 ## Available Notes
 
+- `2026-12-17-spec-085-settling-window-review-remediation.md`
+  - patch (v0.67.2) — post-release review remediation of the v0.67.1 train:
+    fixes the settling-window dead zone for knob values ≤ 10 (deadline now
+    checked at attempt start; final sleep may overshoot by < one interval;
+    fail-closed direction only), restores the portal setup.ts historical
+    comment, corrects stale "docs-only v0.67.1" references, aligns the cap
+    formula docs to `max(1, min(12, s // 5))`, and adds a T,F,T
+    non-consecutive-met fails-closed proof.
+
 - `2026-12-17-spec-085-settling-stability-hardening-and-live-two-step-verification.md`
   - patch (v0.67.1) — hardens the SPEC-085 R-4 settling window per the
     push-gate L3 deep review finding (CWE-693): two consecutive `met=True`

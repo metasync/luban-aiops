@@ -201,7 +201,8 @@ drive, release, and deployment remain separate gates.
   `docs/workspace/spec085-drive-b-live-redrive-plan.md` (§12); guidance §16;
   evidence `.workspaces/spec085-*`. Bookkeeping: this addendum (operator
   decision 2026-12-16); a docs-only v0.67.1 verification release remains a
-  separate gate.)*
+  separate gate. Superseded 2026-12-17: v0.67.1 shipped with the R-4
+  settling-stability hardening (`14c88472`) — not docs-only.)*
 - [x] G-4 Cleanup verified: workload restored (clean sleep-600 spec /
   RollingUpdate / replicas 2), parks disposed, sessions deleted, forwards
   terminated.

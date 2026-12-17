@@ -569,7 +569,10 @@ widening authority or weakening the fail-closed guarantee on expiry.
 never authorizes the next step — with an explicit re-grade cap and a durable
 settling trail (`settle_attempts`/`settle_verdicts`/`settled`) in the
 postcheck audit detail. Operator guidance is unchanged: still set 30 for
-two-step drives; expiry still fails closed on the first-pass grade.)*
+two-step drives; expiry still fails closed on the first-pass grade.
+v0.67.2 review remediation: the deadline is checked at each attempt's start
+(the final sleep may overshoot by < 5 s); values below ~10 s can never
+stably confirm — keep using 30.)*
 
 **Operator action for future two-step drives:** set
 `AGENT_POSTCHECK_SETTLE_SECONDS=30` (or up to 60) in the agent-service

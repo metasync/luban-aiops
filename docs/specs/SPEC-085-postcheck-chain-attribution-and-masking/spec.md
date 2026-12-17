@@ -126,7 +126,10 @@ Acceptance criteria:
   disabled.
 - Confirmation is STABLE, not a single sample: the window advances the chain
   only after two consecutive met re-grades (v0.67.1 hardening, L3 review
-  CWE-693); on expiry the seam fails closed on the first-pass grade.
+  CWE-693); on expiry the seam fails closed on the first-pass grade. The
+  deadline is checked at each attempt's start and the final sleep may
+  overshoot by less than one interval (v0.67.2 review remediation); values
+  below ~2 intervals cannot stably confirm and fail closed.
 
 ## Non-Goals
 
@@ -180,12 +183,23 @@ Acceptance criteria:
 
 ## Changelog
 
+- 2026-12-17: **v0.67.2 post-release review remediation** — the combined
+  code & doc review of the v0.67.1 train found the settling loop's
+  reserve-a-full-interval deadline check made stable confirmation
+  unreachable for knob values ≤ 10 (silent no-op, fail-closed direction).
+  Fixed: deadline checked at attempt start (final sleep may overshoot by
+  < one interval); docs state the effective minimum (~2 intervals; keep
+  using 30). Also: cap formula aligned to `max(1, min(12, s // 5))` in all
+  doc surfaces, stale "docs-only v0.67.1" references corrected, portal
+  setup.ts historical comment restored, and a new
+  `test_settling_nonconsecutive_met_fails_closed` (T,F,T) pins the
+  consecutive requirement. No guard weakened.
 - 2026-12-17: **R-4 settling window hardened** (v0.67.1) per the push-gate
   L3 deep review finding (`security-decision-weakening`, CWE-693, medium;
   operator-approved fix): the chain advances only after TWO consecutive
   `met=True` re-grades (a lone probabilistic flip never authorizes the next
   mutating step); re-grades bounded by an explicit cap
-  (`min(12, settle_seconds // 5)`); on expiry the seam fails closed on the
+  (`max(1, min(12, settle_seconds // 5))`); on expiry the seam fails closed on the
   first-pass grade; the audit detail gains `settle_attempts` /
   `settle_verdicts` / `settled` (same closed vocabulary). Proofs:
   two-consecutive-met pinned in `test_settling_retries_until_confirmed` +

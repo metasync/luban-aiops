@@ -11,6 +11,43 @@ portal is enforced by `make validate-version`.
 Versions prior to 0.1.0 were not numbered; Release 0 foundation work and
 Release 1 entries are grouped retrospectively under 0.1.0.
 
+## 0.67.2 — 2026-12-17
+
+A post-release review-remediation patch for v0.67.1 (combined code & doc
+review of `bf3cb8af..7375052d`; operator approved fixing all five findings).
+No contract, policy, wire, or portal behavior change; no delivered guard
+weakened.
+
+### Fixed
+
+- **Settling-window dead zone for small knob values (medium).** The R-4
+  loop reserved a full 5 s interval before each attempt, so
+  `AGENT_POSTCHECK_SETTLE_SECONDS` ≤ 10 could never produce the two
+  consecutive met re-grades the v0.67.1 hardening requires — the window
+  silently always failed closed there. The deadline is now checked at each
+  attempt's START; the final attempt's sleep may overshoot the deadline by
+  less than one interval (documented). Stable confirmation still needs two
+  re-grades, so values below ~10 s (realistically 15–20 s with probe/grade
+  latency) cannot confirm and fail closed; the documented operator value
+  remains 30. Fail-closed direction only — no security weakening.
+- **Historical comment restored in the portal test setup (low).** The
+  blanket version replacement had rewritten the drain-ceiling rationale
+  comment's `v0.66.0` reference (2026-12-11 event) to the current version;
+  restored to `v0.66.0`. `setup.ts` carries no version constant and is
+  excluded from future blanket replacements.
+- **Stale "docs-only v0.67.1" forward references corrected (low).** The
+  G-3 addendum records (SPEC-084 spec/tasks, re-drive plan §10/§12) now
+  carry superseding notes: v0.67.1 shipped with the R-4 hardening.
+- **Cap formula aligned in docs (nit).** CHANGELOG v0.67.1, SPEC-085
+  changelog, and configuration-reference now state the actual
+  `max(1, min(12, seconds // 5))`.
+
+### Added
+
+- `test_settling_nonconsecutive_met_fails_closed`: a T,F,T verdict sequence
+  (two met grades, no adjacent pair) must fail closed — pins the
+  CONSECUTIVE requirement against an "any two met" regression.
+
 ## 0.67.1 — 2026-12-17
 
 A patch release: **settling-window stability hardening** (SPEC-085 R-4
@@ -25,7 +62,7 @@ contract, policy, wire, or portal change; no delivered guard weakened.
   postcheck settling loop now requires TWO consecutive `met=True` re-grades
   before the chain advances; a lone probabilistic grade flip inside the
   window never authorizes the next mutating step. Re-grades are bounded by
-  an explicit cap (`min(12, settle_seconds // 5)`) independent of clock
+  an explicit cap (`max(1, min(12, settle_seconds // 5))`) independent of clock
   behaviour, and on expiry without stable confirmation the seam fails closed
   on the first-pass grade exactly as before. Default remains `0` (opt-in);
   ceiling remains 60 s. (L3 deep review finding, `security-decision-weakening`
