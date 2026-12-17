@@ -11,6 +11,42 @@ portal is enforced by `make validate-version`.
 Versions prior to 0.1.0 were not numbered; Release 0 foundation work and
 Release 1 entries are grouped retrospectively under 0.1.0.
 
+## 0.67.1 — 2026-12-17
+
+A patch release: **settling-window stability hardening** (SPEC-085 R-4
+follow-up from the v0.67.0 push-gate L3 deep review) plus the **live
+two-step verification record** (SPEC-084 G-3 re-drive addendum — Drive B
+[[2]] happy path PASSED on the real dev-k8s cluster, attempt 1). No
+contract, policy, wire, or portal change; no delivered guard weakened.
+
+### Changed
+
+- **Settling-window stability confirmation (R-4 hardening).** The bounded
+  postcheck settling loop now requires TWO consecutive `met=True` re-grades
+  before the chain advances; a lone probabilistic grade flip inside the
+  window never authorizes the next mutating step. Re-grades are bounded by
+  an explicit cap (`min(12, settle_seconds // 5)`) independent of clock
+  behaviour, and on expiry without stable confirmation the seam fails closed
+  on the first-pass grade exactly as before. Default remains `0` (opt-in);
+  ceiling remains 60 s. (L3 deep review finding, `security-decision-weakening`
+  /CWE-693, medium; fix approved by the operator.)
+- **Durable settling trail.** The `post_execution_verification` audit detail
+  gains `settle_attempts`, `settle_verdicts` (every intermediate verdict),
+  and `settled` — same closed audit vocabulary (chat_completed + phase
+  detail, no new event_type) — so a late-stabilized grade stays
+  distinguishable from a first-pass grade.
+
+### Added
+
+- Offline proofs for the hardened semantics: two-consecutive-met stability
+  in `test_settling_retries_until_confirmed`, and a new
+  `test_settling_single_flip_fails_closed` (lone flip → divergence
+  narrative, chain does not advance).
+- Verification records: SPEC-084 G-3 re-drive addendum (spec/tasks
+  changelog), operator guidance §16 outcome, re-drive plan §12, SPEC-085
+  spec changelog live-proof note, and this release's note
+  (`2026-12-17-spec-085-settling-stability-hardening-and-live-two-step-verification.md`).
+
 ## 0.67.0 — 2026-12-15
 
 A usability-hardening release: **postcondition verification chain attribution,

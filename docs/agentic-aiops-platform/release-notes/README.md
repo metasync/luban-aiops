@@ -10,6 +10,25 @@ waves and validation outcomes rather than published product releases.
 
 ## Available Notes
 
+- `2026-12-17-spec-085-settling-stability-hardening-and-live-two-step-verification.md`
+  - patch (v0.67.1) — hardens the SPEC-085 R-4 settling window per the
+    push-gate L3 deep review finding (CWE-693): two consecutive `met=True`
+    re-grades required before the chain advances, explicit re-grade cap,
+    durable settling trail in the closed audit vocabulary, fail-closed on
+    the first-pass grade preserved. Also carries the SPEC-084 G-3 re-drive
+    addendum records: the Drive B [[2]] two-step happy path PASSED on the
+    real dev-k8s cluster (attempt 1, 2026-12-16) — exactly-once per step,
+    zero extra dispatches, always-restore cleanup verified.
+
+- `2026-12-15-spec-085-postcheck-chain-attribution-and-masking.md`
+  - product (v0.67.0) — the postcheck-seam fixes the SPEC-084 Drive B
+    attempt-8 finding motivated: R-1 step-scoped receipt attribution, R-2
+    masking-robust grading via pre-redaction raw evidence, R-3 per-step
+    chain scoping, and the R-4 bounded recovery settling window
+    (`AGENT_POSTCHECK_SETTLE_SECONDS`, default 0 = off, ceiling 60 s).
+    Delivered with 9 new offline proofs; live two-step proof followed in
+    v0.67.1.
+
 - `2026-12-11-spec-084-approve-and-execute-live-acceptance.md`
   - verification (v0.66.0) — the harness-only execute-mode live acceptance
     closing the last unproven leg of the diagnose→act loop: every prior live

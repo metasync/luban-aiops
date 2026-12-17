@@ -124,6 +124,9 @@ Acceptance criteria:
 - On expiry without confirmation the seam still fails closed exactly as today.
 - Default behavior preserves current fail-closed semantics when the window is
   disabled.
+- Confirmation is STABLE, not a single sample: the window advances the chain
+  only after two consecutive met re-grades (v0.67.1 hardening, L3 review
+  CWE-693); on expiry the seam fails closed on the first-pass grade.
 
 ## Non-Goals
 
@@ -177,6 +180,18 @@ Acceptance criteria:
 
 ## Changelog
 
+- 2026-12-17: **R-4 settling window hardened** (v0.67.1) per the push-gate
+  L3 deep review finding (`security-decision-weakening`, CWE-693, medium;
+  operator-approved fix): the chain advances only after TWO consecutive
+  `met=True` re-grades (a lone probabilistic flip never authorizes the next
+  mutating step); re-grades bounded by an explicit cap
+  (`min(12, settle_seconds // 5)`); on expiry the seam fails closed on the
+  first-pass grade; the audit detail gains `settle_attempts` /
+  `settle_verdicts` / `settled` (same closed vocabulary). Proofs:
+  two-consecutive-met pinned in `test_settling_retries_until_confirmed` +
+  new `test_settling_single_flip_fails_closed`. No guard weakened; default
+  still 0. Released as v0.67.1 together with the SPEC-084 G-3 re-drive
+  addendum records.
 - 2026-12-16: **live two-step proof landed** — the SPEC-084 G-3 Drive B [[2]]
   re-drive PASSED on the real dev-k8s cluster (attempt 1) under the delivered
   v0.67.0 seam: step-1 postcheck graded `met=True` with R-1 receipt

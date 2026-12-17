@@ -564,6 +564,13 @@ enabled, the seam re-probes at 5 s intervals after an initial `met=False`
 before failing closed — accommodating eventually-consistent recovery without
 widening authority or weakening the fail-closed guarantee on expiry.
 
+*(v0.67.1 hardening: the settling window now requires TWO consecutive
+`met=True` re-grades before the chain advances — a lone probabilistic flip
+never authorizes the next step — with an explicit re-grade cap and a durable
+settling trail (`settle_attempts`/`settle_verdicts`/`settled`) in the
+postcheck audit detail. Operator guidance is unchanged: still set 30 for
+two-step drives; expiry still fails closed on the first-pass grade.)*
+
 **Operator action for future two-step drives:** set
 `AGENT_POSTCHECK_SETTLE_SECONDS=30` (or up to 60) in the agent-service
 environment to allow replacement-pod convergence. The default-off setting
