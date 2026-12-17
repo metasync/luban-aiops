@@ -74,3 +74,36 @@ and deployment remain separate gates.
   (agent-service rolled out, session store provisioned, realm reconciled);
   9/9 services on the new tag; all pods Running 1/1 with 0 restarts;
   gateway `/metrics` 200.)*
+
+## v0.67.1 patch release handoff (2026-12-17)
+
+- [x] P-1 L3 deep review of the delivered seam returned ONE medium finding
+  (`security-decision-weakening`, CWE-693): the R-4 settling loop
+  re-sampled a probabilistic grade, so a lone flipped `met=True` could
+  authorize the next mutating step. Operator chose "Fix now".
+- [x] P-2 Hardening landed (`14c88472`): two-consecutive-met stability
+  confirmation, explicit attempt cap `min(12, settle_seconds // 5)`,
+  durable settling trail (`settle_attempts`/`settle_verdicts`/`settled` in
+  the closed audit vocabulary), fail-closed restore of the first-pass grade
+  on expiry. Proofs: strengthened `test_settling_retries_until_confirmed`
+  (>=3 grades) + new `test_settling_single_flip_fails_closed`.
+- [x] P-3 Root `make verify` exit 0 on the hardened tree (agent-platform
+  2550 passed; full run green after clearing two leaked disposable
+  SPEC-063 Postgres containers whose load caused Docker-watchdog and
+  custody-timeout flakes in earlier attempts).
+- [x] P-4 Release artifacts (`51bfb85f`): CHANGELOG `0.67.1 — 2026-12-17`,
+  release note `2026-12-17-spec-085-settling-stability-hardening-and-live-
+  two-step-verification.md` + README index (including repair of the missing
+  2026-12-15 v0.67.0 entry), spec R-4 acceptance bullet + changelog,
+  configuration-reference row, operator guidance §15 addendum.
+- [x] P-5 Bump `0.67.1` 29-surface lockstep (`558ce87a`);
+  `make validate-version` OK; annotated tag `v0.67.1`.
+- [x] P-6 Fresh L3 deep review before push: **0 findings**. Pushed
+  `bf3cb8af..558ce87a main` + tag `v0.67.1` to origin.
+- [x] P-7 Build `0.67.1-dev-k8s-558ce87a` exit 0; deploy applied the overlay
+  on the same tag (the tail `rollout restart` rate-limit error is cosmetic —
+  all deployments rolled to the new template regardless).
+- [x] P-8 Post-deploy verification: 11/11 platform workloads on
+  `0.67.1-dev-k8s-558ce87a`, pods Running 1/1 with 0 restarts;
+  `AGENT_POSTCHECK_SETTLE_SECONDS` absent from the agent-service env
+  (default-off posture); gateway `/metrics` 200; portal `/` 200.
