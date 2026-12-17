@@ -2054,7 +2054,13 @@ async def _chain_next_plan_step(
         # grade flip never advances the chain — the met grade must repeat on
         # the next re-grade; on expiry without stable confirmation the seam
         # fails closed on the first-pass grade exactly as before. Read-only:
-        # no extra mutations, no widened authority.
+        # no extra mutations, no widened authority. The deadline is checked
+        # at each attempt's START (v0.67.2 review remediation): the final
+        # attempt's sleep may overshoot the deadline by less than one
+        # interval. Stable confirmation needs two re-grades, so values below
+        # ~2 intervals (10 s; realistically 15-20 s with probe/grade latency)
+        # can never confirm and fail closed — the documented operator value
+        # is 30.
         settle_seconds = getattr(kernel.settings, "postcheck_settle_seconds", 0)
         settle_attempts = 0
         settle_verdicts = []
@@ -2075,8 +2081,8 @@ async def _chain_next_plan_step(
                 settle_seconds,
                 settle_max_attempts,
             )
-            while (time.monotonic() + settle_interval <= settle_deadline
-                   and settle_attempts < settle_max_attempts):
+            while (settle_attempts < settle_max_attempts
+                   and time.monotonic() < settle_deadline):
                 await asyncio.sleep(settle_interval)
                 settle_attempts += 1
                 # Re-probe: fresh read-only observation of the (now more settled)

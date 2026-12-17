@@ -3043,6 +3043,72 @@ class TestSpec085SettlingWindow:
         assert "NOT confirm" in (outcome.narrative or "")
         PLAN_REGISTRY.clear(session)
 
+    def test_settling_nonconsecutive_met_fails_closed(self):
+        """Two met grades separated by a not-met grade must NOT advance the chain.
+
+        v0.67.2 review remediation: pins the CONSECUTIVE requirement — a
+        T,F,T verdict sequence contains two met grades but no adjacent pair,
+        so stability confirmation must fail closed on the first-pass grade.
+        """
+        call_count = {"postcheck": 0}
+
+        class AlternatingKernel(ChainingFakeKernel):
+            async def reply_text(self, **kwargs):
+                if kwargs.get("response_schema") is POSTCONDITION_SCHEMA:
+                    call_count["postcheck"] += 1
+                    # Re-grades (calls 2..4) alternate met, not-met, met:
+                    # two met grades exist but never consecutively.
+                    met = call_count["postcheck"] in (2, 4)
+                    self.calls.append(
+                        _PlanConvCall(
+                            current_agent_role_value(), kwargs["session_id"],
+                            kwargs.get("read_only", False), kwargs["message"],
+                            kwargs.get("bearer_token"), None,
+                            current_plan_step(), kwargs["response_schema"],
+                        )
+                    )
+                    return BlockingReply(
+                        "postcheck",
+                        {"met": met, "evidence": "flipped" if met else "not met"},
+                    )
+                return await super().reply_text(**kwargs)
+
+        kernel = AlternatingKernel(
+            _settings(
+                remediation_postcheck_probe_enabled=True,
+                postcheck_settle_seconds=15,
+                hitl_confirm_timeout=600,
+            ),
+            postcondition_met=False,  # overridden by AlternatingKernel
+            probe_evidence="pod converging",
+        )
+        plan = _two_step_plan()
+        session = "ses-settle-alt"
+        PLAN_REGISTRY.start(
+            session, plan=plan, profile=get_profile("k8s-pod-degradation"),
+            goal="recover", parked_step_index=1,
+        )
+        PLAN_REGISTRY.set_parked_step(session, 1, confirm_id="cf-alt")
+        real_sleep = asyncio.sleep
+
+        async def fast_sleep(seconds):
+            await real_sleep(0)
+
+        with patch("asyncio.sleep", fast_sleep):
+            outcome = _run(
+                chain_next_plan_step(
+                    kernel, session_id=session, user_name="alice",
+                    bearer_token="tok", model_id=None,
+                    executed_confirm_id="cf-alt", decision="approve",
+                )
+            )
+        # The cap (15 // 5 = 3) allows re-grades on calls 2, 3, 4 → verdicts
+        # [T, F, T]: no adjacent met pair, so the seam fails closed on the
+        # first-pass grade and the chain did NOT advance.
+        assert call_count["postcheck"] >= 4
+        assert "NOT confirm" in (outcome.narrative or "")
+        PLAN_REGISTRY.clear(session)
+
     def test_settling_disabled_by_default(self):
         """With postcheck_settle_seconds=0 (default), no retry occurs."""
         kernel = ChainingFakeKernel(
