@@ -58,7 +58,7 @@ if (typeof window.matchMedia === "undefined") {
 // six covered that chain plus margin — until the SPEC-084 root `make verify`
 // run (2026-12-09, heavier concurrent load) let an AuthorizationCard-adjacent
 // commit chain outlive six while all 622 tests passed and the standalone
-// rerun stayed green; ten covered that load plus margin — until the v0.67.0
+// rerun stayed green; ten covered that load plus margin — until the v0.67.1
 // release-train `make verify` rerun (2026-12-11, battery + k3s + campaign
 // concurrency) let a GraduateAsSkillButton-adjacent chain outlive ten with
 // all 622 passing and the standalone rerun green again; sixteen covers that
