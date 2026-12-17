@@ -107,3 +107,34 @@ and deployment remain separate gates.
   `0.67.1-dev-k8s-558ce87a`, pods Running 1/1 with 0 restarts;
   `AGENT_POSTCHECK_SETTLE_SECONDS` absent from the agent-service env
   (default-off posture); gateway `/metrics` 200; portal `/` 200.
+
+## v0.67.2 review-remediation handoff (2026-12-17)
+
+- [x] Q-1 Combined code & doc review of the v0.67.1 train
+  (`bf3cb8af..7375052d`): 0 critical/high, 1 medium (settling dead zone for
+  knob ≤ 10 — reserve-a-full-interval deadline check made stable
+  confirmation unreachable; fail-closed direction), 2 low (setup.ts
+  historical comment corrupted by blanket bumps; stale "docs-only v0.67.1"
+  references), 2 nits (cap formula docs; non-consecutive met untested).
+  Operator approved fixing all five.
+- [x] Q-2 Remediation landed (`1976cd27`): deadline checked at attempt start
+  (final sleep may overshoot < one interval, documented); effective minimum
+  stated in code/config-reference/guidance/spec; setup.ts comment restored
+  to v0.66.0 and excluded from bumps; superseding notes on all stale
+  references; cap formula aligned to `max(1, min(12, s // 5))`; new
+  `test_settling_nonconsecutive_met_fails_closed` (T,F,T → fail closed).
+- [x] Q-3 Verification: 115 file proofs; livecheck `--local` 34 passed;
+  root `make verify` exit 0.
+- [x] Q-4 Release artifacts (`63a1fd5b`): CHANGELOG `0.67.2 — 2026-12-17`,
+  release note `2026-12-17-spec-085-settling-window-review-remediation.md`
+  + README entry, SPEC-085 R-4 bullet + changelog.
+- [x] Q-5 Bump `0.67.2` (`f834512e`, 27 files — setup.ts excluded, no version
+  surface); `make validate-version` OK; annotated tag `v0.67.2`.
+- [x] Q-6 Fresh L3 deep review before push: **0 findings**. Pushed
+  `7375052d..f834512e main` + tag `v0.67.2` to origin.
+- [x] Q-7 Build `0.67.2-dev-k8s-f834512e` exit 0; deploy exit 0 (operator
+  gate ratified separately).
+- [x] Q-8 Post-deploy verification: 11/11 platform workloads on
+  `0.67.2-dev-k8s-f834512e`, pods Running with 0 restarts;
+  `AGENT_POSTCHECK_SETTLE_SECONDS` absent from the agent-service env;
+  gateway `/metrics` 200 (in-pod probe); portal `/` 200.
