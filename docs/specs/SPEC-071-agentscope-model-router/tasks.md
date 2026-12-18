@@ -161,6 +161,14 @@ Task states: `[ ]` pending, `[x]` done. Keep tasks small and tied to requirement
       Default-on stays a **separate operator decision — not flipped**. Side finding (outside
       SPEC-071 scope): the dev cluster's provisioned `DASHSCOPE_MODELS` carries 3 ids the provider
       rejects; worth correcting separately.
+      **Record pointer (2026-12-18, correction-only):** the default-on decision is **closed
+      2026-11-03** — the operator elected to keep the shipped code default off/opt-in globally;
+      the measurement-gated enablement is the committed `model-router-dev` runtime profile on
+      dev-k8s (`AGENTSCOPE_MODEL_ROUTER_ENABLED=true`, classifier `deepseek-v4-flash`, both
+      candidates resolving in the deployed catalog, `routing_available=true`), verified live and
+      recorded on the closed roadmap backlog row. No global default flip is pending; any future
+      revisit needs fresh evidence (metered classifier token cost, broader multi-provider soak).
+      This note corrects the reading of the R-3 record above as still-pending.
 - [x] Record that default-on is a **separate operator decision** gated on this measurement — not
       shipped in this spec: recorded in the harness docstring + report footer and here. The router
       ships default-off; the harness never flips the knob and no default change ships in SPEC-071
