@@ -1,5 +1,12 @@
 # Spike: Ansible Write-Tier Fast-Follow — Runbooks as Typed Tools (Layer-2 Boundary Study)
 
+> **Promoted 2026-12-18:** this boundary study is promoted to
+> [SPEC-086 — Ansible write-tier runbook launch](../specs/SPEC-086-ansible-write-tier-runbook-launch/spec.md)
+> (`draft`) at operator direction. Per the promoted-memo convention, the dated
+> study body below is kept intact; where it says the spec number "is assigned
+> at its own drafting — not reserved here", the number is now **SPEC-086**.
+> The memo continues to authorize no implementation.
+
 Status: assessment / boundary study — records the scope, the machinery it **reuses**,
 and the **net-new** design problems for a **separate write-tier spec** (its number is
 assigned at its own drafting — **not** reserved here). **No implementation, spec, spec

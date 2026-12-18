@@ -1,0 +1,264 @@
+# SPEC-086: Ansible Write-Tier Runbook Launch — Runbooks as Typed Tools (Layer-2 Fast-Follow)
+
+## Status
+
+- status: `draft`
+- owner: chi
+- created: 2026-12-18
+- release slice: R6 external-system integration via MCP ingestion; target version
+  unpinned (OQ-7)
+- related ADRs: ADR-0007 (one gate per mutating flow), ADR-0010 (signed
+  execution envelopes), ADR-0011 (composition carries no authority), ADR-0013
+  (durable single-use execution claims), ADR-0016 (JIT outbound OAuth —
+  production identity path via SPEC-070/DI-070)
+- promoted from: [Ansible write-tier fast-follow boundary
+  study](../../workspace/ansible-write-tier-fastfollow-spike.md) (2026-10-19)
+- lineage: [SPEC-069](../SPEC-069-ansible-read-tier-mcp-ingestion-pilot/spec.md)
+  OQ-2 (the deliberate two-layer model) and its Non-Goal "Layer-2 runbook
+  execution (runbooks as typed tools)";
+  [mcp-ingestion-spike.md](../../workspace/mcp-ingestion-spike.md) §6.2
+  (bundled-mutation blast radius / uncertain outcome / idempotency) and §5
+  (connector invariants)
+
+> **Drafted 2026-12-18.** This draft authorizes **no** implementation,
+> commit/push, deployment, or version bump. The Open Questions below are
+> design decisions (not external facts) and must be resolved by operator
+> direction before `approved`.
+
+---
+
+## Summary
+
+Promote **one** Ansible runbook-launch operation
+(`controller.job_templates_launch_create`) from *denied* to *admitted at
+`risk_level="write"`* through the delivered SPEC-069 server-agnostic
+MCP-ingestion adapter, so a runbook becomes a single typed tool behind the
+**already-shipped** write-tier machinery (HITL park/resume, `tools:mutate`
+policy, signed execution, isolated worker, durable claim, kernel-side
+masking). The net-new work is the four write-tier contracts the boundary
+study isolated — launch→outcome, confirmation-card payload, idempotency /
+double-launch guard, and blast-radius scoping — plus a dev/CI machinery proof
+against the existing `ansible-dev` in-cluster mock.
+
+## Motivation
+
+- **The read tier is delivered and live-validated** (SPEC-069, v0.48.0): six
+  read tools projected from AAP's `controller.*` operationIds, deny-by-default,
+  proven against the self-provisioned `ansible-dev` mock. Its Non-Goals
+  explicitly name this Layer-2 write-tier fast-follow.
+- **The diagnose→act loop is now proven end-to-end on the real cluster**
+  (SPEC-084 Drive A/B, SPEC-085 seam, v0.66.0–v0.67.2): multi-step gated
+  plans, step-scoped postcheck attribution, masking-robust grading, and
+  recovery settling all ship. The machinery a write-tier external tool needs
+  is delivered and field-soaked.
+- **The boundary study (2026-10-19) found the fast-follow is mostly binding
+  config + four design contracts, not a new approval subsystem**: the
+  park/mutate gate is risk-tier-driven and connector-agnostic
+  (`RISK_LEVEL_ACTIONS` maps `"write"` → `tools:mutate`; the gateway mutate
+  gate and the `GatewayPermissionMiddleware` park happen *above* the
+  connector), and the registry already refuses a non-read tier unless
+  mutating tools are enabled — so a write tool plugs into the existing
+  `mutating-dev` runtime-profile gate.
+- **This is the smallest new-code surface of the remaining R6 directions** —
+  it extends a shipped connector and needs no new infrastructure, unlike the
+  Windows host study (unsolved UI-verification boundary) or SPEC-067's
+  PDI-entitlement-gated fast-follows.
+- **Why now (R4 arc closed):** v0.67.2 closed the approval-gated bounded-action
+  usability-hardening train; the next natural extension of the proven
+  diagnose→act loop is real external-system *action* through the governed
+  tool path — R6's stated theme.
+
+## Requirements
+
+Each requirement is stable once the spec is `approved` and carries testable
+acceptance criteria.
+
+### R-1: Binding promotion of one runbook-launch op (blast-radius scoping)
+
+Promote `controller.job_templates_launch_create` from `DENIED_SERVER_TOOLS`
+to an admitted entry at `risk_level="write"` in the Ansible binding, with a
+**gateway-owned bounded `parameters_schema`**: declared keys only, so an
+LLM-invented argument (including `extra_vars`) can never reach the server
+(`map_arguments` forwards only schema-declared keys). Workflow-template
+launch and project-update **stay denied** until a named need.
+
+Acceptance criteria:
+
+- exactly one new admitted write-tier tool exists in the Ansible binding;
+  `controller.workflow_job_templates_launch_create` and
+  `controller.projects_update` remain in `DENIED_SERVER_TOOLS`
+- the tool's `parameters_schema` is gateway-owned, enumerates every
+  forwardable key, and bounds `extra_vars` to a declared key set (OQ-3)
+- the registry's mutating-mode backstop refuses the tool unless mutating
+  tools are enabled — proven by a test that the read-tier posture renders
+  byte-identical (the tool is absent, not merely denied)
+- deny-by-default policy coverage: the new tool maps to `tools:mutate` and a
+  policy scenario proves denial for every role not explicitly granted
+
+### R-2: Launch→outcome contract (the uncertain-outcome problem)
+
+The write tool returns a **launch fact** (job id + initial status) — never a
+verified success. Terminal outcome is verified separately through the
+existing `ansible.get_job` / `ansible.get_job_stdout` read tools (or the
+launch-and-poll alternative resolved at OQ-2). No-false-success /
+anti-fabrication (SPEC-069 R-5, inherited) binds: an unconfirmed launch is
+reported *pending/unknown*, never success; a failed job surfaces as a failed
+outcome with its stdout, never masked.
+
+Acceptance criteria:
+
+- the launch tool result contains the job id and a non-terminal status; no
+  code path can emit a success claim from the launch call itself
+- the outcome-verification path is exercised against the `ansible-dev` mock:
+  success, failure (stdout surfaced), and still-running (pending/unknown)
+  terminal states each grade correctly
+- a timed-out or unknown launch is reconciled by **querying job state**,
+  never by re-firing (shared with R-4)
+
+### R-3: Confirmation-card payload (what the operator approves)
+
+The inherited HITL action card must carry enough for a meaningful approval
+decision: the **job template / runbook**, the **target inventory**, and the
+**bounded `extra_vars`** actually submitted. A `--check` dry-run preview, if
+surfaced at all, is a **plan fact only** (SPEC-069 OQ-3): never a read-tier
+guarantee, never an applied change; a module that cannot check is reported
+"not checkable", never silently "no change".
+
+Acceptance criteria:
+
+- the parked card's rendered payload names the job template, inventory, and
+  every declared `extra_vars` key/value the dispatch will carry
+- kernel-side secret masking applies to the card payload (inherited; proven
+  by a masking test on a secret-bearing `extra_vars` value)
+- if dry-run preview is in scope (OQ-6): the preview is labeled a plan fact
+  and a non-checkable module renders "not checkable"
+
+### R-4: Idempotency / double-launch guard
+
+A re-park, resume retry, or post-timeout blind retry **must not launch
+twice**. The launch binds to the durable claim (SPEC-063) / approval identity
+as a single-flight key so exactly one job is created per approved card
+(OQ-4 resolves the key source).
+
+Acceptance criteria:
+
+- a resumed/retried approved card creates exactly one job — proven against
+  the mock by a double-dispatch attempt yielding one launch record
+- the single-flight key derives from the durable claim / approval id, not
+  from model-authored arguments
+- a timed-out launch reconciles by job-state query (R-2), and the audit trail
+  shows the reconciliation, not a second dispatch
+
+### R-5: Dev/CI machinery proof and identity posture
+
+Validate the full write path against the **existing `ansible-dev`
+in-cluster mock** (extended to record launches), under the dev
+`acting_service` posture, behind the `mutating-dev` runtime-profile gate.
+The dev write is explicitly flagged **"machinery proof only — never a
+production posture"** (OQ-5). The **production user-delegated** write path
+remains gated on SPEC-070 / DI-070 (OQ-4 governance: a mutation must run
+under the requesting user's delegated identity to the target); this spec
+ships the machinery, **not** the production-governance-correct write path,
+and is not a route around that gate.
+
+Acceptance criteria:
+
+- the `ansible-dev` overlay + mock render and deploy with no new
+  infrastructure; the mock gains a launch-recording surface the proofs query
+- a gated livecheck (mocked leg inside `make verify`; any billable/live leg
+  separately authorized per the SPEC-084 pattern) demonstrates: park →
+  distinct-human approval → one signed dispatch → launch fact → outcome
+  verification via the read tools
+- every dev-write surface (binding comment, overlay note, docs) carries the
+  machinery-proof-only flag; no configuration exists that enables a
+  production-target write under `acting_service`
+- CI makes no live external call
+
+### R-6: Audit, attribution, and living-docs reconciliation
+
+Audit attribution rides the existing write-tier family (no new event type
+unless OQ-6 forces one): the launch, the claim, the dispatch, and the
+reconciliation are all attributable to the requesting principal. Living docs
+(configuration reference, tool docs, roadmap R6 section, specs index) are
+swept on delivery.
+
+Acceptance criteria:
+
+- audit events for launch/approve/dispatch/outcome join the existing
+  families; `execution_id`-keyed exactly-once counting (the SPEC-084
+  dual-emitter amendment) holds for the new tool
+- attribution names the human principal even under the dev `acting_service`
+  posture (SPEC-069 R-4/R-5 pattern)
+- on delivery: configuration reference, `docs/guides/servicenow-integration`
+  -style Ansible guidance, roadmap, and specs index reconciled; CHANGELOG +
+  release note per house convention
+
+## Non-Goals
+
+- **Workflow-template launch and project update** stay denied (named-need
+  trigger, R-1).
+- **The production user-delegated write path** — gated on SPEC-070 / DI-070;
+  recorded as a dependency, not built around.
+- **New HITL, park/resume, signed-execution, worker, or claim machinery** —
+  all inherited by risk tier (§3 of the boundary study); any change to those
+  subsystems is out of scope and belongs to their owning specs.
+- **Autonomous resolve / auto-launch without a human gate** — ADR-0017's
+  diagnose-before-act ceiling is unchanged; every launch parks.
+- **ServiceNow or other-connector write tiers** — SPEC-067's own fast-follow
+  territory (PDI-gated).
+- **New kernel control flow** — the runbook's N steps execute inside
+  Ansible/AAP; ADR-0011 ("composition carries no authority") is untouched.
+
+## Impact
+
+- products touched: `products/tool-gateway` (ingestion binding + adapter
+  config; possibly a mock-facing launch surface), `products/agent-platform`
+  (tests/fixtures only unless OQ-6 places outcome logic kernel-side),
+  `shared/platform-ops` (`ansible-dev` overlay / mock extension)
+- contracts touched: none expected (the tool schema is gateway-owned; no
+  v2 stream-contract change; OQ-6 to confirm no new audit event type)
+- identity / policy / audit / execution safety impact: one new write-tier
+  admitted tool behind the existing `tools:mutate` deny-by-default policy;
+  dev posture `acting_service` (machinery proof only); production identity
+  unchanged and still SPEC-070-gated; audit rides existing families
+- living state docs to update on delivery: `docs/specs/README.md`,
+  `docs/agentic-aiops-platform/delivery-roadmap.md` (R6),
+  `docs/guides/configuration-reference.md`, `docs/guides/tool-configuration.md`,
+  `CHANGELOG.md`, release note; the boundary-study memo carries its
+  promotion banner from drafting
+
+## Open Questions
+
+Must be empty before `approved`. All are design decisions, not external
+facts — none blocks drafting.
+
+- **OQ-1 (first mutating op):** Recommend `controller.job_templates_launch_create`
+  only; workflow-launch and project-update stay denied until a named need.
+- **OQ-2 (launch→outcome shape):** Launch-and-return-the-fact with agent-side
+  verification through the existing read tools (**recommended** — keeps the
+  connector thin and the kernel free of control flow) vs a bounded
+  launch-and-poll-until-terminal contract inside the tool.
+- **OQ-3 (`extra_vars` bounds):** Who authors the per-runbook declared-key
+  schema and where it lives. Recommend: a static gateway-owned schema in the
+  binding (the SPEC-069 admitted-read pattern), no dynamic/server-sourced
+  schema, so the injection surface stays fixed at config time.
+- **OQ-4 (idempotency key source):** Recommend deriving the single-flight key
+  from the durable claim / approval id (SPEC-063), never from model-authored
+  arguments; timeout reconciles by job-state query, never re-fire.
+- **OQ-5 (dev-write optics):** Is an `acting_service` dev write against the
+  mock acceptable as a machinery proof, and what exact flagging keeps it from
+  ever implying a production posture? Recommend: acceptable, gated behind
+  `mutating-dev` + the machinery-proof-only flag on every surface (R-5).
+- **OQ-6 (where the write-awareness lives):** The boundary study's evidence
+  says the park/mutate gate is fully inherited and the only connector-side
+  write concern is the launch→outcome contract. Confirm whether that contract
+  lives in the binding, the adapter, or is left entirely to the agent polling
+  the read tools; and whether the dry-run plan-fact preview (R-3) ships in
+  this slice or is deferred.
+- **OQ-7 (target version):** Unpinned at draft; recommend pinning at approval
+  per house convention.
+
+## Changelog
+
+- 2026-12-18: created as `draft`, promoted from the 2026-10-19 write-tier
+  boundary study at operator direction; no implementation authorized.
