@@ -2,11 +2,12 @@
 
 ## Status
 
-- status: `draft`
+- status: `approved`
 - owner: chi
 - created: 2026-12-18
-- release slice: R6 external-system integration via MCP ingestion; target version
-  unpinned (OQ-7)
+- approved: 2026-12-21
+- release slice: R6 external-system integration via MCP ingestion; target
+  **v0.68.0**, pinned on approval
 - related ADRs: ADR-0007 (one gate per mutating flow), ADR-0010 (signed
   execution envelopes), ADR-0011 (composition carries no authority), ADR-0013
   (durable single-use execution claims), ADR-0016 (JIT outbound OAuth —
@@ -20,10 +21,11 @@
   (bundled-mutation blast radius / uncertain outcome / idempotency) and §5
   (connector invariants)
 
-> **Drafted 2026-12-18.** This draft authorizes **no** implementation,
-> commit/push, deployment, or version bump. The Open Questions below are
-> design decisions (not external facts) and must be resolved by operator
-> direction before `approved`.
+> **Approved 2026-12-21:** the operator ratified all seven Open Questions
+> exactly as recommended (`draft → approved`); target **v0.68.0** is pinned
+> and the binding [plan](plan.md) / [tasks](tasks.md) authorize implementation
+> to *begin*. Commit/push, version bump, release, and deployment remain
+> separate gates.
 
 ---
 
@@ -99,8 +101,8 @@ Acceptance criteria:
 
 The write tool returns a **launch fact** (job id + initial status) — never a
 verified success. Terminal outcome is verified separately through the
-existing `ansible.get_job` / `ansible.get_job_stdout` read tools (or the
-launch-and-poll alternative resolved at OQ-2). No-false-success /
+existing `ansible.get_job` / `ansible.get_job_stdout` read tools (OQ-2
+resolved: launch-and-return, not launch-and-poll). No-false-success /
 anti-fabrication (SPEC-069 R-5, inherited) binds: an unconfirmed launch is
 reported *pending/unknown*, never success; a failed job surfaces as a failed
 outcome with its stdout, never masked.
@@ -119,8 +121,10 @@ Acceptance criteria:
 
 The inherited HITL action card must carry enough for a meaningful approval
 decision: the **job template / runbook**, the **target inventory**, and the
-**bounded `extra_vars`** actually submitted. A `--check` dry-run preview, if
-surfaced at all, is a **plan fact only** (SPEC-069 OQ-3): never a read-tier
+**bounded `extra_vars`** actually submitted. A `--check` dry-run preview is
+**deferred** to a named follow-up (OQ-6 resolved): it adds `--check` mode +
+non-checkable-module complexity not needed for the machinery proof. When it
+ships, it will be a **plan fact only** (SPEC-069 OQ-3): never a read-tier
 guarantee, never an applied change; a module that cannot check is reported
 "not checkable", never silently "no change".
 
@@ -130,8 +134,7 @@ Acceptance criteria:
   every declared `extra_vars` key/value the dispatch will carry
 - kernel-side secret masking applies to the card payload (inherited; proven
   by a masking test on a secret-bearing `extra_vars` value)
-- if dry-run preview is in scope (OQ-6): the preview is labeled a plan fact
-  and a non-checkable module renders "not checkable"
+- dry-run preview is deferred (OQ-6); no `--check` surface ships in this slice
 
 ### R-4: Idempotency / double-launch guard
 
@@ -176,8 +179,9 @@ Acceptance criteria:
 
 ### R-6: Audit, attribution, and living-docs reconciliation
 
-Audit attribution rides the existing write-tier family (no new event type
-unless OQ-6 forces one): the launch, the claim, the dispatch, and the
+Audit attribution rides the existing write-tier family (no new event type —
+OQ-6 resolved: the launch→outcome contract lives in the binding + agent, not
+the adapter or kernel): the launch, the claim, the dispatch, and the
 reconciliation are all attributable to the requesting principal. Living docs
 (configuration reference, tool docs, roadmap R6 section, specs index) are
 swept on delivery.
@@ -211,12 +215,13 @@ Acceptance criteria:
 
 ## Impact
 
-- products touched: `products/tool-gateway` (ingestion binding + adapter
-  config; possibly a mock-facing launch surface), `products/agent-platform`
-  (tests/fixtures only unless OQ-6 places outcome logic kernel-side),
-  `shared/platform-ops` (`ansible-dev` overlay / mock extension)
-- contracts touched: none expected (the tool schema is gateway-owned; no
-  v2 stream-contract change; OQ-6 to confirm no new audit event type)
+- products touched: `products/tool-gateway` (ingestion binding — one new
+  `AdmittedTool` entry + `DENIED_SERVER_TOOLS` reduction; adapter code
+  unchanged), `products/agent-platform` (tests/fixtures only — no kernel
+  change), `shared/platform-ops` (`ansible-dev` mock extension: a
+  launch-recording `controller.job_templates_launch_create` tool)
+- contracts touched: none (the tool schema is gateway-owned; no v2
+  stream-contract change; no new audit event type — OQ-6 resolved)
 - identity / policy / audit / execution safety impact: one new write-tier
   admitted tool behind the existing `tools:mutate` deny-by-default policy;
   dev posture `acting_service` (machinery proof only); production identity
@@ -229,36 +234,45 @@ Acceptance criteria:
 
 ## Open Questions
 
-Must be empty before `approved`. All are design decisions, not external
-facts — none blocks drafting.
+All seven resolved by operator direction 2026-12-21, exactly as recommended.
 
-- **OQ-1 (first mutating op):** Recommend `controller.job_templates_launch_create`
+- **OQ-1 (first mutating op):** Resolved — `controller.job_templates_launch_create`
   only; workflow-launch and project-update stay denied until a named need.
-- **OQ-2 (launch→outcome shape):** Launch-and-return-the-fact with agent-side
-  verification through the existing read tools (**recommended** — keeps the
-  connector thin and the kernel free of control flow) vs a bounded
-  launch-and-poll-until-terminal contract inside the tool.
-- **OQ-3 (`extra_vars` bounds):** Who authors the per-runbook declared-key
-  schema and where it lives. Recommend: a static gateway-owned schema in the
-  binding (the SPEC-069 admitted-read pattern), no dynamic/server-sourced
-  schema, so the injection surface stays fixed at config time.
-- **OQ-4 (idempotency key source):** Recommend deriving the single-flight key
+- **OQ-2 (launch→outcome shape):** Resolved — launch-and-return-the-fact; the
+  agent verifies terminal outcome through the existing `ansible.get_job` /
+  `ansible.get_job_stdout` read tools. Keeps the connector thin and the kernel
+  free of control flow. The adapter's `_normalize` returns the server's
+  structured content (job id + status) as `status="success"` meaning "the
+  launch was accepted", not "the runbook succeeded"; the binding's tool
+  description makes this explicit.
+- **OQ-3 (`extra_vars` bounds):** Resolved — a static gateway-owned
+  `parameters_schema` in the binding (the SPEC-069 admitted-read pattern);
+  declared keys only (`job_template_id`, `inventory`, bounded `extra_vars`
+  object with a fixed key set); no dynamic/server-sourced schema, so the
+  injection surface stays fixed at config time.
+- **OQ-4 (idempotency key source):** Resolved — the single-flight key derives
   from the durable claim / approval id (SPEC-063), never from model-authored
-  arguments; timeout reconciles by job-state query, never re-fire.
-- **OQ-5 (dev-write optics):** Is an `acting_service` dev write against the
-  mock acceptable as a machinery proof, and what exact flagging keeps it from
-  ever implying a production posture? Recommend: acceptable, gated behind
-  `mutating-dev` + the machinery-proof-only flag on every surface (R-5).
-- **OQ-6 (where the write-awareness lives):** The boundary study's evidence
-  says the park/mutate gate is fully inherited and the only connector-side
-  write concern is the launch→outcome contract. Confirm whether that contract
-  lives in the binding, the adapter, or is left entirely to the agent polling
-  the read tools; and whether the dry-run plan-fact preview (R-3) ships in
-  this slice or is deferred.
-- **OQ-7 (target version):** Unpinned at draft; recommend pinning at approval
-  per house convention.
+  arguments; the worker's at-most-one-dispatch property (SPEC-038) is inherited;
+  a timed-out launch reconciles by job-state query, never re-fire.
+- **OQ-5 (dev-write optics):** Resolved — an `acting_service` dev write against
+  the mock is acceptable as a machinery proof, gated behind `mutating-dev` +
+  the machinery-proof-only flag on every surface (binding comment, overlay
+  note, docs). No configuration enables a production-target write under
+  `acting_service`.
+- **OQ-6 (where the write-awareness lives):** Resolved — the launch→outcome
+  contract lives in the **binding** (tool description + result semantics
+  convention) and the **agent** (polling the read tools); the adapter stays
+  generic (no write-aware code). The dry-run plan-fact preview (R-3) is
+  **deferred** to a named follow-up — it adds `--check` mode +
+  non-checkable-module complexity not needed for the machinery proof. No new
+  audit event type.
+- **OQ-7 (target version):** Resolved — **v0.68.0**, pinned on approval.
 
 ## Changelog
 
+- 2026-12-21: `draft → approved` — all seven OQs resolved by operator direction
+  exactly as recommended; target v0.68.0 pinned; binding plan/tasks authored;
+  implementation authorized to begin (commit/push, version bump, release, and
+  deployment remain separate gates).
 - 2026-12-18: created as `draft`, promoted from the 2026-10-19 write-tier
   boundary study at operator direction; no implementation authorized.
