@@ -888,9 +888,10 @@ def test_change_request_ansible_launch_masks_a_secret_named_extra_vars_key() -> 
 def test_ansible_launch_raw_parameters_mask_everything_fail_closed() -> None:
     """The R-3 masking proof: the tool is absent from KNOWN_SAFE_FIELDS, so the
     raw ``parameters`` sibling masks EVERY key wholesale (fail-closed,
-    SPEC-055 R-7) — a secret-bearing value under any extra_vars key can never
-    reach the confirmation frame or the durable record in plaintext, even
-    though the curated projection names the non-secret values."""
+    SPEC-055 R-7) — no secret-bearing value reaches the confirmation frame or
+    the durable record through the raw parameters. The curated projection
+    masks secret-named extra_vars keys; generically-named values render
+    verbatim by design (the ratified A-2 trade-off)."""
     raw = {
         "job_template_id": "10",
         "inventory": "demo",

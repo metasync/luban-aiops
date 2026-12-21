@@ -770,6 +770,38 @@ class LaunchContractTests(unittest.TestCase):
         self.assertIn("extra_vars.target_host", result.error["message"])
         self.assertEqual(server.calls, [])
 
+    def test_nested_projection_recurses_to_every_declared_depth(self) -> None:
+        # A-1 symmetry: validation recurses, so projection must too — an
+        # invented key at depth 2 is dropped exactly like one at depth 1.
+        # No shipped binding declares depth-2 objects today; this pins the
+        # server-agnostic guarantee for any future binding that does.
+        spec = AdmittedTool(
+            "launch_nested", "ansible.launch_nested", "d", "write", "ansible",
+            {"type": "object", "required": ["outer"],
+             "properties": {"outer": {"type": "object", "properties": {
+                 "inner": {"type": "object", "properties": {
+                     "leaf": {"type": "string"}}},
+             }}}},
+        )
+        server = FakeServer()
+        registry = ToolRegistry(allow_mutating=True)
+        _connector((spec,), server=server).register_tools(registry)
+        _run(registry.invoke("ansible.launch_nested",
+                           {"outer": {"inner": {"leaf": "ok", "bogus": "x"},
+                                      "bogus": "x"},
+                            "bogus": "x"}, {}))
+        self.assertEqual(server.calls[-1],
+                         ("launch_nested", {"outer": {"inner": {"leaf": "ok"}}}))
+        # Depth-2 type validation names the full dotted path, no dispatch.
+        server2 = FakeServer()
+        registry2 = ToolRegistry(allow_mutating=True)
+        _connector((spec,), server=server2).register_tools(registry2)
+        result = _run(registry2.invoke("ansible.launch_nested",
+                                       {"outer": {"inner": {"leaf": 123}}}, {}))
+        self.assertEqual(result.error["code"], "INVALID_PARAMETERS")
+        self.assertIn("outer.inner.leaf", result.error["message"])
+        self.assertEqual(server2.calls, [])
+
     def test_missing_required_launch_param_is_invalid_and_not_dispatched(self) -> None:
         server = FakeServer()
         result = _run(self._registry(server).invoke(

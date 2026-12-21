@@ -58,6 +58,7 @@ not part of the gateway's own request surface.
 
 from __future__ import annotations
 
+import itertools
 import os
 import secrets
 
@@ -122,7 +123,10 @@ _JOB_STDOUT = {
 # A launch records a new job as ``pending``; the FIRST ``jobs_read`` poll
 # transitions it to its terminal state. The designated failure template lets
 # the outcome proofs exercise a failed run without a second topology.
-_NEXT_JOB_ID = 1  # job "1" is the canned completed job above
+# itertools.count is atomic under the GIL: the MCP SDK dispatches sync tools
+# in worker threads, so a plain ``+= 1`` global could hand two concurrent
+# launches the same id and overwrite a launch record.
+_JOB_IDS = itertools.count(2)  # job "1" is the canned completed job above
 _FAILURE_TEMPLATE_ID = "11"  # "Health Check" fails; every other template succeeds
 _POLLED_JOBS: set[str] = set()
 
@@ -236,13 +240,11 @@ def build_server() -> MCPServer:
                  ))
     def job_templates_launch_create(job_template_id: str, inventory: str,
                                     extra_vars: dict | None = None) -> dict:
-        global _NEXT_JOB_ID
         template = next((t for t in _JOB_TEMPLATES
                          if str(t["id"]) == str(job_template_id)), None)
         if template is None:
             return {"error": "not_found", "job_template_id": job_template_id}
-        _NEXT_JOB_ID += 1
-        job_id = _NEXT_JOB_ID
+        job_id = next(_JOB_IDS)
         _JOBS[str(job_id)] = {
             "id": job_id, "name": template["name"], "status": "pending",
             "job_template": template["id"], "inventory": inventory,

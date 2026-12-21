@@ -216,10 +216,31 @@ def map_arguments(spec: AdmittedTool, parameters: dict) -> dict:
             and nested.get("type") == "object"
             and nested.get("properties")
         ):
-            allowed = nested["properties"].keys()
-            value = {k: v for k, v in value.items() if k in allowed}
+            value = _project_object(nested, value)
         mapped[spec.argument_map.get(key, key)] = value
     return mapped
+
+
+def _project_object(schema: dict, value: dict) -> dict:
+    """SPEC-086 A-1: declared-keys-only projection one level into a declared
+    object, recursing exactly like ``_validate_object`` so validation and
+    projection stay paired at every declared depth — an invented key never
+    reaches the server, however deep the schema declares it."""
+    props = schema.get("properties") or {}
+    projected: dict = {}
+    for key, item in value.items():
+        if key not in props:
+            continue
+        nested = props[key]
+        if (
+            isinstance(item, dict)
+            and isinstance(nested, dict)
+            and nested.get("type") == "object"
+            and nested.get("properties")
+        ):
+            item = _project_object(nested, item)
+        projected[key] = item
+    return projected
 
 
 def _extract_text(content: Any) -> str:

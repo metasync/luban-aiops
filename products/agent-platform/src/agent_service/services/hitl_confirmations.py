@@ -493,9 +493,11 @@ def _cr_ansible_launch_job_template(parameters: dict, display_hint: str | None) 
     WHICH variables. This names the runbook + inventory verbatim and projects
     the bounded ``extra_vars`` shape-preserving with secret-named keys masked
     (``_mask_secret_keys``). The raw ``parameters`` sibling still masks
-    ``extra_vars`` wholesale via the inherited fail-closed redaction, so a
-    secret-bearing value never reaches the frame or the durable record in
-    plaintext; this projection is display-only, never a signing input.
+    ``extra_vars`` wholesale via the inherited fail-closed redaction; in the
+    projection only secret-named keys are masked — a value under a
+    generically-named declared key renders verbatim by design (the ratified
+    A-2 trade-off, as for ``http.post`` body values). This projection is
+    display-only, never a signing input.
     """
     job_template_id = _display_value(parameters.get("job_template_id", ""))
     inventory = _display_value(parameters.get("inventory", ""))
