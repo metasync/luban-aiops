@@ -105,10 +105,15 @@ unchanged.
   runbook + inventory; fields render `job_template_id`/`inventory` verbatim
   and `extra_vars` shape-preserving with secret-named keys masked
   (`_mask_secret_keys`). The raw `parameters` sibling still masks `extra_vars`
-  wholesale via the inherited `redact_parameters` (fail-closed) — a
-  secret-bearing value under any `extra_vars` key cannot reach the frame or
-  the durable record in plaintext; that is the masking proof. The formatter
-  is a display projection, never a signing input (`args_digest` unchanged).
+  wholesale via the inherited `redact_parameters` (fail-closed) — no
+  secret-bearing value reaches the frame or the durable record through the
+  raw `parameters`. In the projection, secret-named `extra_vars` keys are
+  masked; a value under a generically-named declared key renders verbatim by
+  design (the ratified A-2 trade-off, as for `http.post` body values —
+  SPEC-055 R-7: a secret in a generically-named field is invisible to
+  `is_secret_param`). That scoped guarantee is the masking proof. The
+  formatter is a display projection, never a signing input (`args_digest`
+  unchanged).
 - **Dry-run preview:** Deferred (OQ-6). No `--check` surface ships.
 - **Alternatives considered:** Shipping dry-run preview in this slice
   (rejected — adds `--check` mode + non-checkable-module complexity not needed

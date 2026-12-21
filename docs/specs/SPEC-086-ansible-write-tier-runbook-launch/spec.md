@@ -322,6 +322,16 @@ unchanged and is what these amendments make achievable.
 
 ## Changelog
 
+- 2026-12-22: post-release code & doc review remediation shipped as
+  **v0.68.1** — the A-1 declared-key projection now recurses to every
+  declared depth, paired with the recursive validation (depth-2 regression
+  test added); the mock job-id counter is atomic under concurrent MCP
+  dispatch; the plan.md/formatter/test masking claims are scoped to the
+  ratified A-2 guarantee (secret-named keys masked in the projection, raw
+  `parameters` fail-closed wholesale); release-note trailing newline. The
+  R-5 full-drive acceptance gap the review surfaced is being closed by a
+  post-deploy park → distinct-human approval → signed dispatch → launch →
+  outcome drive, recorded in tasks.md.
 - 2026-12-21: `approved → delivered` as **v0.68.0** — R-1..R-6 implemented
   with the ratified A-1/A-2/A-3 amendments; tool-gateway 1105 passed,
   agent-platform 2558 passed, kustomize render carries the launch tool +

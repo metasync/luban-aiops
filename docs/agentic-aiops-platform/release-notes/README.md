@@ -10,6 +10,15 @@ waves and validation outcomes rather than published product releases.
 
 ## Available Notes
 
+- `2026-12-22-spec-086-write-tier-review-remediation.md`
+  - patch (v0.68.1) — post-release review remediation of the SPEC-086
+    v0.68.0 train: recursive declared-key projection paired with the
+    recursive validation (+depth-2 regression test), atomic mock job-id
+    counter, masking claims scoped to the ratified A-2 guarantee, and the
+    R-5 full-drive acceptance (park → distinct-human approval → signed
+    dispatch → launch → outcome) closed post-deploy. No shipped-surface
+    behavior change.
+
 - `2026-12-21-spec-086-ansible-write-tier-runbook-launch.md`
   - product (v0.68.0) — the R6 write-tier machinery proof: one Ansible
     runbook-launch op admitted at `risk_level=write` through the delivered

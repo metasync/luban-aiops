@@ -143,3 +143,35 @@ Task states: `[ ]` pending, `[x]` done. Keep tasks small and tied to requirement
 - Annotated tag `v0.68.0` on the release train's final commit `6b4e2dd6`;
   this closure record is an untagged docs follow-up with its own pre-push
   scan gate.
+
+## Post-release review remediation (2026-12-22, v0.68.1)
+
+Code & doc review of the delivery train `8092195b..4200fec7` (verdict: no
+critical security or correctness defect; all hard constraints verified).
+Five findings, operator-approved remediation:
+
+- [ ] **R-5 full-drive acceptance gap (major).** The A-3 livecheck proves
+  registration only; the R-5 criterion (park → distinct-human approval →
+  one signed dispatch → launch fact → outcome verification) had no
+  demonstrating artifact. Operator chose the full-drive livecheck over an
+  inheritance amendment; evidence recorded below after the v0.68.1
+  redeploy.
+- [x] **Overstated masking claim (minor).** plan.md + the formatter/test
+  docstrings claimed a secret under *any* `extra_vars` key never reaches
+  the record in plaintext; scoped to the ratified A-2 guarantee
+  (secret-named keys masked in the projection; generically-named values
+  render verbatim by design; raw `parameters` masks wholesale).
+- [x] **Mock job-id race (minor, dev/CI).** `_NEXT_JOB_ID += 1` replaced
+  with `itertools.count(2)` — atomic under the GIL; smoke proves 20
+  concurrent launches draw 20 distinct ids.
+- [x] **Depth-1 projection vs recursive validation (nit).** Extracted
+  recursive `_project_object` mirroring `_validate_object`; depth-2
+  regression test pins the pairing (no shipped binding declares depth-2
+  objects — read-tier behavior unchanged).
+- [x] **Release-note trailing newline (nit).**
+
+Verification: tool-gateway **1106 passed** (76 subtests; +1 depth-2 test),
+`test_hitl_confirmations.py` **130 passed**, mock smoke PASSED (launch →
+pending → poll → successful; failure template → failed + fatal stdout;
+canned job 1 unchanged; concurrency proof), `make docs-check` +
+`validate-version` PASS.

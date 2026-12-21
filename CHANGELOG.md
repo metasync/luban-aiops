@@ -11,6 +11,35 @@ portal is enforced by `make validate-version`.
 Versions prior to 0.1.0 were not numbered; Release 0 foundation work and
 Release 1 entries are grouped retrospectively under 0.1.0.
 
+## 0.68.1 — 2026-12-22
+
+Post-release code & doc review remediation for the SPEC-086 v0.68.0
+delivery train. No behavior change to any shipped read- or write-tier
+surface: hardening, a regression test, and record corrections.
+
+### Fixed
+
+- **Adapter projection/validation symmetry (A-1).** The declared-keys-only
+  nested projection in `mcp_adapter.py` now recurses to every declared
+  depth (`_project_object`), paired with the recursive `_validate_object`;
+  a depth-2 regression test pins the guarantee. No shipped binding declares
+  depth-2 objects, so read-tier and launch behavior are unchanged.
+- **Mock job-id race (dev/CI).** The ansible-dev mock draws launch ids from
+  `itertools.count(2)` — atomic under the GIL — so concurrent MCP dispatch
+  can never hand two launches the same id. Smoke: 20 concurrent launches →
+  20 distinct ids.
+
+### Changed
+
+- **Masking claims scoped to the ratified A-2 guarantee.** plan.md and the
+  formatter/test docstrings no longer claim a secret under *any*
+  `extra_vars` key is masked: the projection masks secret-named keys, the
+  raw `parameters` sibling masks wholesale (fail-closed), and
+  generically-named values render verbatim by design (the SPEC-055 R-7
+  trade-off, as for `http.post` body values).
+- Release note trailing newline; SPEC-086 tasks record the review findings
+  and the R-5 full-drive acceptance closure.
+
 ## 0.68.0 — 2026-12-21
 
 The R6 write-tier machinery proof: **SPEC-086 Ansible write-tier runbook
