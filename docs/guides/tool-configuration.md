@@ -163,16 +163,20 @@ The dispatcher emits `secret_delivered` after successful external delivery;
 `PortalCopyChannel` defers that event until actual redemption. New senders must
 never log values and must preserve write-tier authorization.
 
-### Ansible MCP Connector Tools (SPEC-069)
+### Ansible MCP Connector Tools (SPEC-069/086)
 
 Read-tier access to an Ansible automation control plane (Red Hat AAP or a
 self-hosted AWX) through the gateway's **server-agnostic MCP-ingestion
-connector**. The gateway is a thin MCP *client*: it admits a fixed, gateway-owned
-allowlist of the remote server's `controller.*` read operations and exposes each
-as a typed `ansible.*` tool. **Only read operations are admitted** — no job
-launch, workflow launch, or project update is exposed at any tier, and there is
-no `--check`/dry-run verb (SPEC-069 OQ-2/OQ-3). Admission, canonical names,
-argument schemas, and the read tier are gateway config
+connector**, plus **one write-tier runbook launch** (SPEC-086). The gateway is a
+thin MCP *client*: it admits a fixed, gateway-owned allowlist of the remote
+server's `controller.*` operations and exposes each as a typed `ansible.*` tool.
+Six read operations are admitted, plus `ansible.launch_job_template` at
+`risk_level=write` — registered **only** when `GATEWAY_MUTATING_TOOLS_ENABLED=true`
+and riding the full write-tier machinery (HITL park/resume, `tools:mutate`
+deny-by-default, signed execution, durable claim). Workflow launch and project
+update stay denied at any tier, and there is no `--check`/dry-run verb
+(SPEC-069 OQ-2/OQ-3; SPEC-086 OQ-6 deferred it). Admission, canonical names,
+argument schemas, and risk tiers are gateway config
 (`ingestion/ansible_binding.py`); a server-advertised hint is never trusted and
 can never raise a tier or auto-approve.
 
@@ -184,14 +188,20 @@ can never raise a tier or auto-approve.
 | `ansible.get_job` | One job's details and status | `job_id` (required) | read |
 | `ansible.get_job_stdout` | A job's stdout, optionally tail-bounded | `job_id` (required), `tail` (1-5000) | read |
 | `ansible.get_environment_health` | Control-plane health/readiness (launches nothing) | — | read |
+| `ansible.launch_job_template` | Launch a runbook; returns a job id + initial status (**pending**, never a verified success) — poll `ansible.get_job` to confirm the terminal outcome | `job_template_id` (required), `inventory` (required), `extra_vars` (optional object; only the declared keys `target_host`/`app_version` are forwarded, any other key is dropped) | write |
 
-> **Read-tier only, deny-by-default.** The connector registers only under
-> `GATEWAY_ANSIBLE_MCP_ENABLED=true`; absent it every `ansible.*` call fails
-> closed with `TOOL_NOT_FOUND`. Mutating AAP operations
-> (`controller.job_templates_launch_create`,
-> `controller.workflow_job_templates_launch_create`,
+> **Deny-by-default; the write tier is opt-in.** The connector registers only
+> under `GATEWAY_ANSIBLE_MCP_ENABLED=true`; absent it every `ansible.*` call fails
+> closed with `TOOL_NOT_FOUND`. The launch tool registers only when
+> `GATEWAY_MUTATING_TOOLS_ENABLED=true` additionally holds (the `mutating-dev`
+> profile in dev-k8s); in the read posture it is absent from discovery and
+> invoke. The other mutating AAP operations
+> (`controller.workflow_job_templates_launch_create`,
 > `controller.projects_update`) are absent from the allowlist, so they are never
-> exposed no matter how the server describes them. One honest gap: no host
+> exposed no matter how the server describes them. The dev launch is a
+> **machinery proof only** against the in-cluster mock under `acting_service` —
+> never a production posture; the production user-delegated write path is gated
+> on SPEC-070/DI-070. One honest gap: no host
 > `gather_facts` tool is admitted, so live fact-gathering is deferred rather than
 > faked (OQ-5). An OQ-1 fallback — a single read-only
 > `ansible.list_inventory_hosts` shell-out (`ansible-inventory --list`, no
@@ -200,7 +210,7 @@ can never raise a tier or auto-approve.
 
 The connector deep-dive, activation checklist, and the operator's real-AAP
 read-only validation runbook are below
-([Ansible MCP Connector](#ansible-mcp-connector-spec-069)).
+([Ansible MCP Connector](#ansible-mcp-connector-spec-069086)).
 
 ### ServiceNow Connector Tools (SPEC-067)
 
@@ -763,7 +773,7 @@ If an incident id does not exist, `incidents.get` returns a structured
 tools return `TOOL_EXECUTION_ERROR`. An empty list result is a success
 (`{"incidents": [], "total": 0}`), not an error.
 
-## Ansible MCP Connector (SPEC-069)
+## Ansible MCP Connector (SPEC-069/086)
 
 The Ansible connector is the reference binding of the gateway's **generic,
 server-agnostic MCP-ingestion adapter** (`ingestion/mcp_adapter.py`). Luban acts
@@ -781,6 +791,10 @@ adapter-code change.
 
 - [ ] **`GATEWAY_ANSIBLE_MCP_ENABLED=true`** — registers the six read tools
       (base keeps it `false`; the `ansible-dev` runtime profile flips it in dev)
+- [ ] **`GATEWAY_MUTATING_TOOLS_ENABLED=true`** — additionally registers the
+      SPEC-086 write-tier `ansible.launch_job_template` (the `mutating-dev`
+      profile in dev-k8s); absent it the launch is absent from discovery and
+      invoke, and the surface stays read-only
 - [ ] **`GATEWAY_ANSIBLE_MCP_TRANSPORT`** — `streamable_http` (default; a URL
       endpoint) or `stdio` (a local server process)
 - [ ] **`GATEWAY_ANSIBLE_MCP_URL`** — the MCP endpoint for `streamable_http`
@@ -833,8 +847,13 @@ STRICT_LIVE=true shared/platform-ops/e2e/ansible-mcp-check.sh
 
 It proves: unauthenticated callers rejected (401); when disabled, no `ansible.*`
 tool and `TOOL_NOT_FOUND` on invoke; when enabled, the six read tools present at
-`risk_level=read` with **no mutating verb admitted**, a non-admitted verb and a
-missing parameter fail closed with no server contact, the live reads project the
+`risk_level=read` plus — only when `GATEWAY_MUTATING_TOOLS_ENABLED=true` — the
+SPEC-086 launch at `risk_level=write` (absent in the read posture), with **no
+other mutating verb admitted**; a non-admitted verb (the still-denied workflow
+launch) and a missing parameter fail closed with no server contact, and with
+mutating enabled the launch invoked with no parameters returns
+`INVALID_PARAMETERS` — proving registration **without ever dispatching a
+runbook**. The live reads project the
 target's inventory/hosts/templates/job/stdout (gated on reachability, else a
 clean fail-closed code — and under `STRICT_LIVE=true` a skip *is* a failure), and
 the bearer never appears in any tool result. `make e2e` deliberately runs it
@@ -847,7 +866,8 @@ the tools directly:
 ```bash
 kubectl -n dev-luban-aiops exec deployment/tool-gateway -c tool-gateway -- \
   curl -fsS -H "Authorization: Bearer $TOKEN" http://localhost:8000/api/v2/tools
-# Should include the six ansible.* read tools when enabled
+# Should include the six ansible.* read tools when enabled, plus
+# ansible.launch_job_template when mutating tools are also enabled
 ```
 
 **Fail-closed error codes:** `TOOL_NOT_FOUND` (connector off, or a verb outside
@@ -874,9 +894,13 @@ against a **real** AAP is an operator step, run out-of-band:
    licensed AAP controller, per its upstream README. Record the pinned version
    and license in the SPEC-069 supply-chain note before relying on it.
 2. **Read-only mode.** Configure the server and the AAP service account so only
-   read operations are reachable. Defense-in-depth: even if a mutating operation
-   were reachable, the gateway's allowlist never admits one, so the `ansible.*`
-   surface stays read-only regardless.
+   read operations are reachable, and keep `GATEWAY_MUTATING_TOOLS_ENABLED=false`
+   for the validation run so the SPEC-086 launch tool never registers.
+   Defense-in-depth: the gateway's allowlist admits exactly one mutating
+   operation (the job-template launch) and only under that flag — workflow
+   launch and project update are never admitted regardless. A live **write**
+   against a real AAP under `acting_service` is not a supported posture; the
+   production user-delegated write path is gated on SPEC-070/DI-070.
 3. **Confirm operationIds and argument names.** The binding's `server_name`
    values follow AAP's published `controller.*` OpenAPI operationIds. Against the
    live server, confirm each admitted tool's `inputSchema` matches the binding's

@@ -11,6 +11,70 @@ portal is enforced by `make validate-version`.
 Versions prior to 0.1.0 were not numbered; Release 0 foundation work and
 Release 1 entries are grouped retrospectively under 0.1.0.
 
+## 0.68.0 — 2026-12-21
+
+The R6 write-tier machinery proof: **SPEC-086 Ansible write-tier runbook
+launch** — one runbook-launch operation promoted from *denied* to *admitted at
+`risk_level="write"`* through the delivered SPEC-069 server-agnostic
+MCP-ingestion adapter, inheriting the full write-tier machinery (HITL
+park/resume, `tools:mutate` deny-by-default, signed execution, isolated
+worker, durable claim, kernel-side masking) with no new approval subsystem.
+All seven Open Questions ratified as recommended; three implementation
+amendments (A-1/A-2/A-3) ratified at grounding. Dev/CI only — every surface
+flagged *machinery proof only, never a production posture*; the production
+user-delegated write path stays SPEC-070/DI-070-gated.
+
+### Added
+
+- **`ansible.launch_job_template` (write).** The seventh admitted Ansible
+  tool (`controller.job_templates_launch_create`), registered only when
+  `GATEWAY_MUTATING_TOOLS_ENABLED=true` (dev-k8s merges it via
+  `mutating-dev`). Gateway-owned bounded schema: `job_template_id` +
+  `inventory` required, `extra_vars` an object with a fixed declared key set
+  (`target_host`, `app_version`) — invented keys are dropped, at both
+  levels. Launch-and-return contract: the result is a job id + initial
+  status (pending), never a verified success; the agent confirms the
+  terminal outcome through the existing `ansible.get_job` /
+  `ansible.get_job_stdout` reads. Workflow launch and project update stay
+  denied; no `--check` dry-run surface ships (deferred, OQ-6).
+- **Adapter nested declared-key projection (A-1).** `validate_parameters` /
+  `map_arguments` gain server-agnostic recursive validation +
+  declared-keys-only projection for `object`-typed properties that declare
+  nested `properties`, with dotted error paths (`extra_vars.target_host`).
+  Read-tier behavior is byte-identical.
+- **Curated approval card (A-2).** `_cr_ansible_launch_job_template` names
+  the runbook + inventory verbatim and projects `extra_vars`
+  shape-preserving with secret-named keys masked; the raw `parameters`
+  sibling still masks `extra_vars` wholesale (inherited fail-closed). The
+  projection is display-only — the signed `args_digest` is unchanged.
+- **Mock launch surface (R-5).** The `ansible-dev` in-cluster mock records
+  launches (pending → first poll → successful, or failed for the designated
+  failure template) and serves matching terminal stdout; the read surface
+  is unchanged. `ansible.env` carries the machinery-proof-only note.
+- **Write-tier proofs.** Launch-contract, reconciliation-by-query (a
+  timed-out launch reconciles via `get_job`, never re-fires; at-most-one
+  dispatch is the inherited durable-claim/worker property, SPEC-038/063),
+  audit/attribution, and `tools:mutate` policy-scenario tests
+  (tool-gateway); seven approval-card tests (agent-platform).
+
+### Changed
+
+- **`ansible-mcp-check.sh` livecheck (A-3).** Posture-aware: with mutating
+  enabled it asserts the six reads **plus** the launch at `risk_level=write`
+  and proves registration via an `INVALID_PARAMETERS` negative that never
+  dispatches a launch; the denied-verb negative switches to the still-denied
+  `ansible.launch_workflow_job_template`. The disabled branch is unchanged.
+- Living docs reconciled: specs index, delivery-roadmap R6,
+  configuration-reference, tool-configuration (the real-AAP read-only
+  validation runbook now keeps the mutating flag off explicitly).
+
+### Not changed
+
+- No contract, policy-rule, audit-vocabulary, wire-protocol, portal, or ADR
+  change; no new audit event type. The kernel, HITL machinery, worker, and
+  claim subsystems are untouched. Read-tier posture (mutating flag off) is
+  byte-identical to v0.67.2.
+
 ## 0.67.2 — 2026-12-17
 
 A post-release review-remediation patch for v0.67.1 (combined code & doc

@@ -10,6 +10,16 @@ waves and validation outcomes rather than published product releases.
 
 ## Available Notes
 
+- `2026-12-21-spec-086-ansible-write-tier-runbook-launch.md`
+  - product (v0.68.0) — the R6 write-tier machinery proof: one Ansible
+    runbook-launch op admitted at `risk_level=write` through the delivered
+    SPEC-069 adapter (`ansible.launch_job_template`, mutating-gated,
+    launch-and-return with agent-side outcome verification), with ratified
+    amendments A-1 (adapter nested declared-key projection), A-2 (curated
+    approval-card formatter), and A-3 (posture-aware livecheck). Machinery
+    proof only in dev; the production user-delegated write path stays
+    SPEC-070/DI-070-gated.
+
 - `2026-12-17-spec-085-settling-window-review-remediation.md`
   - patch (v0.67.2) — post-release review remediation of the v0.67.1 train:
     fixes the settling-window dead zone for knob values ≤ 10 (deadline now

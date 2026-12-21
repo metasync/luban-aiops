@@ -103,23 +103,23 @@ Task states: `[ ]` pending, `[x]` done. Keep tasks small and tied to requirement
 - [x] Policy scenario: the new tool maps to `tools:mutate`; denial for every
       role not explicitly granted
       (`products/tool-gateway/tests/test_policy_scenarios.py`)
-- [ ] On delivery: update `docs/guides/configuration-reference.md` (the new
+- [x] On delivery: update `docs/guides/configuration-reference.md` (the new
       write-tier tool + the `mutating-dev` gate)
-- [ ] On delivery: update `docs/guides/tool-configuration.md` (the Ansible
+- [x] On delivery: update `docs/guides/tool-configuration.md` (the Ansible
       write-tier tool)
-- [ ] On delivery: update `docs/agentic-aiops-platform/delivery-roadmap.md` (R6
+- [x] On delivery: update `docs/agentic-aiops-platform/delivery-roadmap.md` (R6
       section)
-- [ ] On delivery: update `docs/specs/README.md` (flip to `delivered`)
-- [ ] On delivery: `CHANGELOG.md` entry + release note
+- [x] On delivery: update `docs/specs/README.md` (flip to `delivered`)
+- [x] On delivery: `CHANGELOG.md` entry + release note
 
 ## Delivery Gate
 
-- [ ] All acceptance criteria in `spec.md` verified
-- [ ] Living state docs updated (see spec `Impact` section)
-- [ ] `CHANGELOG.md` entry added referencing SPEC-086
-- [ ] Spec index in `docs/specs/README.md` updated to `delivered`
-- [ ] Spec status set to `delivered` (target v0.68.0)
-- [ ] Root `make verify` green with the shipped diff
-- [ ] VERSION bump to 0.68.0 across the lockstep surfaces
+- [x] All acceptance criteria in `spec.md` verified
+- [x] Living state docs updated (see spec `Impact` section)
+- [x] `CHANGELOG.md` entry added referencing SPEC-086
+- [x] Spec index in `docs/specs/README.md` updated to `delivered`
+- [x] Spec status set to `delivered` (target v0.68.0)
+- [x] Root `make verify` green with the shipped diff
+- [x] VERSION bump to 0.68.0 across the lockstep surfaces
 - [ ] Commit/push (after the offered L3 deep review)
 - [ ] Deployment (separate gate)

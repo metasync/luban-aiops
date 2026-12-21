@@ -2,10 +2,11 @@
 
 ## Status
 
-- status: `approved`
+- status: `delivered`
 - owner: chi
 - created: 2026-12-18
 - approved: 2026-12-21
+- delivered: 2026-12-21 as v0.68.0
 - release slice: R6 external-system integration via MCP ingestion; target
   **v0.68.0**, pinned on approval
 - related ADRs: ADR-0007 (one gate per mutating flow), ADR-0010 (signed
@@ -321,6 +322,13 @@ unchanged and is what these amendments make achievable.
 
 ## Changelog
 
+- 2026-12-21: `approved → delivered` as **v0.68.0** — R-1..R-6 implemented
+  with the ratified A-1/A-2/A-3 amendments; tool-gateway 1105 passed,
+  agent-platform 2558 passed, kustomize render carries the launch tool +
+  both posture flags, root `make verify` exit 0 (incl. the 797-case SPEC-063
+  campaign); living docs, CHANGELOG, and release note updated; VERSION
+  bumped in lockstep. Commit `88855d80` (implementation); push and
+  deployment remain separate gates.
 - 2026-12-21: implementation amendment A-3 (livecheck write-tier
   reconciliation) ratified by the operator at grounding — the dev overlay
   merges `mutating-dev`, so the read-only livecheck assertions must admit the
