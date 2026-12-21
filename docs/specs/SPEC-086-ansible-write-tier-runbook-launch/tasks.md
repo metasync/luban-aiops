@@ -121,5 +121,25 @@ Task states: `[ ]` pending, `[x]` done. Keep tasks small and tied to requirement
 - [x] Spec status set to `delivered` (target v0.68.0)
 - [x] Root `make verify` green with the shipped diff
 - [x] VERSION bump to 0.68.0 across the lockstep surfaces
-- [ ] Commit/push (after the offered L3 deep review)
-- [ ] Deployment (separate gate)
+- [x] Commit/push (after the offered L3 deep review)
+- [x] Deployment (separate gate)
+
+## Delivery closure evidence (2026-12-21)
+
+- Release train pushed to `origin/main`: `88855d80` (implementation),
+  `5be61e2a` (docs delivery), `6b4e2dd6` (VERSION 0.68.0 lockstep); the
+  offered L3 deep review returned no findings before the push.
+- `make build` green at the coordinated tag `0.68.0-dev-k8s-6b4e2dd6`
+  (clean tree); `make deploy` applied dev-k8s and every platform service +
+  both ingestion mocks rolled out on that tag (verified from pod specs,
+  zero non-Running pods).
+- Post-deploy live check: `STRICT_LIVE=true ansible-mcp-check.sh` PASSED —
+  401 on unauthenticated callers; six read tools at `risk_level=read` plus
+  `ansible.launch_job_template` at `risk_level=write` under the mutating
+  gate; the still-denied workflow launch fails `TOOL_NOT_FOUND`; the launch
+  with no parameters fails `INVALID_PARAMETERS` (no launch dispatched);
+  all five live reads projected; the mock bearer never appears in any
+  tool-result body (`.s86-livecheck.log`).
+- Annotated tag `v0.68.0` on the release train's final commit `6b4e2dd6`;
+  this closure record is an untagged docs follow-up with its own pre-push
+  scan gate.
