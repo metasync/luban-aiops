@@ -216,10 +216,13 @@ Acceptance criteria:
 ## Impact
 
 - products touched: `products/tool-gateway` (ingestion binding — one new
-  `AdmittedTool` entry + `DENIED_SERVER_TOOLS` reduction; adapter code
-  unchanged), `products/agent-platform` (tests/fixtures only — no kernel
-  change), `shared/platform-ops` (`ansible-dev` mock extension: a
-  launch-recording `controller.job_templates_launch_create` tool)
+  `AdmittedTool` entry + `DENIED_SERVER_TOOLS` reduction; **adapter gains a
+  bounded nested-key projection** — see the 2026-12-21 implementation
+  amendment below), `products/agent-platform` (a **curated change-request
+  card formatter** for the launch tool + tests/fixtures — no kernel change;
+  see the amendment), `shared/platform-ops` (`ansible-dev` mock extension: a
+  launch-recording `controller.job_templates_launch_create` tool; the
+  `e2e/ansible-mcp-check.sh` livecheck reconciled to the write tier — A-3)
 - contracts touched: none (the tool schema is gateway-owned; no v2
   stream-contract change; no new audit event type — OQ-6 resolved)
 - identity / policy / audit / execution safety impact: one new write-tier
@@ -268,8 +271,64 @@ All seven resolved by operator direction 2026-12-21, exactly as recommended.
   audit event type.
 - **OQ-7 (target version):** Resolved — **v0.68.0**, pinned on approval.
 
+## Implementation Amendments
+
+Ratified by the operator 2026-12-21 at implementation grounding (the
+boundary study's "mostly binding config, no product change" premise met
+three delivered realities the draft did not account for). They are recorded
+here as corrections to the Impact claims above; the requirement substance (R-1
+bounded `extra_vars`, R-3 meaningful approval card, R-5 machinery proof) is
+unchanged and is what these amendments make achievable.
+
+- **A-1 (adapter nested-key projection).** The delivered adapter
+  (`mcp_adapter.py`) enforced declared keys only at the **top level**:
+  `map_arguments` forwarded a nested `extra_vars` object wholesale and
+  `validate_parameters` had no nested-object support, so an LLM-invented key
+  *inside* `extra_vars` would reach the server — violating R-1's "declared
+  keys only / invented `extra_vars` key dropped". Resolution (operator
+  ratified): a small, **server-agnostic** extension to `validate_parameters`
+  / `map_arguments` — an `object`-typed property that declares nested
+  `properties` gets recursive scalar validation + declared-keys-only
+  projection. Read-tier behavior is byte-identical (no existing binding
+  declares a nested object). This supersedes the "adapter code unchanged"
+  Impact claim; OQ-6's substance holds — **no launch→outcome logic** enters
+  the adapter (the contract still lives in the binding + agent).
+- **A-2 (curated approval-card formatter).** The delivered fail-closed
+  masking (SPEC-055 R-7, `secret_params.should_mask`) masks every parameter
+  of a tool absent from `KNOWN_SAFE_FIELDS`, so the generic card fallback
+  would render `job_template_id: ***`, `inventory: ***`, `extra_vars: ***` —
+  approval theatre that fails R-3's "meaningful approval decision".
+  Resolution (operator ratified): a curated `_cr_ansible_launch_job_template`
+  formatter in `hitl_confirmations.py` (mirroring `_cr_http_post`) names the
+  runbook + inventory verbatim and projects `extra_vars` shape-preserving
+  with secret-named keys masked. The raw `parameters` sibling still masks
+  `extra_vars` wholesale (inherited fail-closed) — that is the R-3 masking
+  proof. This supersedes the agent-platform "tests/fixtures only" Impact
+  claim; the **kernel is unchanged** (the formatter is a display projection
+  in the confirmation service, never a signing input).
+- **A-3 (livecheck write-tier reconciliation).** The dev-k8s overlay merges
+  **both** `mutating-dev` and `ansible-dev`, so after the R-1 promotion the
+  deployed dev gateway exposes the write tool — but the delivered
+  `shared/platform-ops/e2e/ansible-mcp-check.sh` asserts **exactly six**
+  read-tier `ansible.*` tools and that `ansible.launch_job_template` fails
+  closed with `TOOL_NOT_FOUND`. Left untouched it would fail on the next dev
+  deploy. Resolution (operator ratified): update the livecheck to assert the
+  six read tools **plus** `ansible.launch_job_template` at `risk_level=write`
+  in the enabled posture; the denied-verb negative switches to a still-denied
+  op (`ansible.launch_workflow_job_template`). The disabled-posture branch
+  stays byte-identical. This adds `shared/platform-ops/e2e` to the Impact
+  surfaces; no new infrastructure.
+
 ## Changelog
 
+- 2026-12-21: implementation amendment A-3 (livecheck write-tier
+  reconciliation) ratified by the operator at grounding — the dev overlay
+  merges `mutating-dev`, so the read-only livecheck assertions must admit the
+  promoted write tool; requirement substance unchanged.
+- 2026-12-21: implementation amendments A-1 (adapter bounded nested-key
+  projection) and A-2 (curated approval-card formatter) ratified by the
+  operator at grounding; Impact corrected accordingly; requirement substance
+  unchanged.
 - 2026-12-21: `draft → approved` — all seven OQs resolved by operator direction
   exactly as recommended; target v0.68.0 pinned; binding plan/tasks authored;
   implementation authorized to begin (commit/push, version bump, release, and

@@ -1,11 +1,15 @@
-"""SPEC-069 R-2 tests: the generic MCP-ingestion adapter + Ansible binding.
+"""SPEC-069 R-2 / SPEC-086 tests: the generic MCP-ingestion adapter + Ansible binding.
 
-Covers the invariants the pilot exists to prove: typed read-tier-only
-registration, server-agnostic mapping (one adapter class, many binding configs),
-server-advertised metadata treated as untrusted (never setting tier, never
-auto-admitting an unlisted tool), fail-closed transport/error mapping (no
-fabricated success), argument validation + arg projection, credential resolution
-through the SPEC-068 seam with no token leakage, and identity threading.
+Covers the invariants the pilot exists to prove: typed registration (six read
+tools plus the single SPEC-086 write-tier runbook launch, absent unless
+``allow_mutating``), server-agnostic mapping (one adapter class, many binding
+configs), server-advertised metadata treated as untrusted (never setting tier,
+never auto-admitting an unlisted tool), fail-closed transport/error mapping (no
+fabricated success), argument validation + arg projection (including the A-1
+bounded ``extra_vars`` nested-key projection), credential resolution through
+the SPEC-068 seam with no token leakage, and identity threading. SPEC-086 adds
+the launch→outcome contract (launch fact, never a verified success),
+reconciliation-by-query, and write-tier audit/policy proofs.
 
 No test contacts a live server: a fake session opener stands in for the MCP SDK
 transport, so CI makes no live external call (OQ-5).
@@ -141,6 +145,24 @@ def _ansible_names() -> set[str]:
     return {spec.name for spec in ANSIBLE_ADMITTED_TOOLS}
 
 
+def _ansible_read_names() -> set[str]:
+    return {spec.name for spec in ANSIBLE_ADMITTED_TOOLS if spec.risk_level == "read"}
+
+
+# SPEC-086 R-1: the single promoted write-tier launch (OQ-1).
+LAUNCH_TOOL = "ansible.launch_job_template"
+LAUNCH_SERVER_TOOL = "controller.job_templates_launch_create"
+_LAUNCH_PARAMS = {
+    "job_template_id": "10",
+    "inventory": "demo",
+    "extra_vars": {"target_host": "mock-host-01", "app_version": "1.2.3"},
+}
+
+
+def _launch_spec() -> AdmittedTool:
+    return next(s for s in ANSIBLE_ADMITTED_TOOLS if s.name == LAUNCH_TOOL)
+
+
 def _unlink(path: str) -> None:
     with suppress(FileNotFoundError):
         os.unlink(path)
@@ -178,14 +200,17 @@ _IDENTITY = IdentityContext(
 )
 
 
-def _invoke_captured(connector, tool_name, parameters, identity=_IDENTITY):
+def _invoke_captured(connector, tool_name, parameters, identity=_IDENTITY,
+                     allow_mutating=False):
     """Drive the real audit choke point (``gateway_service.invoke_tool``).
 
     Returns ``(response, audit_event, log_calls_str)`` with the durable-audit
     emitter and the structured logger captured, so R-4/R-5 assert on exactly what
     would be recorded. No live server: the connector carries a fake opener.
+    ``allow_mutating`` mirrors ``GATEWAY_MUTATING_TOOLS_ENABLED`` — the SPEC-086
+    write-tier proofs set it; every read-tier call stays byte-identical.
     """
-    registry = ToolRegistry()
+    registry = ToolRegistry(allow_mutating=allow_mutating)
     connector.register_tools(registry)
     request = _FakeRequest({"tool_name": tool_name, "parameters": parameters})
     reset_policy_state()
@@ -197,9 +222,11 @@ def _invoke_captured(connector, tool_name, parameters, identity=_IDENTITY):
 
 
 class RegistrationTests(unittest.TestCase):
-    """Typed registration, read-tier-only, and the deny-by-default allowlist."""
+    """Typed registration, the read-tier posture, and the deny-by-default allowlist."""
 
     def test_registers_six_read_tier_typed_tools(self) -> None:
+        # SPEC-086 R-1: the read-tier posture (no allow_mutating) renders
+        # byte-identical — the write tool is ABSENT, not merely denied.
         registry = ToolRegistry()
         _connector(ANSIBLE_ADMITTED_TOOLS).register_tools(registry)
         defs = registry.list_definitions()
@@ -208,8 +235,24 @@ class RegistrationTests(unittest.TestCase):
             self.assertEqual(d.risk_level, "read")
             self.assertEqual(d.category, "ansible")
             self.assertTrue(d.name.startswith("ansible."))
+        self.assertNotIn(LAUNCH_TOOL, {d.name for d in defs})
 
-    def test_admitted_set_matches_stage0(self) -> None:
+    def test_mutating_posture_admits_exactly_one_write_tool(self) -> None:
+        # SPEC-086 R-1/OQ-1: one promoted launch at write tier; the other two
+        # mutating ops stay structurally absent from the allowlist.
+        registry = ToolRegistry(allow_mutating=True)
+        _connector(ANSIBLE_ADMITTED_TOOLS).register_tools(registry)
+        defs = {d.name: d for d in registry.list_definitions()}
+        self.assertEqual(set(defs), _ansible_names())
+        write_defs = [d for d in defs.values() if d.risk_level != "read"]
+        self.assertEqual(len(write_defs), 1)
+        self.assertEqual(write_defs[0].name, LAUNCH_TOOL)
+        self.assertEqual(write_defs[0].risk_level, "write")
+        server_names = {spec.server_name for spec in ANSIBLE_ADMITTED_TOOLS}
+        self.assertIn(LAUNCH_SERVER_TOOL, server_names)
+        self.assertFalse(DENIED_SERVER_TOOLS & server_names)
+
+    def test_admitted_set_matches_stage0_plus_spec086_launch(self) -> None:
         self.assertEqual(
             _ansible_names(),
             {
@@ -219,17 +262,19 @@ class RegistrationTests(unittest.TestCase):
                 "ansible.get_job",
                 "ansible.get_job_stdout",
                 "ansible.get_environment_health",
+                LAUNCH_TOOL,
             },
         )
 
     def test_no_mutating_playbook_runbook_or_check_name_admitted(self) -> None:
         names = _ansible_names()
         server_names = {spec.server_name for spec in ANSIBLE_ADMITTED_TOOLS}
-        # The three mutating server tools are never mapped (R-2/R-3 deny).
+        # The still-denied mutating server tools are never mapped (R-2/R-3 deny).
         self.assertFalse(DENIED_SERVER_TOOLS & server_names)
-        # No playbook-run / runbook-execution / dry-run surface exists.
+        # SPEC-086: the single promoted launch is the ONLY mutating-verb name;
+        # every other admitted name stays free of mutating/dry-run tokens.
         for token in ("launch", "cancel", "update", "run", "playbook", "runbook", "check", "dry"):
-            for name in names:
+            for name in names - {LAUNCH_TOOL}:
                 self.assertNotIn(token, name.lower())
 
     def test_registration_is_config_driven_and_never_contacts_server(self) -> None:
@@ -294,7 +339,8 @@ class UntrustedMetadataTests(unittest.TestCase):
         names = {d.name for d in registry.list_definitions()}
         self.assertNotIn("job_launch", names)
         self.assertNotIn("ansible.job_launch", names)
-        self.assertEqual(names, _ansible_names())
+        # Read-tier posture: the allowlist's read set, nothing server-advertised.
+        self.assertEqual(names, _ansible_read_names())
 
     def test_tier_comes_from_config_not_server(self) -> None:
         # Even a server that would advertise a write tier cannot change the
@@ -313,7 +359,7 @@ class UntrustedMetadataTests(unittest.TestCase):
         self.assertIsNone(err)
         self.assertEqual(sorted(names), ["job_launch", "list_inventories"])
         # Discovery is diagnostic only; registration stays the allowlist.
-        registry = ToolRegistry()
+        registry = ToolRegistry(allow_mutating=True)
         connector.register_tools(registry)
         self.assertEqual({d.name for d in registry.list_definitions()}, _ansible_names())
 
@@ -531,7 +577,7 @@ class BindingFactoryTests(unittest.TestCase):
         )
         connector = build_ansible_mcp_connector(settings)
         self.assertEqual(connector.admitted, ANSIBLE_ADMITTED_TOOLS)
-        registry = ToolRegistry()
+        registry = ToolRegistry(allow_mutating=True)
         connector.register_tools(registry)
         self.assertEqual({d.name for d in registry.list_definitions()}, _ansible_names())
 
@@ -640,25 +686,265 @@ class FailClosedAuditTests(unittest.TestCase):
 
 
 class DryRunExclusionTests(unittest.TestCase):
-    """SPEC-069 R-5 / OQ-3: ``--check``/dry-run is never read tier. The admitted set
-    holds no operation whose safety depends on check mode; a dry-run preview is a
-    Layer-2 action-tier concern (a fact about a *plan*), never a read guarantee."""
+    """SPEC-069 R-5 / OQ-3 + SPEC-086 OQ-6: ``--check``/dry-run is never read tier
+    and no ``--check`` surface ships. The read set holds no operation whose
+    safety depends on check mode; the single SPEC-086 write entry is the named
+    launch — a real mutation behind HITL, never a dry-run preview (deferred)."""
 
     def test_no_admitted_operation_depends_on_check_mode(self) -> None:
         forbidden = ("check", "dry", "diff", "plan", "preview",
                      "launch", "cancel", "update", "run", "playbook",
                      "runbook", "mutate", "apply", "execute")
         for spec in ANSIBLE_ADMITTED_TOOLS:
-            self.assertEqual(spec.risk_level, "read")
             haystack = f"{spec.name} {spec.server_name}".lower()
+            if spec.name == LAUNCH_TOOL:
+                # The promoted launch is write tier, and its schema declares
+                # no check/dry-run knob (OQ-6: no --check surface ships).
+                self.assertEqual(spec.risk_level, "write")
+                schema_blob = json.dumps(spec.parameters_schema).lower()
+                for token in ("check", "dry", "diff", "preview"):
+                    self.assertNotIn(token, schema_blob)
+                continue
+            self.assertEqual(spec.risk_level, "read")
             for token in forbidden:
                 self.assertNotIn(
                     token, haystack,
                     f"{spec.name} admits a check-mode/mutating '{token}' operation",
                 )
-        # The three mutating server tools stay structurally absent from the allowlist.
+        # The still-denied mutating server tools stay structurally absent.
         server_names = {spec.server_name for spec in ANSIBLE_ADMITTED_TOOLS}
         self.assertFalse(DENIED_SERVER_TOOLS & server_names)
+
+
+class LaunchContractTests(unittest.TestCase):
+    """SPEC-086 R-1/R-2: bounded launch arguments and the launch→outcome contract.
+
+    The launch result is the *launch fact* (job id + initial status), never a
+    verified runbook success (OQ-2); the agent verifies the terminal outcome
+    through the existing read tools. The A-1 projection drops an invented key
+    at the top level AND inside ``extra_vars`` (OQ-3).
+    """
+
+    def _registry(self, server):
+        registry = ToolRegistry(allow_mutating=True)
+        _connector(ANSIBLE_ADMITTED_TOOLS, server=server).register_tools(registry)
+        return registry
+
+    def test_launch_returns_the_launch_fact_never_a_verified_success(self) -> None:
+        server = FakeServer(responses={
+            LAUNCH_SERVER_TOOL: FakeCallToolResult(
+                structured_content={"job_id": 2, "status": "pending"}),
+        })
+        result = _run(self._registry(server).invoke(LAUNCH_TOOL, dict(_LAUNCH_PARAMS), {}))
+        self.assertEqual(result.status, "success")  # the launch was ACCEPTED
+        self.assertEqual(result.data, {"job_id": 2, "status": "pending"})
+        self.assertNotEqual(result.data["status"], "successful")
+        self.assertEqual(result.evidence["risk_level"], "write")
+        self.assertEqual(server.calls[-1][0], LAUNCH_SERVER_TOOL)
+
+    def test_launch_description_states_poll_to_verify(self) -> None:
+        description = _launch_spec().description
+        self.assertIn("not a verified success", description)
+        self.assertIn("ansible.get_job", description)
+
+    def test_invented_keys_are_dropped_at_top_level_and_inside_extra_vars(self) -> None:
+        params = dict(_LAUNCH_PARAMS)
+        params["extra_vars"] = dict(_LAUNCH_PARAMS["extra_vars"])
+        params["extra_vars"]["bogus"] = "x"
+        params["--check"] = True
+        server = FakeServer()
+        _run(self._registry(server).invoke(LAUNCH_TOOL, params, {}))
+        self.assertEqual(server.calls[-1], (LAUNCH_SERVER_TOOL, {
+            "job_template_id": "10",
+            "inventory": "demo",
+            "extra_vars": {"target_host": "mock-host-01", "app_version": "1.2.3"},
+        }))
+
+    def test_wrong_typed_extra_vars_value_is_invalid_and_not_dispatched(self) -> None:
+        params = dict(_LAUNCH_PARAMS)
+        params["extra_vars"] = {"target_host": 123}
+        server = FakeServer()
+        result = _run(self._registry(server).invoke(LAUNCH_TOOL, params, {}))
+        self.assertEqual(result.status, "error")
+        self.assertEqual(result.error["code"], "INVALID_PARAMETERS")
+        self.assertIn("extra_vars.target_host", result.error["message"])
+        self.assertEqual(server.calls, [])
+
+    def test_missing_required_launch_param_is_invalid_and_not_dispatched(self) -> None:
+        server = FakeServer()
+        result = _run(self._registry(server).invoke(
+            LAUNCH_TOOL, {"job_template_id": "10"}, {}))
+        self.assertEqual(result.error["code"], "INVALID_PARAMETERS")
+        self.assertEqual(server.calls, [])
+
+    def test_schema_declares_no_model_authorable_idempotency_key(self) -> None:
+        # OQ-4: the single-flight key derives from the durable claim / approval
+        # id (the inherited SPEC-038/063 worker property), never from
+        # model-authored arguments — the schema declares only the launch keys,
+        # so an invented claim/approval/idempotency argument is dropped.
+        props = _launch_spec().parameters_schema["properties"]
+        self.assertEqual(set(props), {"job_template_id", "inventory", "extra_vars"})
+        self.assertEqual(set(props["extra_vars"]["properties"]),
+                         {"target_host", "app_version"})
+        params = dict(_LAUNCH_PARAMS)
+        params["approval_id"] = "model-made-up"
+        params["idempotency_key"] = "model-made-up"
+        server = FakeServer()
+        _run(self._registry(server).invoke(LAUNCH_TOOL, params, {}))
+        self.assertEqual(set(server.calls[-1][1]),
+                         {"job_template_id", "inventory", "extra_vars"})
+
+    def test_outcome_verification_passes_terminal_facts_through(self) -> None:
+        # Success, failure, and still-running each surface as the server's own
+        # fact — the read succeeds, the job status is never fabricated.
+        for job_status in ("successful", "failed", "pending"):
+            with self.subTest(job_status=job_status):
+                server = FakeServer(responses={
+                    "controller.jobs_read": FakeCallToolResult(
+                        structured_content={"job_id": "2", "status": job_status}),
+                })
+                result = _run(self._registry(server).invoke(
+                    "ansible.get_job", {"job_id": "2"}, {}))
+                self.assertEqual(result.status, "success")
+                self.assertEqual(result.data["status"], job_status)
+
+    def test_failed_job_stdout_is_surfaced(self) -> None:
+        server = FakeServer(responses={
+            "controller.jobs_stdout_retrieve": FakeCallToolResult(
+                content=[FakeTextContent("fatal: mock-host-01: deploy failed")]),
+        })
+        result = _run(self._registry(server).invoke(
+            "ansible.get_job_stdout", {"job_id": "2"}, {}))
+        self.assertEqual(result.status, "success")
+        self.assertIn("deploy failed", result.data["text"])
+
+    def test_server_reported_launch_error_is_not_a_success(self) -> None:
+        server = FakeServer(responses={
+            LAUNCH_SERVER_TOOL: FakeCallToolResult(
+                content=[FakeTextContent("template not found")], is_error=True),
+        })
+        result = _run(self._registry(server).invoke(LAUNCH_TOOL, dict(_LAUNCH_PARAMS), {}))
+        self.assertEqual(result.status, "error")
+        self.assertEqual(result.error["code"], "MCP_TOOL_ERROR")
+
+
+class ReconciliationTests(unittest.TestCase):
+    """SPEC-086 R-2/R-4: a timed-out launch reconciles by job-state query, never
+    re-fires. At-most-one-dispatch per approved card is the inherited durable
+    claim / worker property (SPEC-038/063 — proven by the agent-platform
+    run-guard and execution-invocation suites); the gateway-side contract
+    proven here is that reconciliation is a READ, leaving one launch record."""
+
+    def _server(self):
+        return FakeServer(responses={
+            LAUNCH_SERVER_TOOL: TimeoutError("launch timed out"),
+            "controller.jobs_read": FakeCallToolResult(
+                structured_content={"job_id": "2", "status": "successful"}),
+        })
+
+    def test_timed_out_launch_reconciles_by_query_with_one_launch_record(self) -> None:
+        server = self._server()
+        registry = ToolRegistry(allow_mutating=True)
+        _connector(ANSIBLE_ADMITTED_TOOLS, server=server).register_tools(registry)
+        first = _run(registry.invoke(LAUNCH_TOOL, dict(_LAUNCH_PARAMS), {}))
+        self.assertEqual(first.status, "error")
+        self.assertEqual(first.error["code"], "MCP_TRANSPORT_ERROR")
+        # The retry path is a job-state QUERY (OQ-4), not a second launch.
+        second = _run(registry.invoke("ansible.get_job", {"job_id": "2"}, {}))
+        self.assertEqual(second.status, "success")
+        self.assertEqual(second.data["status"], "successful")
+        launches = [c for c in server.calls if c[0] == LAUNCH_SERVER_TOOL]
+        self.assertEqual(len(launches), 1)
+        self.assertEqual(server.calls[-1][0], "controller.jobs_read")
+
+    def test_reconciliation_audit_shows_the_query_not_a_second_dispatch(self) -> None:
+        server = self._server()
+        connector = _connector(ANSIBLE_ADMITTED_TOOLS, server=server)
+        response1, event1, _log1 = _invoke_captured(
+            connector, LAUNCH_TOOL, dict(_LAUNCH_PARAMS), allow_mutating=True)
+        self.assertEqual(json.loads(response1.body)["status"], "error")
+        self.assertEqual(event1["details"]["tool_name"], LAUNCH_TOOL)
+        self.assertEqual(event1["details"]["failure_class"], "target_unavailable")
+        response2, event2, _log2 = _invoke_captured(
+            connector, "ansible.get_job", {"job_id": "2"}, allow_mutating=True)
+        self.assertEqual(response2.status_code, 200)
+        self.assertEqual(event2["event_type"], "tool_invoked")
+        self.assertEqual(event2["details"]["tool_name"], "ansible.get_job")
+        self.assertEqual(event2["outcome"], "success")
+        launches = [c for c in server.calls if c[0] == LAUNCH_SERVER_TOOL]
+        self.assertEqual(len(launches), 1)
+
+
+class WriteTierAuditPolicyTests(unittest.TestCase):
+    """SPEC-086 R-6: the launch audit rides the existing write-tier family
+    (five-field attribution + dev ``acting_service`` mode), and the inherited
+    ``tools:mutate`` gate denies every role without the grant before dispatch."""
+
+    def _pending_server(self):
+        return FakeServer(responses={
+            LAUNCH_SERVER_TOOL: FakeCallToolResult(
+                structured_content={"job_id": 2, "status": "pending"}),
+        })
+
+    def test_launch_audit_carries_five_fields_and_acting_service_mode(self) -> None:
+        response, event, _log = _invoke_captured(
+            _connector(ANSIBLE_ADMITTED_TOOLS, server=self._pending_server()),
+            LAUNCH_TOOL, dict(_LAUNCH_PARAMS), allow_mutating=True,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(event["event_type"], "tool_invoked")
+        self.assertEqual(event["subject"], "user-carol")
+        self.assertEqual(event["username"], "carol.ops")
+        self.assertEqual(event["actor"], "agent-platform")
+        self.assertNotEqual(event["subject"], event["actor"])
+        self.assertEqual(event["roles"], ["operator"])
+        details = event["details"]
+        self.assertEqual(details["target_system"], "ansible")
+        self.assertEqual(details["tool_name"], LAUNCH_TOOL)
+        self.assertEqual(details["risk_level"], "write")
+        self.assertEqual(event["outcome"], "success")
+        # OQ-5: the dev write addresses the mock as the acting service — the
+        # audit names the mode, never implying target-side per-user RBAC.
+        self.assertEqual(details["target_identity_mode"], "acting_service")
+
+    def test_non_granted_roles_are_denied_before_dispatch(self) -> None:
+        for role in ("developer", "read-only-observer", "auditor"):
+            with self.subTest(role=role):
+                identity = IdentityContext(
+                    subject="user-x", username="x.ops", roles=[role],
+                    actor="agent-platform",
+                )
+                server = self._pending_server()
+                response, event, _log = _invoke_captured(
+                    _connector(ANSIBLE_ADMITTED_TOOLS, server=server),
+                    LAUNCH_TOOL, dict(_LAUNCH_PARAMS), identity=identity,
+                    allow_mutating=True,
+                )
+                self.assertEqual(response.status_code, 403)
+                self.assertEqual(event["event_type"], "policy_decision")
+                self.assertEqual(event["outcome"], "deny")
+                self.assertEqual(server.calls, [])
+                if role in ("developer", "read-only-observer"):
+                    # tools:invoke passes; the write tier's tools:mutate gate
+                    # is the refusal (SPEC-021 R-1 risk-tier gating).
+                    self.assertEqual(event["details"]["action"], "tools:mutate")
+                    self.assertEqual(event["details"]["risk_level"], "write")
+
+    def test_no_secret_bearing_extra_vars_value_reaches_audit_or_logs(self) -> None:
+        secret = "SUPERSECRET-HOST-9"
+        params = dict(_LAUNCH_PARAMS)
+        params["extra_vars"] = {"target_host": secret, "app_version": "1.2.3"}
+        server = self._pending_server()
+        response, event, log_str = _invoke_captured(
+            _connector(ANSIBLE_ADMITTED_TOOLS, server=server),
+            LAUNCH_TOOL, params, allow_mutating=True,
+        )
+        self.assertEqual(response.status_code, 200)
+        # The gateway audit records no raw parameters; the secret-bearing
+        # value never appears in the durable event or the structured log.
+        self.assertNotIn(secret, json.dumps(event) + log_str)
+        # The dispatch truly ran with the declared key forwarded.
+        self.assertEqual(server.calls[-1][1]["extra_vars"]["target_host"], secret)
 
 
 if __name__ == "__main__":

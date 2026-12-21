@@ -484,6 +484,48 @@ def _cr_http_post(parameters: dict, display_hint: str | None) -> dict:
     return projection
 
 
+def _cr_ansible_launch_job_template(parameters: dict, display_hint: str | None) -> dict:
+    """The ``ansible.launch_job_template`` change-request card (SPEC-086 A-2).
+
+    The generic fail-closed fallback would render ``job_template_id: ***`` /
+    ``inventory: ***`` / ``extra_vars: ***`` — approval theatre for the one
+    decision that matters: WHICH runbook runs against WHICH inventory with
+    WHICH variables. This names the runbook + inventory verbatim and projects
+    the bounded ``extra_vars`` shape-preserving with secret-named keys masked
+    (``_mask_secret_keys``). The raw ``parameters`` sibling still masks
+    ``extra_vars`` wholesale via the inherited fail-closed redaction, so a
+    secret-bearing value never reaches the frame or the durable record in
+    plaintext; this projection is display-only, never a signing input.
+    """
+    job_template_id = _display_value(parameters.get("job_template_id", ""))
+    inventory = _display_value(parameters.get("inventory", ""))
+    fields: list[dict] = [
+        _cr_field("job_template_id", job_template_id),
+        _cr_field("inventory", inventory),
+    ]
+    extra_vars = parameters.get("extra_vars")
+    key_names: list[str] = []
+    if isinstance(extra_vars, dict):
+        masked_vars = _mask_secret_keys(extra_vars)
+        for key in extra_vars:
+            name = str(key)
+            key_names.append(name)
+            fields.append(
+                _cr_field(
+                    f"extra_vars.{name}",
+                    masked_vars.get(key) if isinstance(masked_vars, dict) else "",
+                    masked=is_secret_param(name),
+                )
+            )
+    summary = (
+        f'Launch runbook job template "{job_template_id}" '
+        f'against inventory "{inventory}"'
+    )
+    if key_names:
+        summary += " — extra_vars: " + ", ".join(key_names)
+    return {"summary": summary, "fields": fields}
+
+
 # Curated formatters keyed by canonical dotted gateway tool name: the
 # demo-critical mutating tools (R-3). Every other tool takes the generic
 # fallback below.
@@ -498,6 +540,7 @@ _CHANGE_REQUEST_FORMATTERS = {
     "web.fill_credential": _cr_web_fill_credential,
     "http.post": _cr_http_post,
     "secrets.deliver": _cr_secrets_deliver,
+    "ansible.launch_job_template": _cr_ansible_launch_job_template,
 }
 
 

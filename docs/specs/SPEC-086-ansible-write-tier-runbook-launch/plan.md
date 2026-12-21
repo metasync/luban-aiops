@@ -24,15 +24,23 @@ connector HITL code**. The net-new work is:
 4. **Tests + policy scenario** — prove the write tool parks, denies for
    ungranted roles, launches exactly once, and verifies outcome via reads.
 
-The adapter (`mcp_adapter.py`) is **unchanged** — OQ-6 resolved: the
-launch→outcome contract lives in the binding (tool description + result
-semantics) and the agent (polling read tools), not in adapter or kernel code.
+The adapter (`mcp_adapter.py`) gains **one bounded, server-agnostic
+extension** (amendment A-1, ratified 2026-12-21): nested-object declared-key
+validation + projection, so a bounded `extra_vars` object forwards only its
+declared keys. **No launch→outcome logic** enters the adapter — OQ-6 holds:
+that contract lives in the binding (tool description + result semantics) and
+the agent (polling read tools). The agent-platform confirmation service gains
+a **curated card formatter** (amendment A-2, ratified 2026-12-21) so the
+approval card names the runbook/inventory/`extra_vars`; the kernel is
+unchanged.
 
 ## Design Per Requirement
 
 ### R-1: Binding promotion (blast-radius scoping)
 
-- **Affected files:** `products/tool-gateway/src/tool_gateway/ingestion/ansible_binding.py`
+- **Affected files:** `products/tool-gateway/src/tool_gateway/ingestion/ansible_binding.py`,
+  `products/tool-gateway/src/tool_gateway/ingestion/mcp_adapter.py` (A-1
+  nested-key projection)
 - **Chosen approach:** Add one `AdmittedTool` entry to `ANSIBLE_ADMITTED_TOOLS`:
   - `server_name="controller.job_templates_launch_create"`
   - `name="ansible.launch_job_template"`
@@ -40,10 +48,12 @@ semantics) and the agent (polling read tools), not in adapter or kernel code.
   - `category=CATEGORY`
   - `parameters_schema`: gateway-owned, declaring `job_template_id` (string,
     required), `inventory` (string, required), `extra_vars` (object, optional,
-    with a fixed declared key set — e.g. `target_host`, `app_version`; the
-    exact keys are pinned at implementation against the mock's job templates).
-    `map_arguments` forwards only these keys, so an LLM-invented argument can
-    never reach the server.
+    with a fixed declared key set pinned at implementation: `target_host`
+    (string) and `app_version` (string) — the deploy-runbook variables the
+    mock's `Deploy App` template consumes). The schema declares nested
+    `properties` for `extra_vars`; the A-1 adapter extension validates and
+    projects nested declared keys only, so an LLM-invented argument — at the
+    top level **or inside `extra_vars`** — can never reach the server.
   - `description`: explicitly states "Launches a runbook job template. Returns
     a job id and initial status (pending) — **not** a verified success. Poll
     `ansible.get_job` to confirm the terminal outcome."
@@ -83,15 +93,22 @@ semantics) and the agent (polling read tools), not in adapter or kernel code.
 
 ### R-3: Confirmation-card payload
 
-- **Affected files:** inherited HITL card (no product change);
-  `products/tool-gateway/tests/test_ansible_mcp_ingestion.py` (card payload
-  assertion)
+- **Affected files:** `products/agent-platform/src/agent_service/services/hitl_confirmations.py`
+  (A-2 curated formatter `_cr_ansible_launch_job_template` + registration in
+  `_CHANGE_REQUEST_FORMATTERS`); agent-platform confirmation/card tests (card
+  payload + masking assertions)
 - **Chosen approach:** The inherited `GatewayPermissionMiddleware` parks the
-  write-tier call as `PermissionBehavior.ASK` → `RequireUserConfirmEvent`. The
-  card's rendered payload carries the tool name, the validated parameters
-  (`job_template_id`, `inventory`, `extra_vars`), and the risk tier. Kernel-side
-  secret masking applies to `extra_vars` values (inherited). No card code
-  change.
+  write-tier call as `PermissionBehavior.ASK` → `RequireUserConfirmEvent`.
+  Because the delivered fail-closed masking (SPEC-055 R-7) masks every
+  parameter of an uncurated tool, a curated formatter (mirroring
+  `_cr_http_post`) is required for a meaningful card: summary names the
+  runbook + inventory; fields render `job_template_id`/`inventory` verbatim
+  and `extra_vars` shape-preserving with secret-named keys masked
+  (`_mask_secret_keys`). The raw `parameters` sibling still masks `extra_vars`
+  wholesale via the inherited `redact_parameters` (fail-closed) — a
+  secret-bearing value under any `extra_vars` key cannot reach the frame or
+  the durable record in plaintext; that is the masking proof. The formatter
+  is a display projection, never a signing input (`args_digest` unchanged).
 - **Dry-run preview:** Deferred (OQ-6). No `--check` surface ships.
 - **Alternatives considered:** Shipping dry-run preview in this slice
   (rejected — adds `--check` mode + non-checkable-module complexity not needed
@@ -118,7 +135,11 @@ semantics) and the agent (polling read tools), not in adapter or kernel code.
 - **Affected files:** `shared/platform-ops/gitops/runtime-profiles/ansible-dev/mock_ansible_mcp_server.py`
   (launch tool), `shared/platform-ops/gitops/runtime-profiles/ansible-dev/ansible.env`
   (machinery-proof-only comment), `ansible_binding.py` (machinery-proof-only
-  comment on the write entry)
+  comment on the write entry), `shared/platform-ops/e2e/ansible-mcp-check.sh`
+  (A-3: write-tier reconciliation — the dev overlay merges `mutating-dev`, so
+  the enabled-posture assertions admit the write tool; the denied-verb
+  negative switches to `ansible.launch_workflow_job_template`; the
+  disabled-posture branch stays byte-identical)
 - **Chosen approach:** Extend the existing mock with a
   `controller.job_templates_launch_create` tool. The `ansible-dev` and
   `mutating-dev` profiles are already merged into dev-k8s. The dev write runs

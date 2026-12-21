@@ -1,7 +1,8 @@
-"""Ansible read-only MCP binding (SPEC-069 R-2/R-6).
+"""Ansible MCP binding — read discovery + one write-tier runbook launch
+(SPEC-069 R-2/R-6; SPEC-086 R-1).
 
 This is the **configuration** the generic adapter consumes for the Ansible
-target — the admitted read-only tool allowlist, each tool's canonical name, its
+target — the admitted tool allowlist, each tool's canonical name, its
 gateway-owned JSON-Schema argument shape, and its tier. None of it comes from
 the server: the gateway owns admission and tier, and a server-advertised hint is
 never trusted.
@@ -19,12 +20,13 @@ and pins ``mcp>=1.0.0`` against this gateway's ``mcp==2.3.0``.
 is the recorded open-source AWX alternative — bound by swapping these
 ``server_name``/``argument_map`` values as config, never an adapter-code change.
 
-AAP's **mutating** operations (``controller.job_templates_launch_create``,
-``controller.workflow_job_templates_launch_create``, ``controller.projects_update``)
-are **never** admitted at any tier — they are absent from
-:data:`ANSIBLE_ADMITTED_TOOLS`, so the allowlist denies them (R-2/R-3). No
-playbook-run/runbook-execution name and no ``--check``/dry-run operation is
-admitted (OQ-2/OQ-3). Several server *read* tools are deliberately not admitted
+AAP's mutating operations are admitted **one at a time on a named need**
+(SPEC-086 OQ-1): ``controller.job_templates_launch_create`` is the single
+promoted write-tier launch (below); ``controller.workflow_job_templates_launch_create``
+and ``controller.projects_update`` stay **never admitted at any tier** — they
+are absent from :data:`ANSIBLE_ADMITTED_TOOLS`, so the allowlist denies them
+(R-2/R-3). No ``--check``/dry-run operation is admitted (SPEC-086 OQ-6:
+deferred). Several server *read* tools are deliberately not admitted
 — no use case yet; admit later only on a named need.
 
 One honest gap: no host ``gather_facts``/facts tool is admitted, so live fact
@@ -54,10 +56,11 @@ if TYPE_CHECKING:
 CATEGORY = "ansible"
 SOURCE_SYSTEM = "ansible"
 
-# Server tools that MUTATE — never admitted at any tier (absent from the
-# allowlist below). Tests assert no canonical tool maps to one of these.
+# Server tools that MUTATE and stay never admitted at any tier (absent from
+# the allowlist below). Tests assert no canonical tool maps to one of these.
+# SPEC-086 R-1: ``controller.job_templates_launch_create`` was promoted out of
+# this set — the single named-need write-tier launch (OQ-1).
 DENIED_SERVER_TOOLS = frozenset({
-    "controller.job_templates_launch_create",
     "controller.workflow_job_templates_launch_create",
     "controller.projects_update",
 })
@@ -85,8 +88,9 @@ _NAME_FILTER_SCHEMA: dict = {
     },
 }
 
-# The admitted read-only discovery set (Stage-0 item 2), one typed tool per
-# named capability. Every entry is ``risk_level="read"`` — the gateway owns the
+# The admitted discovery set (Stage-0 item 2), one typed tool per named
+# capability. The six read entries are ``risk_level="read"``; the single
+# SPEC-086 write entry below is ``risk_level="write"`` — the gateway owns the
 # tier; a server-advertised hint can never change it.
 ANSIBLE_ADMITTED_TOOLS: tuple[AdmittedTool, ...] = (
     AdmittedTool(
@@ -173,6 +177,59 @@ ANSIBLE_ADMITTED_TOOLS: tuple[AdmittedTool, ...] = (
         category=CATEGORY,
         parameters_schema={"type": "object", "properties": {}},
     ),
+    # SPEC-086 R-1: the single promoted write-tier runbook launch (OQ-1).
+    # MACHINERY PROOF ONLY — never a production posture: the dev write runs
+    # against the ansible-dev mock under ``acting_service`` behind the
+    # ``mutating-dev`` gate; the production user-delegated write path stays
+    # gated on SPEC-070/DI-070 (OQ-5). The registry refuses this entry unless
+    # ``allow_mutating`` is set, so the read-tier posture renders it absent.
+    # The schema is gateway-owned and fixed at config time (OQ-3): declared
+    # keys only, with a bounded ``extra_vars`` key set the A-1 adapter
+    # projection enforces — an invented key at either level never reaches the
+    # server. The description carries the launch→outcome contract (OQ-2/OQ-6):
+    # the result is the launch fact, never a verified runbook success.
+    AdmittedTool(
+        server_name="controller.job_templates_launch_create",
+        name="ansible.launch_job_template",
+        description=(
+            "Launches a runbook job template. Returns a job id and initial "
+            "status (pending) — not a verified success. Poll ansible.get_job "
+            "to confirm the terminal outcome."
+        ),
+        risk_level="write",
+        category=CATEGORY,
+        parameters_schema={
+            "type": "object",
+            "required": ["job_template_id", "inventory"],
+            "properties": {
+                "job_template_id": {
+                    "type": "string",
+                    "description": "Job template (runbook) ID to launch.",
+                },
+                "inventory": {
+                    "type": "string",
+                    "description": "Inventory name or ID the runbook targets.",
+                },
+                "extra_vars": {
+                    "type": "object",
+                    "description": (
+                        "Bounded runbook variables. Only the declared keys "
+                        "are forwarded; any other key is dropped."
+                    ),
+                    "properties": {
+                        "target_host": {
+                            "type": "string",
+                            "description": "Managed host the runbook targets.",
+                        },
+                        "app_version": {
+                            "type": "string",
+                            "description": "Application version to deploy.",
+                        },
+                    },
+                },
+            },
+        },
+    ),
 )
 
 
@@ -181,7 +238,7 @@ def build_ansible_mcp_connector(
     *,
     delegated_client: object | None = None,
 ) -> McpIngestionConnector:
-    """Construct the generic adapter bound to the Ansible read-only config.
+    """Construct the generic adapter bound to the Ansible config above.
 
     The endpoint, transport, timeout, and optional credential set are operator
     configuration (never model-selected); the admitted-tool allowlist and tiers

@@ -52,3 +52,58 @@ class ScenarioHarnessSelfTests(unittest.TestCase):
             self.assertIn("FAIL:", result.stdout)
         finally:
             fixture_path.unlink()
+
+
+class Spec086WriteTierScenarioTests(unittest.TestCase):
+    """SPEC-086 R-6: the promoted ``ansible.launch_job_template`` inherits the
+    action-level ``tools:mutate`` scenarios (scenarios are role x action, not
+    per-tool). Pin the entries the new write tool rides on THIS engine: the
+    granted trio allows (require_approval rules are skipped at load, SPEC-030
+    R-2 — the tier_2 park lives on the platform-gateway confirm path), and
+    every role without the grant stays denied."""
+
+    def setUp(self) -> None:
+        scenarios = yaml.safe_load(
+            (CONTRACTS_DIR / "policies" / "policy-scenarios.yaml").read_text()
+        )
+        self.tools = scenarios["tools"]
+
+    def _mutate_entries(self):
+        return [
+            entry for entry in self.tools
+            if entry.get("action") == "tools:mutate"
+            or "tools:mutate" in (entry.get("actions") or [])
+        ]
+
+    def test_granted_trio_allows_on_the_tools_engine(self) -> None:
+        entries = [
+            e for e in self._mutate_entries()
+            if set(e.get("roles") or []) == {"platform-admin", "approver", "operator"}
+            and not e.get("agent_role")
+        ]
+        self.assertTrue(entries)
+        self.assertTrue(all(e["expect"] == "allow" for e in entries))
+
+    def test_every_ungranted_role_stays_denied(self) -> None:
+        entries = self._mutate_entries()
+        for role in ("developer", "read-only-observer", "auditor"):
+            matching = [
+                e for e in entries
+                if role in (e.get("roles") or [e.get("role")])
+                and not e.get("agent_role")
+            ]
+            self.assertTrue(matching, f"no tools:mutate denial scenario for {role}")
+            self.assertTrue(
+                all(e["expect"] == "deny" for e in matching),
+                f"{role} tools:mutate scenario is not deny",
+            )
+
+    def test_diagnostician_agent_role_cannot_mutate(self) -> None:
+        # The orchestration-path deny the new tool inherits: a diagnostician
+        # read posture never reaches the write tier.
+        entries = [
+            e for e in self._mutate_entries()
+            if e.get("role") == "operator" and e.get("agent_role") == "diagnostician"
+        ]
+        self.assertTrue(entries)
+        self.assertTrue(all(e["expect"] == "deny" for e in entries))

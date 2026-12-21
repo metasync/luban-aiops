@@ -827,6 +827,151 @@ def test_redact_pending_calls_leaves_flow_and_legacy_payloads_raw() -> None:
         }
 
 
+# --- SPEC-086 R-3 / A-2: the ansible.launch_job_template approval card ---
+
+
+ANSIBLE_LAUNCH_TOOL_CALL = ToolCallBlock(
+    id="call-ansible-launch",
+    name="ansible_launch_job_template",
+    input=(
+        '{"job_template_id": "10", "inventory": "demo", '
+        '"extra_vars": {"target_host": "mock-host-01", "app_version": "1.2.3"}}'
+    ),
+)
+
+
+def test_change_request_ansible_launch_names_runbook_inventory_and_extra_vars() -> None:
+    """SPEC-086 R-3: the card carries enough for a meaningful approval decision
+    — the runbook, the target inventory, and every declared extra_vars
+    key/value the dispatch will carry. The generic fail-closed fallback would
+    mask all three to ``***`` (approval theatre); the curated formatter names
+    them verbatim."""
+    cr = build_change_request(
+        "ansible.launch_job_template",
+        {
+            "job_template_id": "10",
+            "inventory": "demo",
+            "extra_vars": {"target_host": "mock-host-01", "app_version": "1.2.3"},
+        },
+    )
+    assert cr["summary"] == (
+        'Launch runbook job template "10" against inventory "demo" '
+        "— extra_vars: target_host, app_version"
+    )
+    assert cr["fields"] == [
+        {"label": "job_template_id", "value": "10", "masked": False},
+        {"label": "inventory", "value": "demo", "masked": False},
+        {"label": "extra_vars.target_host", "value": "mock-host-01", "masked": False},
+        {"label": "extra_vars.app_version", "value": "1.2.3", "masked": False},
+    ]
+
+
+def test_change_request_ansible_launch_masks_a_secret_named_extra_vars_key() -> None:
+    """A secret-named extra_vars key keeps its label and masks its value, so
+    the approver sees a secret is involved without seeing it (A-2)."""
+    cr = build_change_request(
+        "ansible.launch_job_template",
+        {
+            "job_template_id": "10",
+            "inventory": "demo",
+            "extra_vars": {"target_host": "mock-host-01", "api_token": "hunter2"},
+        },
+    )
+    by_label = {f["label"]: f for f in cr["fields"]}
+    assert by_label["extra_vars.api_token"] == {
+        "label": "extra_vars.api_token", "value": "***", "masked": True,
+    }
+    assert by_label["extra_vars.target_host"]["value"] == "mock-host-01"
+    assert "hunter2" not in json.dumps(cr)
+
+
+def test_ansible_launch_raw_parameters_mask_everything_fail_closed() -> None:
+    """The R-3 masking proof: the tool is absent from KNOWN_SAFE_FIELDS, so the
+    raw ``parameters`` sibling masks EVERY key wholesale (fail-closed,
+    SPEC-055 R-7) — a secret-bearing value under any extra_vars key can never
+    reach the confirmation frame or the durable record in plaintext, even
+    though the curated projection names the non-secret values."""
+    raw = {
+        "job_template_id": "10",
+        "inventory": "demo",
+        "extra_vars": {"target_host": "mock-host-01", "api_token": "hunter2"},
+    }
+    redacted = redact_parameters("ansible.launch_job_template", raw)
+    assert redacted == {
+        "job_template_id": "***", "inventory": "***", "extra_vars": "***",
+    }
+    assert "hunter2" not in json.dumps(redacted)
+
+
+def test_ansible_launch_projection_never_mutates_the_signing_input() -> None:
+    """The projection and the raw-parameter redaction are display-only: neither
+    mutates ``parameters``, so the signed args_digest stays byte-identical
+    (the A-2 formatter is never a signing input)."""
+    raw = {
+        "job_template_id": "10",
+        "inventory": "demo",
+        "extra_vars": {"target_host": "mock-host-01", "app_version": "1.2.3"},
+    }
+    before = canonical_digest(raw)
+    build_change_request("ansible.launch_job_template", raw)
+    redact_parameters("ansible.launch_job_template", raw)
+    assert canonical_digest(raw) == before
+
+
+def test_pending_calls_payload_renders_the_ansible_launch_card_for_action_kind() -> None:
+    """End to end: a parked launch renders the curated projection as a SIBLING
+    of the raw parameters, and the signed digest binds the raw arguments."""
+    registry = ConfirmationRegistry()
+    pending = registry.register(
+        "s1", "alice", "r1", [ANSIBLE_LAUNCH_TOOL_CALL], timeout=600,
+        gateway_names={"ansible_launch_job_template": "ansible.launch_job_template"},
+        approval_kind="action",
+    )
+    entry = pending.pending_calls_payload()[0]
+    assert entry["tool_name"] == "ansible.launch_job_template"
+    assert entry["change_request"]["summary"] == (
+        'Launch runbook job template "10" against inventory "demo" '
+        "— extra_vars: target_host, app_version"
+    )
+    assert "change_request" not in entry["parameters"]
+    assert canonical_digest(entry["parameters"]) == canonical_digest(
+        {
+            "job_template_id": "10",
+            "inventory": "demo",
+            "extra_vars": {"target_host": "mock-host-01", "app_version": "1.2.3"},
+        }
+    )
+
+
+def test_redact_pending_calls_masks_the_launch_extra_vars_wholesale() -> None:
+    """The display/persistence copy masks extra_vars wholesale in place; a
+    freshly re-read payload (the copy resume digests) stays raw — the R-7c
+    invariant at unit scope for the new tool."""
+    registry = ConfirmationRegistry()
+    pending = registry.register(
+        "s1", "alice", "r1", [ANSIBLE_LAUNCH_TOOL_CALL], 600,
+        gateway_names={"ansible_launch_job_template": "ansible.launch_job_template"},
+        approval_kind="action",
+    )
+    payload = pending.pending_calls_payload()
+    returned = redact_pending_calls(pending, payload)
+    assert returned is payload
+    assert payload[0]["parameters"] == {
+        "job_template_id": "***", "inventory": "***", "extra_vars": "***",
+    }
+    assert pending.pending_calls_payload()[0]["parameters"]["extra_vars"] == {
+        "target_host": "mock-host-01", "app_version": "1.2.3",
+    }
+
+
+def test_curated_effect_sentence_for_the_ansible_launch() -> None:
+    """The card message sources the curated effect sentence for the launch."""
+    assert curated_effect_sentence(
+        "ansible.launch_job_template",
+        {"job_template_id": "10", "inventory": "demo"},
+    ) == 'Launch runbook job template "10" against inventory "demo"'
+
+
 # --- Kernel: park on RequireUserConfirmEvent ---
 
 

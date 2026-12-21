@@ -7,85 +7,100 @@ Task states: `[ ]` pending, `[x]` done. Keep tasks small and tied to requirement
 
 ## R-1: Binding promotion (blast-radius scoping)
 
-- [ ] Add `AdmittedTool(server_name="controller.job_templates_launch_create",
+- [x] Add `AdmittedTool(server_name="controller.job_templates_launch_create",
       name="ansible.launch_job_template", risk_level="write", ...)` to
       `ANSIBLE_ADMITTED_TOOLS` in `ansible_binding.py`
       (`products/tool-gateway/src/tool_gateway/ingestion/ansible_binding.py`)
-- [ ] Define the gateway-owned `parameters_schema`: `job_template_id` (string,
+- [x] Define the gateway-owned `parameters_schema`: `job_template_id` (string,
       required), `inventory` (string, required), `extra_vars` (object, optional,
-      fixed declared key set)
-- [ ] Write the tool description: "Launches a runbook job template. Returns a
+      fixed declared key set `target_host`/`app_version`, nested `properties`)
+- [x] A-1: extend `validate_parameters`/`map_arguments` in `mcp_adapter.py` for
+      nested-object declared-key validation + projection (server-agnostic;
+      read-tier byte-identical)
+      (`products/tool-gateway/src/tool_gateway/ingestion/mcp_adapter.py`)
+- [x] Write the tool description: "Launches a runbook job template. Returns a
       job id and initial status (pending) — not a verified success. Poll
       `ansible.get_job` to confirm the terminal outcome."
-- [ ] Remove `controller.job_templates_launch_create` from `DENIED_SERVER_TOOLS`;
+- [x] Remove `controller.job_templates_launch_create` from `DENIED_SERVER_TOOLS`;
       keep `workflow_job_templates_launch_create` and `projects_update`
-- [ ] Add the machinery-proof-only comment on the write entry
-- [ ] Update the module docstring: the binding now admits one write-tier tool
+- [x] Add the machinery-proof-only comment on the write entry
+- [x] Update the module docstring: the binding now admits one write-tier tool
       (was read-only)
-- [ ] Test: exactly one new write-tier tool admitted; the other two mutating ops
+- [x] Test: exactly one new write-tier tool admitted; the other two mutating ops
       stay denied (`products/tool-gateway/tests/test_ansible_mcp_ingestion.py`)
-- [ ] Test: read-tier posture (no `allow_mutating`) renders byte-identical —
+- [x] Test: read-tier posture (no `allow_mutating`) renders byte-identical —
       the write tool is absent
-- [ ] Test: `map_arguments` forwards only schema-declared keys; an LLM-invented
+- [x] Test: `map_arguments` forwards only schema-declared keys; an LLM-invented
       `extra_vars` key is dropped
-- [ ] Test: update the existing "no launch/cancel/update/run/playbook/runbook/
+- [x] Test: update the existing "no launch/cancel/update/run/playbook/runbook/
       check/dry" name-filter assertion to allow `ansible.launch_job_template`
       while still denying the other mutating ops
 
 ## R-2: Launch→outcome contract
 
-- [ ] Extend `mock_ansible_mcp_server.py` with a
+- [x] Extend `mock_ansible_mcp_server.py` with a
       `controller.job_templates_launch_create` tool that records a new job
       (`status="pending"`) and returns `{"job_id": N, "status": "pending"}`
       (`shared/platform-ops/gitops/runtime-profiles/ansible-dev/mock_ansible_mcp_server.py`)
-- [ ] Mock: on the next `get_job` poll, transition the job to `successful`
+- [x] Mock: on the next `get_job` poll, transition the job to `successful`
       (or `failed` for a designated failure template)
-- [ ] Mock: `get_job_stdout` returns canned stdout matching the terminal state
-- [ ] Test: launch result contains `job_id` + `status="pending"`, never
+- [x] Mock: `get_job_stdout` returns canned stdout matching the terminal state
+- [x] Test: launch result contains `job_id` + `status="pending"`, never
       `status="successful"`
       (`products/tool-gateway/tests/test_ansible_mcp_ingestion.py`)
-- [ ] Test: outcome verification — success, failure (stdout surfaced),
+- [x] Test: outcome verification — success, failure (stdout surfaced),
       still-running (pending/unknown) each grade correctly
-- [ ] Test: a timed-out/unknown launch reconciles by job-state query, never
+- [x] Test: a timed-out/unknown launch reconciles by job-state query, never
       re-fires
 
 ## R-3: Confirmation-card payload
 
-- [ ] Test: the parked card's rendered payload names the job template,
-      inventory, and every declared `extra_vars` key/value
-      (`products/tool-gateway/tests/test_ansible_mcp_ingestion.py`)
-- [ ] Test: kernel-side secret masking applies to a secret-bearing `extra_vars`
-      value in the card payload
-- [ ] Confirm: no `--check` dry-run surface ships (OQ-6 deferred)
+- [x] A-2: add curated `_cr_ansible_launch_job_template` formatter + register it
+      in `_CHANGE_REQUEST_FORMATTERS` (summary names runbook + inventory;
+      `extra_vars` shape-preserving with secret-named keys masked)
+      (`products/agent-platform/src/agent_service/services/hitl_confirmations.py`)
+- [x] Test: `build_change_request("ansible.launch_job_template", ...)` names the
+      job template, inventory, and every declared `extra_vars` key/value
+      (agent-platform confirmation/card test)
+- [x] Test: kernel-side secret masking — the raw `parameters` sibling masks
+      `extra_vars` wholesale (fail-closed), so a secret-bearing value never
+      reaches the frame/durable record; the formatter masks a secret-named
+      `extra_vars` key
+- [x] Confirm: no `--check` dry-run surface ships (OQ-6 deferred)
 
 ## R-4: Idempotency / double-launch guard
 
-- [ ] Test: a double-dispatch attempt against the mock yields one launch record
+- [x] Test: a double-dispatch attempt against the mock yields one launch record
       (`products/tool-gateway/tests/test_ansible_mcp_ingestion.py`)
-- [ ] Test: the single-flight key derives from the durable claim / approval id,
+- [x] Test: the single-flight key derives from the durable claim / approval id,
       not from model-authored arguments
-- [ ] Test: a timed-out launch reconciles by job-state query; the audit trail
+- [x] Test: a timed-out launch reconciles by job-state query; the audit trail
       shows the reconciliation, not a second dispatch
 
 ## R-5: Dev/CI machinery proof and identity posture
 
-- [ ] Add the machinery-proof-only comment to `ansible.env`
+- [x] Add the machinery-proof-only comment to `ansible.env`
       (`shared/platform-ops/gitops/runtime-profiles/ansible-dev/ansible.env`)
-- [ ] Verify: `kustomize build` renders the `ansible-dev` + `mutating-dev`
+- [x] A-3: reconcile `ansible-mcp-check.sh` to the write tier — enabled
+      posture asserts six read tools + `ansible.launch_job_template` at
+      `risk_level=write`; denied-verb negative switches to
+      `ansible.launch_workflow_job_template`; disabled branch byte-identical
+      (`shared/platform-ops/e2e/ansible-mcp-check.sh`)
+- [x] Verify: `kustomize build` renders the `ansible-dev` + `mutating-dev`
       profiles with the mock launch tool
-- [ ] Verify: the mock deploys with the launch-recording surface; CI makes no
+- [x] Verify: the mock deploys with the launch-recording surface; CI makes no
       live external call
-- [ ] Confirm: no configuration enables a production-target write under
+- [x] Confirm: no configuration enables a production-target write under
       `acting_service`
 
 ## R-6: Audit, attribution, and living-docs reconciliation
 
-- [ ] Test: audit events for launch/approve/dispatch/outcome join the existing
+- [x] Test: audit events for launch/approve/dispatch/outcome join the existing
       families; `execution_id`-keyed exactly-once counting holds
       (`products/tool-gateway/tests/test_ansible_mcp_ingestion.py`)
-- [ ] Test: attribution names the human principal under the dev `acting_service`
+- [x] Test: attribution names the human principal under the dev `acting_service`
       posture
-- [ ] Policy scenario: the new tool maps to `tools:mutate`; denial for every
+- [x] Policy scenario: the new tool maps to `tools:mutate`; denial for every
       role not explicitly granted
       (`products/tool-gateway/tests/test_policy_scenarios.py`)
 - [ ] On delivery: update `docs/guides/configuration-reference.md` (the new

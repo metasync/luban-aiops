@@ -131,6 +131,12 @@ def validate_parameters(schema: dict, parameters: Any) -> str | None:
     integer ``minimum``/``maximum``) matching the ad-hoc discipline the other
     connectors use. Returns an error message or ``None``; never raises, so a bad
     parameter surfaces as a structured ``INVALID_PARAMETERS`` result.
+
+    SPEC-086 A-1: an ``object``-typed property that declares nested
+    ``properties`` is validated recursively (same subset, dotted error paths),
+    so a bounded argument object such as ``extra_vars`` carries the same
+    gateway-owned discipline as the top level. An object without declared
+    nested properties imposes no nested constraint — unchanged behavior.
     """
     if not isinstance(parameters, dict):
         return "Parameters must be a JSON object."
@@ -151,6 +157,38 @@ def validate_parameters(schema: dict, parameters: Any) -> str | None:
                 return f"Parameter '{key}' must be >= {minimum}."
             if maximum is not None and value > maximum:
                 return f"Parameter '{key}' must be <= {maximum}."
+        if expected == "object" and spec.get("properties"):
+            nested = _validate_object(spec, value, key)
+            if nested is not None:
+                return nested
+    return None
+
+
+def _validate_object(schema: dict, value: dict, path: str) -> str | None:
+    """SPEC-086 A-1: the same validation subset one level into a declared
+    object. Error paths are dotted (``extra_vars.target_host``) so a rejection
+    names the offending nested key."""
+    props = schema.get("properties") or {}
+    for required in schema.get("required") or []:
+        if value.get(required) in (None, ""):
+            return f"Parameter '{path}.{required}' is required."
+    for key, item in value.items():
+        spec = props.get(key)
+        if not isinstance(spec, dict) or item is None:
+            continue
+        expected = spec.get("type")
+        if expected and not _type_ok(expected, item):
+            return f"Parameter '{path}.{key}' must be of type {expected}."
+        if expected == "integer":
+            minimum, maximum = spec.get("minimum"), spec.get("maximum")
+            if minimum is not None and item < minimum:
+                return f"Parameter '{path}.{key}' must be >= {minimum}."
+            if maximum is not None and item > maximum:
+                return f"Parameter '{path}.{key}' must be <= {maximum}."
+        if expected == "object" and spec.get("properties"):
+            nested = _validate_object(spec, item, f"{path}.{key}")
+            if nested is not None:
+                return nested
     return None
 
 
@@ -160,13 +198,28 @@ def map_arguments(spec: AdmittedTool, parameters: dict) -> dict:
     Only keys the gateway-owned schema declares are forwarded, so an unexpected
     argument an LLM invents can never reach the server; declared keys are
     renamed through ``argument_map`` (identity when unmapped).
+
+    SPEC-086 A-1: the declared-keys-only projection applies inside an
+    ``object``-typed property that declares nested ``properties`` too — an
+    invented key *within* a bounded argument object (``extra_vars``) is dropped
+    exactly like an invented top-level key.
     """
-    allowed = (spec.parameters_schema.get("properties") or {}).keys()
-    return {
-        spec.argument_map.get(key, key): value
-        for key, value in parameters.items()
-        if key in allowed
-    }
+    props = spec.parameters_schema.get("properties") or {}
+    mapped: dict = {}
+    for key, value in parameters.items():
+        if key not in props:
+            continue
+        nested = props[key]
+        if (
+            isinstance(value, dict)
+            and isinstance(nested, dict)
+            and nested.get("type") == "object"
+            and nested.get("properties")
+        ):
+            allowed = nested["properties"].keys()
+            value = {k: v for k, v in value.items() if k in allowed}
+        mapped[spec.argument_map.get(key, key)] = value
+    return mapped
 
 
 def _extract_text(content: Any) -> str:

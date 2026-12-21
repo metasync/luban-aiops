@@ -1,10 +1,11 @@
 #!/bin/sh
 
-# Ansible read-tier MCP-ingestion live-check (SPEC-069 R-6).
+# Ansible MCP-ingestion live-check (SPEC-069 R-6; SPEC-086 A-3 write tier).
 #
 # Deterministic end-to-end assertions for the Ansible MCP-ingestion surface
-# (the six read-tier ansible.* tools the gateway's server-agnostic connector
-# binds), runnable after `make deploy` of the dev-k8s overlay. It mirrors
+# (the six read-tier ansible.* tools plus the single SPEC-086 write-tier
+# runbook launch the gateway's server-agnostic connector binds), runnable
+# after `make deploy` of the dev-k8s overlay. It mirrors
 # http-check-demo.sh: it detects the committed state of
 # GATEWAY_ANSIBLE_MCP_ENABLED and asserts the corresponding behaviour.
 #
@@ -14,12 +15,17 @@
 #     3. invoke fails closed with TOOL_NOT_FOUND
 #   enabled (opt-in, runtime-profiles/ansible-dev -> the in-cluster thin mock):
 #     1. unauthenticated discovery/invoke rejected (401)
-#     2. the six read tools present with risk_level=read; NO mutating verb
-#        admitted (a launch/update name is absent from discovery)
+#     2. the six read tools present with risk_level=read; the SPEC-086 launch
+#        (ansible.launch_job_template) present at risk_level=write ONLY when
+#        GATEWAY_MUTATING_TOOLS_ENABLED=true (the mutating-dev profile) and
+#        absent otherwise; no other mutating verb admitted
 #     3. fail-closed negatives that need no server contact:
 #          - a non-admitted mutating verb -> TOOL_NOT_FOUND (allowlist denial)
 #          - a missing required parameter -> INVALID_PARAMETERS (gateway-owned
 #            JSON-Schema validation, before any MCP session opens)
+#          - with mutating enabled: the launch with no parameters ->
+#            INVALID_PARAMETERS (proves registration WITHOUT dispatching a
+#            launch — this check never fires a runbook)
 #     4. live reads (GATED on the mock being reachable, proved by an
 #        ansible.get_environment_health probe): inventory list, the demo
 #        inventory's mock managed hosts, job templates, one job, and its
@@ -124,9 +130,14 @@ RUN_SUFFIX="$(date +%s)-$$"
 
 # A mutating verb the binding never admits (DENIED_SERVER_TOOLS has no canonical
 # name); invoking it must fail closed with TOOL_NOT_FOUND even when enabled.
-DENIED_TOOL="ansible.launch_job_template"
+# SPEC-086 A-3: the job-template launch was promoted to write tier, so the
+# denied-verb negative rides the still-denied workflow launch instead.
+DENIED_TOOL="ansible.launch_workflow_job_template"
 # The six admitted read-tier canonical names (ingestion/ansible_binding.py).
 READ_TOOLS="ansible.list_inventories ansible.get_inventory ansible.list_job_templates ansible.get_job ansible.get_job_stdout ansible.get_environment_health"
+# SPEC-086 R-1: the single write-tier launch — present only when mutating tools
+# are enabled; this check asserts its tier but NEVER dispatches a valid launch.
+WRITE_TOOL="ansible.launch_job_template"
 # Expected values, defaulted to mock_ansible_mcp_server.py's canned topology.
 # Exported so the python3 assertions read them from the environment rather than
 # from interpolated source: a value carrying a quote or a backslash then cannot
@@ -306,6 +317,13 @@ ANSIBLE_ENABLED=$(kubectl -n "$NAMESPACE" get configmap platform-runtime-config 
 [ -n "$ANSIBLE_ENABLED" ] || ANSIBLE_ENABLED=false
 echo "GATEWAY_ANSIBLE_MCP_ENABLED=$ANSIBLE_ENABLED"
 
+# SPEC-086 A-3: the write-tier launch registers only under the mutating gate;
+# detect the committed posture so the discovery assertion matches it exactly.
+MUTATING_ENABLED=$(kubectl -n "$NAMESPACE" get configmap platform-runtime-config \
+  -o jsonpath='{.data.GATEWAY_MUTATING_TOOLS_ENABLED}')
+[ -n "$MUTATING_ENABLED" ] || MUTATING_ENABLED=false
+echo "GATEWAY_MUTATING_TOOLS_ENABLED=$MUTATING_ENABLED"
+
 DISCOVERY=$(kubectl -n "$NAMESPACE" exec deployment/tool-gateway -c tool-gateway -- \
   curl -fsS -H "Authorization: Bearer $OPERATOR_TOKEN" \
   http://localhost:8000/api/v2/tools)
@@ -345,25 +363,38 @@ assert not leaked, 'ansible.* registered while disabled: %r' % leaked" \
   exit 0
 fi
 
-echo "==> [3/6] opt-in: the six read tools present (read tier); no mutating verb admitted"
+echo "==> [3/6] opt-in: the six read tools present (read tier); the SPEC-086 launch only under the mutating gate"
 
 printf '%s' "$DISCOVERY" | python3 -c "
 import json, sys
 expected = set(sys.argv[1].split())
 denied = sys.argv[2]
+write_tool = sys.argv[3]
+mutating = sys.argv[4] == 'true'
 tools = {t['name']: t for t in json.load(sys.stdin)}
 missing = sorted(expected - set(tools))
 assert not missing, 'admitted read tools missing from discovery: %r' % missing
 for name in expected:
     rl = tools[name].get('risk_level')
     assert rl == 'read', '%s risk_level is %r, expected read' % (name, rl)
+if mutating:
+    assert write_tool in tools, 'write-tier launch %r absent despite mutating enabled' % write_tool
+    rl = tools[write_tool].get('risk_level')
+    assert rl == 'write', '%s risk_level is %r, expected write' % (write_tool, rl)
+    expected = expected | {write_tool}
+else:
+    assert write_tool not in tools, 'write-tier launch %r registered while mutating disabled' % write_tool
 ansible_names = {n for n in tools if n.startswith('ansible.')}
 extra = sorted(ansible_names - expected)
 assert not extra, 'unexpected ansible.* tool admitted: %r' % extra
 assert denied not in tools, 'mutating verb %r is admitted' % denied" \
-  "$READ_TOOLS" "$DENIED_TOOL" \
-  || fail "discovery does not carry exactly the six read-tier ansible.* tools"
-echo "six ansible.* read tools registered (risk_level=read); no mutating verb admitted"
+  "$READ_TOOLS" "$DENIED_TOOL" "$WRITE_TOOL" "$MUTATING_ENABLED" \
+  || fail "discovery does not carry exactly the admitted ansible.* tools for the committed posture"
+if [ "$MUTATING_ENABLED" = "true" ]; then
+  echo "six ansible.* read tools (risk_level=read) + $WRITE_TOOL (risk_level=write) registered; no other mutating verb admitted"
+else
+  echo "six ansible.* read tools registered (risk_level=read); write-tier launch absent (mutating gate off)"
+fi
 
 echo "==> [4/6] fail-closed negatives (no server contact)"
 
@@ -381,6 +412,17 @@ invoke ansible.get_inventory '{}' missing-param
 printf '%s' "$GATEWAY_BODY" | grep -q 'INVALID_PARAMETERS' \
   || fail "missing required param did not fail with INVALID_PARAMETERS: $GATEWAY_BODY"
 echo "ansible.get_inventory with no 'inventory' rejected with INVALID_PARAMETERS"
+
+# (c) SPEC-086: with the mutating gate on, the launch's gateway-owned schema
+#     rejects an empty argument set BEFORE any session opens — registration is
+#     proven without ever dispatching a runbook.
+if [ "$MUTATING_ENABLED" = "true" ]; then
+  invoke "$WRITE_TOOL" '{}' launch-missing-param
+  [ "$HTTP_CODE" = "400" ] || fail "launch missing-param invoke answered $HTTP_CODE, expected 400"
+  printf '%s' "$GATEWAY_BODY" | grep -q 'INVALID_PARAMETERS' \
+    || fail "launch missing required params did not fail with INVALID_PARAMETERS: $GATEWAY_BODY"
+  echo "$WRITE_TOOL with no parameters rejected with INVALID_PARAMETERS (no launch dispatched)"
+fi
 
 echo "==> [5/6] live reads against the $TARGET_LABEL (gated on reachability)"
 
@@ -536,7 +578,7 @@ fi
 echo ""
 echo "Ansible MCP-ingestion live-check passed (opt-in, target: $TARGET_LABEL):"
 echo "  - unauthenticated callers rejected (401)"
-echo "  - six ansible.* read tools registered read; no mutating verb admitted"
+echo "  - six ansible.* read tools registered read; the SPEC-086 launch matches the mutating gate"
 echo "  - a non-admitted verb and a missing parameter fail closed (no server contact)"
 if [ "$LIVE_OK" = "true" ]; then
   echo "  - live reads projected inventory $EXPECT_INVENTORY_NAME, its hosts, template"

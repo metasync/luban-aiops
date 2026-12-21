@@ -23,10 +23,17 @@ It is deliberately thin, and faithful on the two things that actually matter:
   ``server_name``/``argument_map`` binding — never an adapter-code change.
 
 Everything returned is canned: a small inventory with two **mock managed
-hosts**, one job template, and one completed job. It mutates nothing — no
-launch/update tool is exposed, mirroring the binding, which admits read tools
-only — and it gathers no real facts, mirroring the binding's honest "no
-host-facts tool admitted" gap rather than faking one (OQ-5 "defer, don't fake").
+hosts**, two job templates, and one completed job. SPEC-086 R-5 adds the
+single launch-recording tool (``controller.job_templates_launch_create``):
+it records a new job as ``pending`` and returns the **launch fact** — never a
+verified success — and the job reaches its terminal state on the next
+``controller.jobs_read`` poll (``failed`` for the designated failure template,
+``successful`` otherwise). This is **machinery proof only — never a production
+posture**: the dev write runs under the gateway's ``acting_service`` mode
+behind the ``mutating-dev`` gate; the production user-delegated write path
+stays gated on SPEC-070/DI-070. No update tool is exposed, and it gathers no
+real facts, mirroring the binding's honest "no host-facts tool admitted" gap
+rather than faking one (OQ-5 "defer, don't fake").
 
 Auth mirrors production: every HTTP request must carry
 ``Authorization: Bearer <token>``, where ``<token>`` is read from the file named
@@ -111,6 +118,38 @@ _JOB_STDOUT = {
     ],
 }
 
+# --- SPEC-086 R-5: launch-recording state (machinery proof only) ------------
+# A launch records a new job as ``pending``; the FIRST ``jobs_read`` poll
+# transitions it to its terminal state. The designated failure template lets
+# the outcome proofs exercise a failed run without a second topology.
+_NEXT_JOB_ID = 1  # job "1" is the canned completed job above
+_FAILURE_TEMPLATE_ID = "11"  # "Health Check" fails; every other template succeeds
+_POLLED_JOBS: set[str] = set()
+
+
+def _launched_stdout(job: dict) -> list[str]:
+    """Canned stdout matching a launched job's terminal state (never fabricated
+    success: a failed run says so, with the failure in the recap)."""
+    template = next((t for t in _JOB_TEMPLATES
+                     if str(t["id"]) == str(job.get("job_template"))), {})
+    name = template.get("name", "Runbook")
+    host = (job.get("extra_vars") or {}).get("target_host", "mock-host-01")
+    if job.get("status") == "failed":
+        return [
+            f"PLAY [{name}] ***************************************",
+            f"TASK [Run {name}] **********************************",
+            f"fatal: [{host}]: FAILED! => runbook step failed",
+            "PLAY RECAP **********************************************",
+            f"{host} : ok=0 changed=0 unreachable=0 failed=1",
+        ]
+    return [
+        f"PLAY [{name}] ***************************************",
+        f"TASK [Run {name}] **********************************",
+        f"changed: [{host}]",
+        "PLAY RECAP **********************************************",
+        f"{host} : ok=1 changed=1 unreachable=0 failed=0",
+    ]
+
 
 def _filter(items: list[dict], name_filter: str, limit: int) -> list[dict]:
     """Apply the binding's optional ``name_filter``/``limit`` to a canned list."""
@@ -123,7 +162,8 @@ def _filter(items: list[dict], name_filter: str, limit: int) -> list[dict]:
 
 
 def build_server() -> MCPServer:
-    """Expose the six ``controller.*`` read tools the Ansible binding admits.
+    """Expose the ``controller.*`` tools the Ansible binding admits: six read
+    tools plus the SPEC-086 launch-recording write tool.
 
     Tool names and argument names match ``ANSIBLE_ADMITTED_TOOLS`` exactly
     (``argument_map`` is empty for every entry), so the gateway projects its
@@ -157,17 +197,59 @@ def build_server() -> MCPServer:
                  description="Get one job's details and status.")
     def jobs_read(job_id: str) -> dict:
         job = _JOBS.get(str(job_id))
-        return job if job is not None else {"error": "not_found", "job_id": job_id}
+        if job is None:
+            return {"error": "not_found", "job_id": job_id}
+        # SPEC-086 R-2: a launched job is pending until its FIRST poll, then
+        # reaches its terminal state — the outcome-verification contract the
+        # agent exercises through this read tool (launch-and-return, OQ-2).
+        if job.get("status") == "pending" and str(job_id) not in _POLLED_JOBS:
+            _POLLED_JOBS.add(str(job_id))
+            job["status"] = (
+                "failed"
+                if str(job.get("job_template")) == _FAILURE_TEMPLATE_ID
+                else "successful"
+            )
+        return job
 
     @server.tool(name="controller.jobs_stdout_retrieve",
                  description="Retrieve a job's stdout, optionally tail-bounded.")
     def jobs_stdout_retrieve(job_id: str, tail: int = 0) -> dict:
         lines = _JOB_STDOUT.get(str(job_id))
         if lines is None:
-            return {"error": "not_found", "job_id": job_id}
+            job = _JOBS.get(str(job_id))
+            # A launched job's stdout matches its terminal state; while still
+            # pending there is no completed output to report.
+            if job is None:
+                return {"error": "not_found", "job_id": job_id}
+            if job.get("status") == "pending":
+                return {"job_id": job_id, "stdout": ""}
+            lines = _launched_stdout(job)
         if tail and tail > 0:
             lines = lines[-tail:]
         return {"job_id": job_id, "stdout": "\n".join(lines)}
+
+    @server.tool(name="controller.job_templates_launch_create",
+                 description=(
+                     "Launch a job template (runbook). Records a new job and "
+                     "returns its id with status pending — the launch fact, "
+                     "not a verified success. Machinery proof only (SPEC-086)."
+                 ))
+    def job_templates_launch_create(job_template_id: str, inventory: str,
+                                    extra_vars: dict | None = None) -> dict:
+        global _NEXT_JOB_ID
+        template = next((t for t in _JOB_TEMPLATES
+                         if str(t["id"]) == str(job_template_id)), None)
+        if template is None:
+            return {"error": "not_found", "job_template_id": job_template_id}
+        _NEXT_JOB_ID += 1
+        job_id = _NEXT_JOB_ID
+        _JOBS[str(job_id)] = {
+            "id": job_id, "name": template["name"], "status": "pending",
+            "job_template": template["id"], "inventory": inventory,
+            "extra_vars": dict(extra_vars or {}),
+        }
+        # The launch result NEVER claims a terminal outcome (no-false-success).
+        return {"job_id": job_id, "status": "pending"}
 
     @server.tool(name="controller.ping_list",
                  description="Report control-plane health.")
