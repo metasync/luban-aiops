@@ -150,7 +150,7 @@ Code & doc review of the delivery train `8092195b..4200fec7` (verdict: no
 critical security or correctness defect; all hard constraints verified).
 Five findings, operator-approved remediation:
 
-- [ ] **R-5 full-drive acceptance gap (major).** The A-3 livecheck proves
+- [x] **R-5 full-drive acceptance gap (major).** The A-3 livecheck proves
   registration only; the R-5 criterion (park → distinct-human approval →
   one signed dispatch → launch fact → outcome verification) had no
   demonstrating artifact. Operator chose the full-drive livecheck over an
@@ -175,3 +175,54 @@ Verification: tool-gateway **1106 passed** (76 subtests; +1 depth-2 test),
 pending → poll → successful; failure template → failed + fatal stdout;
 canned job 1 unchanged; concurrency proof), `make docs-check` +
 `validate-version` PASS.
+
+### R-5 full-drive evidence (2026-12-22, v0.68.1 `0.68.1-dev-k8s-75e6e273`)
+
+Browser-driven portal drive against dev-k8s, one continuous run (portal
+`aiops.luban.metasync.cc`):
+
+- Session `ses-2c698026-e554-423b-9e93-6bdc6b476b6e`, owner
+  **luban-operator**; request: launch job template 10 against inventory
+  demo with `extra_vars` `target_host=mock-host-01`,
+  `app_version=1.2.3`, then poll `ansible.get_job`.
+- **Park**: confirmation `25c2f8b4-d165-4f31-87fd-dc048ac8c0c6`, tier_2
+  (`require-approval-tools-mutate`), curated A-2 card verified verbatim:
+  `job_template_id` 10, `inventory` demo, `extra_vars.target_host`
+  mock-host-01, `extra_vars.app_version` 1.2.3 — mutating / approver
+  required.
+- **Distinct-human approval**: `confirmation_records` decider
+  **luban-approver** ≠ owner, decision approve, decided
+  2026-12-22T02:28:17Z; gateway `confirmation_decided` outcome allow.
+- **Exactly one signed dispatch**: one `execution_id`
+  `d8535dc0-2f1d-4f88-91d9-a8e8bbad7700` — agent-service
+  `execution_requested` (args_digest `921cc310…`) → execution-runtime
+  `dispatch_claimed` → `result_recorded` succeeded → agent-service
+  `execution_completed` succeeded; tool-gateway `tool_invoked`
+  `ansible.launch_job_template` **risk_level=write**,
+  **target_identity_mode=acting_service**, same execution_id, one row.
+- **Launch fact + outcome**: mock returned job **2** (pending); the
+  follow-up `ansible.get_job` poll (confirmation
+  `919f7d57-03d2-4032-8cef-09f23bf8d69c`, also approved by
+  luban-approver) returned terminal **successful**; the final assistant
+  reply reports job 2 successful with the poll payload.
+- Screenshots: `.qoder/s861-fulldrive-08-launch-card.png` (decided card,
+  approved-by line), `-09-approver-approved.png` (approver inbox
+  history), `-10-final-outcome.png` (final transcript with job id +
+  terminal status).
+
+Drive observations (pre-existing behavior, not SPEC-086 regressions;
+no code change in this train):
+
+- In the mutating-dev posture **any** parked batch bridges to tier_2,
+  even a read-only call: `kernel_confirmations.py` passes the whole
+  toolkit risk map and `HitlConfirmationBatch.highest_action()` takes
+  the strictest action over it, so read pre-checks/polls also need the
+  designated approver. Conservative fail-closed; kernel untouched by
+  SPEC-086.
+- A first drive attempt (session `ses-a81aedc1-…`) was lost to a
+  host-sleep gap: the 10-minute confirmation TTL expired the first
+  park, and the ~8.5 h idle exceeded the session store's 1-hour TTL
+  (`session_store.py`), evicting the live session (GET 404) while the
+  durable `sessions` row remained and the second confirmation stayed
+  orphaned as `pending` in `confirmation_records`. Expected dev-store
+  behavior; the successful drive above ran continuously within TTLs.

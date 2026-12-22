@@ -329,9 +329,9 @@ unchanged and is what these amendments make achievable.
   dispatch; the plan.md/formatter/test masking claims are scoped to the
   ratified A-2 guarantee (secret-named keys masked in the projection, raw
   `parameters` fail-closed wholesale); release-note trailing newline. The
-  R-5 full-drive acceptance gap the review surfaced is being closed by a
+  R-5 full-drive acceptance gap the review surfaced is closed by a
   post-deploy park → distinct-human approval → signed dispatch → launch →
-  outcome drive, recorded in tasks.md.
+  outcome drive (job 2 successful), recorded in tasks.md.
 - 2026-12-21: `approved → delivered` as **v0.68.0** — R-1..R-6 implemented
   with the ratified A-1/A-2/A-3 amendments; tool-gateway 1105 passed,
   agent-platform 2558 passed, kustomize render carries the launch tool +

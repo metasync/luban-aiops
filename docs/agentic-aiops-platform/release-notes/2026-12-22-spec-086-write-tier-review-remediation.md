@@ -50,7 +50,8 @@ write-tier surface**.
   concurrent launches → 20 distinct ids.
 - `make docs-check` and `make validate-version` PASS at VERSION 0.68.1.
 - R-5 full-drive acceptance (park → distinct-human approval → one signed
-  dispatch → launch fact → outcome poll) re-driven post-deploy; evidence in
+  dispatch → launch fact → outcome poll) re-driven post-deploy: launch
+  approved by luban-approver, job 2 terminal **successful**; evidence in
   the SPEC-086 tasks closure record.
 
 ## Operator action
