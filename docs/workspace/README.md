@@ -93,6 +93,9 @@ This folder contains the documents that define how the platform should be organi
 - [agent-kernel-decomposition-spike.md](agent-kernel-decomposition-spike.md)
   - code-modularity finding C-1 — a staged, behavior-preserving plan to decompose `AgentKernel` (runtime_kernel.py, 3,393 LOC / 76 methods) into collaborators behind thin delegators; Stage 1 (`KernelStatus` + `ToolkitAssembler`) authorized 2026-11-15, Stages 2–4 proposal-only; no spec number, no feature work authorized
 
+- [approval-lifecycle-consistency-spike.md](approval-lifecycle-consistency-spike.md)
+  - two live-evidenced findings from the SPEC-086 R-5 full-drive (v0.68.1): a durable pending confirmation orphaned by session-TTL eviction stays in the approver inbox forever (expiry is request-driven only; nothing reconciles the durable record), and `highest_action()` derives the confirm-bridge action from the whole toolkit risk map so a read-only park bridges to `tools:mutate` despite its documented batch-scoped SPEC-030 R-3 contract; recommends TTL-based durable expiry + lazy 410 reconciliation and batch-scoped derivation (no new authority; per-call gates unchanged), with five ratification questions; assessment only, no implementation, spec, number, ADR, or approval authorized
+
 ## Relationship To The Platform Study
 
 These documents extend the main platform study in `docs/agentic-aiops-platform/` by answering:

@@ -211,7 +211,9 @@ Browser-driven portal drive against dev-k8s, one continuous run (portal
   terminal status).
 
 Drive observations (pre-existing behavior, not SPEC-086 regressions;
-no code change in this train):
+no code change in this train — both scoped for ratification in the
+[approval-lifecycle consistency spike](../../workspace/approval-lifecycle-consistency-spike.md),
+2026-12-22):
 
 - In the mutating-dev posture **any** parked batch bridges to tier_2,
   even a read-only call: `kernel_confirmations.py` passes the whole
