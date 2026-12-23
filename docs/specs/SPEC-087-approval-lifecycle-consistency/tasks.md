@@ -53,3 +53,40 @@ Operator-authorized full live verification (build + deploy + billable model-driv
 - [x] `CHANGELOG.md` entry added referencing the spec ID (0.69.0 — 2026-12-22)
 - [x] spec index in `docs/specs/README.md` updated (`delivered`)
 - [x] spec status set to `delivered` (2026-12-22 as v0.69.0; release note `2026-12-22-spec-087-approval-lifecycle-consistency.md`)
+
+## Post-release review remediation (v0.69.1, 2026-12-23)
+
+Code & doc review of the delivery train `70ba535c..aa905d97` (47 files).
+Verdict: **no critical or major defect** — authorization ordering, SQL
+cutoff/claim-once guards, legacy `park_kind` backfill, tier-derivation edge
+cases, and the R-4 no-new-authority proof all verified clean. Two findings
+remediated as a patch:
+
+- **M-1 (minor, race truthfulness).** `_reconcile_orphaned_confirmation`
+  answered `410 expired` unconditionally after the claim-once write; a
+  racing within-TTL approve winning the durable write in the
+  claim→persist window (cross-replica clock skew) would leave the loser
+  with a false "expired" over an `approved` record and an untruthful
+  reconciliation log line. Fixed: post-write re-read — `approved`/`denied`
+  answers the truthful structured `409 already_resolved` (same detail shape
+  as the SPEC-031 R-4 path), a lost/unreadable write keeps the caller's
+  404, and only an `expired` outcome logs + 410. Mirrors the memory sweep's
+  existing post-write guard. Regression test:
+  `test_confirm_orphan_reconciliation_answers_409_when_racing_approve_wins`
+  (racing approve injected between the helper's load and its write).
+- **N-1 (nit, wording).** The R-1 acceptance parenthetical and plan.md
+  Test Strategy claimed a "shared scenario suite against both backends";
+  the shipped evidence (already recorded honestly above and in the R-1
+  task) is 7 memory behavioral scenarios + 2 Postgres SQL-shape pins
+  against a fake driver — the test file's house convention. Both claims
+  scoped to the shipped shape; correction recorded in the spec changelog.
+
+Verification: `tests/test_confirmation_records.py` **59 passed** (+1);
+agent-platform full suite **2581 passed + 32 subtests**; root `make verify`
+and the release surfaces recorded at the v0.69.1 delivery gate below.
+
+- [x] M-1 fix + regression test green (agent-platform 2581 passed + 32 subtests)
+- [x] N-1 wording scoped in spec.md/plan.md + spec changelog entry
+- [x] root `make verify` green at 0.69.1 (VERIFY_EXIT=0; SPEC-063 campaign 797 passed / 2 deselected in 37:17, `.s0691-verify.log`)
+- [x] 27-surface bump + CHANGELOG + release note + index/roadmap reconciled (validate-version OK at 0.69.1; docs-check PASS; release note `2026-12-23-spec-087-review-remediation.md`)
+- [x] split commits + annotated tag `v0.69.1`; L3 deep review and push gated separately

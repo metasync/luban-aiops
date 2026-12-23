@@ -1203,6 +1203,54 @@ def test_confirm_orphan_race_with_inbox_sweep_yields_one_outcome() -> None:
     assert record["decided_at"] == decided_at
 
 
+def test_confirm_orphan_reconciliation_answers_409_when_racing_approve_wins(
+    monkeypatch,
+) -> None:
+    """v0.69.1 review M-1: a racing within-TTL approve that wins the
+    claim-once durable write in the reconciliation's claim→persist window
+    must answer the truthful structured 409 already_resolved — never a
+    false 410 expired over an approved record (mirrors the memory sweep's
+    post-write guard)."""
+    client = _client()
+    session = client.post("/api/v2/sessions", headers={"X-User-ID": "alice"})
+    session_id = session.json()["session_id"]
+    now = datetime.now(timezone.utc)
+    CONFIRMATION_RECORD_STORE.save_parked(
+        _record("cf-orphan", session_id=session_id,
+                parked_at=now - timedelta(seconds=601))
+    )
+    original = CONFIRMATION_RECORD_STORE.mark_resolved
+
+    def racing_mark_resolved(sid, cid, status, decider, decision):
+        if status == "expired":
+            # The owning replica's within-TTL approve lands first; the
+            # reconciliation's expired write then no-ops (claim-once).
+            original(sid, cid, "approved", "bob-approver", "approve")
+        original(sid, cid, status, decider, decision)
+
+    monkeypatch.setattr(
+        CONFIRMATION_RECORD_STORE, "mark_resolved", racing_mark_resolved
+    )
+    response = client.post(
+        "/api/v2/chat/confirm",
+        json={
+            "session_id": session_id,
+            "confirm_id": "cf-orphan",
+            "decision": "approve",
+        },
+        headers={"X-User-ID": "bob-approver"},
+    )
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert detail["reason"] == "already_resolved"
+    assert detail["status"] == "approved"
+    assert detail["decider_user_id"] == "bob-approver"
+    assert detail["decision"] == "approve"
+    record = CONFIRMATION_RECORD_STORE.load_record(session_id, "cf-orphan")
+    assert record["status"] == "approved"
+    assert record["decider_user_id"] == "bob-approver"
+
+
 def test_inbox_load_reconciles_past_ttl_orphan_into_history() -> None:
     """SPEC-087 R-1 wiring: the inbox load sweeps the orphan out of the
     pending queue into history as expired; the within-TTL park stays."""

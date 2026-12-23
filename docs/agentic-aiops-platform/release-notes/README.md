@@ -10,6 +10,14 @@ waves and validation outcomes rather than published product releases.
 
 ## Available Notes
 
+- `2026-12-23-spec-087-review-remediation.md`
+  - patch (v0.69.1) — post-release review of the SPEC-087 v0.69.0 train:
+    orphan reconciliation now answers the truthful structured 409
+    `already_resolved` when a racing within-TTL approve won the claim-once
+    write (never a false 410 over an approved record), with a regression
+    test; R-1 evidence wording scoped to the shipped memory-behavioral +
+    Postgres SQL-shape test shape. No requirement, contract, or authority
+    change.
 - `2026-12-22-spec-087-approval-lifecycle-consistency.md`
   - minor (v0.69.0) — SPEC-087 approval-lifecycle consistency: past-TTL
     orphaned pending confirmations reconcile to `expired` on inbox load

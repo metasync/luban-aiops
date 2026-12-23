@@ -138,8 +138,9 @@ delivered — only the values flowing through them correct.
 
 ## Test Strategy
 
-- unit tests: `tests/test_confirmation_records.py` (sweep scenario suite
-  against both backends: past-TTL expired with no decider, within-TTL
+- unit tests: `tests/test_confirmation_records.py` (sweep scenario suite —
+  memory behavioral semantics + Postgres SQL-shape pins, the file's house
+  convention: past-TTL expired with no decider, within-TTL
   untouched, resolved never rewritten, race claim-once, clarification
   rows untouched, `0`-timeout posture); `tests/test_hitl_confirmations.py`
   (re-pinned + new `highest_action` tests, confirm-route 410/404 matrix,

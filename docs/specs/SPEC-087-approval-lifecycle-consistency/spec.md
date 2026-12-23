@@ -97,8 +97,9 @@ Acceptance criteria:
   documented restart boundary, Non-Goals)
 - a resolved record is never rewritten by the sweep; a racing approve and
   sweep yield exactly one outcome (claim-once)
-- both backends behave identically (shared scenario suite against the store
-  seam); no background task is introduced
+- both backends behave identically (memory behavioral scenario suite +
+  Postgres SQL-shape pins against the store seam, the test file's house
+  convention); no background task is introduced
 
 ### R-2: Lazy confirm-route reconciliation (410, not opaque 404)
 
@@ -266,3 +267,13 @@ R-4 pins it with scenario proofs.
   approver-gated `a339daab`, stale confirm 410 `d0c58432`, inbox sweep into
   History as `expired`) — evidence in [tasks](tasks.md). Living docs, spec
   index, CHANGELOG, and release note reconciled.
+- 2026-12-23: post-release review remediation shipped as **v0.69.1**.
+  M-1 (minor): `_reconcile_orphaned_confirmation` now re-reads the record
+  after the claim-once write — a racing within-TTL approve that won the
+  durable outcome answers the truthful structured `409 already_resolved`
+  instead of a false `410 expired` (mirrors the memory sweep's post-write
+  guard; regression test added). N-1 (wording): the R-1 acceptance and
+  plan.md Test Strategy evidence claims are scoped to what shipped —
+  memory behavioral scenario suite + Postgres SQL-shape pins (the test
+  file's house convention), matching the tasks.md record. No requirement,
+  contract, or authority change.

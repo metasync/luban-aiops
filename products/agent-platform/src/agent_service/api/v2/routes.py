@@ -1484,8 +1484,11 @@ def _reconcile_orphaned_confirmation(
     elapsed is definitionally unconfirmable: close it claim-once (racing
     the inbox sweep to exactly one outcome) and answer 410 with the same
     expired detail the live-expiry branch uses. TTL alone is the authority
-    — no registry/session consultation. Unknown ids, within-TTL records,
-    and store failures keep the caller's existing 404 posture.
+    — no registry/session consultation. The claim-once write is re-read
+    afterwards: a racing approve that won the durable outcome answers the
+    truthful structured 409 instead of a false "expired". Unknown ids,
+    within-TTL records, and store failures keep the caller's existing 404
+    posture.
     """
     try:
         record = CONFIRMATION_RECORD_STORE.load_record(session_id, confirm_id)
@@ -1518,6 +1521,28 @@ def _reconcile_orphaned_confirmation(
             confirm_id,
             exc,
         )
+        return
+    # The write is claim-once: a racing within-TTL approve (owning replica
+    # clock ahead of ours) may have won the durable outcome in the
+    # claim→persist window. Re-read and answer the truthful outcome —
+    # never a false "expired" over an approved record (v0.69.1 review M-1,
+    # mirroring the memory sweep's post-write guard).
+    try:
+        record = CONFIRMATION_RECORD_STORE.load_record(session_id, confirm_id)
+    except Exception:
+        return
+    if record is not None and record["status"] in ("approved", "denied"):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "reason": "already_resolved",
+                "status": record["status"],
+                "decider_user_id": record["decider_user_id"],
+                "decision": record["decision"],
+                "decided_at": record["decided_at"],
+            },
+        )
+    if record is None or record["status"] != "expired":
         return
     LOGGER.info(
         "confirmation reconciled: session=%s confirm=%s status=expired "
