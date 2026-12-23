@@ -444,10 +444,18 @@ def test_pending_calls_payload_carries_bridged_action() -> None:
 
 
 def test_highest_action_prefers_tools_mutate() -> None:
+    """SPEC-087 R-3 re-pin: the map contains the batch's own tool, so the
+    strictness preference is asserted on batch-scoped grounds (the old
+    fixture's map omitted the batch's tool and pinned the whole-toolkit
+    behavior only incidentally)."""
     registry = ConfirmationRegistry()
     pending = registry.register(
         "s1", "alice", "r1", [TOOL_CALL], timeout=600,
-        risk_levels={"a.read": "read", "b.write": "write", "c.admin": "admin"},
+        risk_levels={
+            "k8s.restart_service": "write",
+            "a.read": "read",
+            "c.admin": "admin",
+        },
     )
     assert pending.highest_action() == "tools:mutate"
 
@@ -456,6 +464,74 @@ def test_highest_action_none_without_risk_tiers() -> None:
     registry = ConfirmationRegistry()
     pending = registry.register("s1", "alice", "r1", [TOOL_CALL], timeout=600)
     assert pending.highest_action() is None
+
+
+def test_highest_action_readonly_batch_in_mutating_toolkit() -> None:
+    """SPEC-087 R-3 regression (SPEC-086 R-5 drive finding F-2): a read-only
+    park in a write-bearing toolkit bridges to ``tools:invoke`` — the
+    toolkit's write tier must not leak into a batch that carries no write."""
+    read_call = ToolCallBlock(
+        id="call-read", name="ansible.get_job", input='{"job_id": 2}'
+    )
+    registry = ConfirmationRegistry()
+    pending = registry.register(
+        "s1", "alice", "r1", [read_call], timeout=600,
+        risk_levels={
+            "ansible.get_job": "read",
+            "ansible.launch_job_template": "write",
+        },
+    )
+    assert pending.highest_action() == "tools:invoke"
+
+
+def test_highest_action_mixed_batch_stays_tools_mutate() -> None:
+    """Any write/admin call in the batch keeps the strictest tier."""
+    read_call = ToolCallBlock(
+        id="call-read", name="ansible.get_job", input='{"job_id": 2}'
+    )
+    registry = ConfirmationRegistry()
+    pending = registry.register(
+        "s1", "alice", "r1", [read_call, TOOL_CALL], timeout=600,
+        risk_levels={
+            "ansible.get_job": "read",
+            "k8s.restart_service": "write",
+        },
+    )
+    assert pending.highest_action() == "tools:mutate"
+
+
+def test_highest_action_untiered_batch_stays_none() -> None:
+    """A task-tool batch (no gateway tier on its own calls) stays on the
+    implicit no-rule path even when the toolkit map carries tiers."""
+    registry = ConfirmationRegistry()
+    pending = registry.register(
+        "s1", "alice", "r1", [TOOL_CALL], timeout=600,
+        risk_levels={"b.write": "write", "c.admin": "admin"},
+    )
+    assert pending.highest_action() is None
+
+
+def test_highest_action_empty_batch_stays_none() -> None:
+    """Clarification parks carry no tool calls; the batch scope yields
+    ``None`` regardless of the toolkit map."""
+    registry = ConfirmationRegistry()
+    pending = registry.register(
+        "s1", "alice", "r1", [], timeout=600,
+        risk_levels={"b.write": "write"},
+    )
+    assert pending.highest_action() is None
+
+
+def test_highest_action_uses_sanitized_name_lookup() -> None:
+    """The per-call lookup keys on the sanitized model name — the same
+    lookup ``pending_calls_payload`` performs."""
+    registry = ConfirmationRegistry()
+    pending = registry.register(
+        "s1", "alice", "r1", [SANITIZED_TOOL_CALL], timeout=600,
+        risk_levels={"k8s_delete_pod": "write"},
+        gateway_names={"k8s_delete_pod": "k8s.delete_pod"},
+    )
+    assert pending.highest_action() == "tools:mutate"
 
 
 # --- SPEC-054 R-3: the change-request projection ---
@@ -2148,6 +2224,34 @@ def test_pending_confirmation_endpoint_returns_parked_metadata() -> None:
     assert body["owner_user_id"] == "alice"
     assert body["action"] == "tools:mutate"
     assert body["pending_calls"][0]["tool_name"] == "k8s.restart_service"
+
+
+def test_pending_confirmation_endpoint_read_park_bridges_tools_invoke() -> None:
+    """SPEC-087 R-3: the live bridge reads the batch-scoped action — a
+    read-only park in a write-bearing toolkit bridges to ``tools:invoke``
+    (owner-confirmable), not the toolkit's strictest tier."""
+    client = _client()
+    session = client.post("/api/v2/sessions", headers={"X-User-ID": "alice"})
+    session_id = session.json()["session_id"]
+    read_call = ToolCallBlock(
+        id="call-read", name="ansible.get_job", input='{"job_id": 2}'
+    )
+    CONFIRMATION_REGISTRY.register(
+        session_id, "alice", "reply-1", [read_call], 600,
+        risk_levels={
+            "ansible.get_job": "read",
+            "ansible.launch_job_template": "write",
+        },
+    )
+    response = client.get(
+        "/api/v2/chat/pending-confirmation",
+        params={"session_id": session_id},
+        headers={"X-User-ID": "alice"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["action"] == "tools:invoke"
+    assert body["pending_calls"][0]["tool_name"] == "ansible.get_job"
 
 
 def test_pending_confirmation_endpoint_404_when_unparked() -> None:

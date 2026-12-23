@@ -242,6 +242,12 @@ destructive-but-routine actions added later; `require_approval` rules are only
 valid on bridged actions (`tools:mutate` today) — the engine rejects others at
 bundle load.
 
+The bridged action is the strictest policy action among the **parked
+batch's own calls** (SPEC-087, matching the SPEC-030 R-3 contract): a
+read-only park in a write-bearing toolkit bridges to `tools:invoke`, so the
+owner can confirm their own read card; any batch containing a write/admin
+call bridges to `tools:mutate` and keeps the tier_2 distinct-approver gate.
+
 ### Approval inbox and durable confirmation cards (SPEC-031)
 
 Every parked confirmation is recorded durably (Postgres in deployed
@@ -289,7 +295,12 @@ the record store:
   pending row older than the HITL confirmation TTL flips to expired
   (a parked kernel reply never survives its process, and a park past its
   TTL answers no confirmation on any replica — younger rows stay
-  pending).
+  pending). Since SPEC-087 the same TTL closure also runs when the inbox
+  loads: a pending confirmation whose live session was evicted or lost to
+  a restart reconciles to `expired` and moves to History instead of
+  lingering in Pending as an item that cannot be decided. Within-TTL
+  pending rows are never touched by the sweep — live parked work cannot
+  be hidden.
 
 Inbox access is the `approvals:list` policy action (bundle rule
 `allow-approvers-approvals-list`), granted to `approver` and
@@ -301,7 +312,10 @@ while the winner's resumed turn still streams. A decision against
 an already-resolved confirmation answers `409 already_resolved` with the
 winner's outcome (status, decider, decision, decided-at), and the portal
 flips the loser's card to that outcome instead of offering a doomed retry.
-Unknown confirm ids still answer 404.
+Unknown confirm ids still answer 404. A decision against a past-TTL pending
+orphan (its live session or registry entry is gone) answers `410
+confirmation expired` and reconciles the durable record to `expired`
+(SPEC-087) — an outcome, not a disappearance.
 
 ### Signed execution requests and receipts (SPEC-037)
 

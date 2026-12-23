@@ -659,6 +659,22 @@ campaign). The R6 write-tier machinery proof is now shipped; the production
 user-delegated write path stays SPEC-070/DI-070-gated, and push/deployment remain
 separate gates.
 
+**Post-release remediation and approval-lifecycle follow-through (2026-12-22).**
+The v0.68.0 train's code & doc review closed as **v0.68.1** (recursive
+declared-key projection, atomic mock job ids, scoped masking claims, and the
+R-5 full-drive acceptance — park → distinct-human approval → one signed
+dispatch → job 2 terminal **successful**). That drive's two observations were
+spiked in the
+[approval-lifecycle consistency memo](../workspace/approval-lifecycle-consistency-spike.md),
+operator-ratified, promoted to
+[SPEC-087](../specs/SPEC-087-approval-lifecycle-consistency/spec.md), and
+**delivered the same day as v0.69.0**: past-TTL orphaned pending confirmations
+reconcile to `expired` on inbox load (claim-once, both backends) with a lazy
+confirm-route **410** instead of an opaque 404, and the confirm-bridge action
+is batch-scoped so a read-only park is owner-confirmable while every mutation
+still demands the distinct approver — live-verified on dev-k8s, agent-platform
+only, no contract/policy/schema change.
+
 The theme's central scoping finding (recorded in the
 [machine-consumer credential memo](../workspace/machine-consumer-credential-model-spike.md)):
 the long-standing "`client_credentials` gap" label conflates two planes — the

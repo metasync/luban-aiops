@@ -144,6 +144,10 @@ class ConfirmationRecordStore(Protocol):
         decision: str | None,
     ) -> None: ...
 
+    def expire_stale_pending(
+        self, stale_after_seconds: float
+    ) -> list[dict[str, Any]]: ...
+
     def load_for_session(self, session_id: str) -> list[dict[str, Any]]: ...
 
     def load_record(
@@ -203,6 +207,51 @@ class InMemoryConfirmationRecordStore:
         record["decider_user_id"] = decider_user_id
         record["decision"] = decision
         record["decided_at"] = _utc_now_iso()
+
+    def expire_stale_pending(
+        self, stale_after_seconds: float
+    ) -> list[dict[str, Any]]:
+        """Close pending confirmation parks past the HITL TTL (SPEC-087 R-1).
+
+        TTL alone is the authority — no registry/session consultation — so
+        the sweep is multi-replica-safe; the claim-once ``mark_resolved``
+        keeps a racing approve/sweep to exactly one outcome. ``0`` closes
+        every pending confirmation (bridging disabled: no live park can
+        exist). Clarification rows are out of scope (SPEC-087 Non-Goals).
+        Returns the reconciled (session_id, confirm_id) pairs for logging.
+        """
+        cutoff = datetime.now(timezone.utc) - timedelta(
+            seconds=max(stale_after_seconds, 0)
+        )
+        reconciled: list[dict[str, Any]] = []
+        for record in list(self._by_confirm_id.values()):
+            if record["status"] != "pending":
+                continue
+            if record.get("park_kind", "confirmation") != "confirmation":
+                continue
+            try:
+                parked = datetime.fromisoformat(
+                    str(record.get("parked_at") or "").replace("Z", "+00:00")
+                )
+            except ValueError:
+                continue
+            if parked > cutoff:
+                continue
+            self.mark_resolved(
+                record["session_id"],
+                record["confirm_id"],
+                "expired",
+                None,
+                None,
+            )
+            if record["status"] == "expired":
+                reconciled.append(
+                    {
+                        "session_id": record["session_id"],
+                        "confirm_id": record["confirm_id"],
+                    }
+                )
+        return reconciled
 
     def load_for_session(self, session_id: str) -> list[dict[str, Any]]:
         rows = [
@@ -525,6 +574,20 @@ UPDATE confirmation_records
    AND parked_at <= now() - make_interval(secs => %(stale_after_seconds)s)
 """
 
+# Runtime sweep (SPEC-087 R-1): the same claim-once TTL closure as the
+# startup sweep, scoped to confirmation parks (clarification reconciliation
+# is a noted analog, out of scope) and returning the reconciled pairs for
+# structured logging. Triggered on approver-inbox load; TTL alone is the
+# authority, so no registry/session consultation and no background task.
+_EXPIRE_STALE_PENDING_CONFIRMATIONS = """
+UPDATE confirmation_records
+   SET status = 'expired', decided_at = now()
+ WHERE status = 'pending'
+   AND park_kind = 'confirmation'
+   AND parked_at <= now() - make_interval(secs => %(stale_after_seconds)s)
+RETURNING session_id, confirm_id
+"""
+
 _SWEEP_LIMIT = 100
 
 SyncConnectFactory = Callable[[], Iterator[Any]]
@@ -730,6 +793,29 @@ class PostgresConfirmationRecordStore:
                     },
                 )
             conn.commit()
+
+    def expire_stale_pending(
+        self, stale_after_seconds: float
+    ) -> list[dict[str, Any]]:
+        """Close pending confirmation parks past the HITL TTL (SPEC-087 R-1).
+
+        One claim-once UPDATE (``status = 'pending'`` in the WHERE clause is
+        the guard, same shape as ``_MARK_RESOLVED``); decider/decision stay
+        NULL — the same shape the live expiry writes. ``0`` closes every
+        pending confirmation, mirroring the startup sweep's disabled-bridge
+        semantics.
+        """
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    _EXPIRE_STALE_PENDING_CONFIRMATIONS,
+                    {"stale_after_seconds": max(stale_after_seconds, 0)},
+                )
+                rows = cur.fetchall()
+            conn.commit()
+        return [
+            {"session_id": row[0], "confirm_id": row[1]} for row in rows
+        ]
 
     def load_for_session(self, session_id: str) -> list[dict[str, Any]]:
         with self._connect() as conn:

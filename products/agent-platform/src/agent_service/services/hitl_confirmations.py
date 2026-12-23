@@ -222,15 +222,22 @@ class PendingConfirmation:
     def highest_action(self) -> str | None:
         """The strictest policy action in the parked batch (SPEC-030 R-3).
 
+        SPEC-087 R-3: the aggregation is scoped to the batch's own calls —
+        the same per-call ``risk_levels`` lookup ``pending_calls_payload``
+        performs — so a read-only park in a write-bearing toolkit bridges
+        to ``tools:invoke``, not the toolkit's strictest tier.
+
         ``tools:mutate`` wins over ``tools:invoke``; ``None`` means no call
         carries a gateway risk tier (task tools), which the confirm bridge
         treats as the implicit no-rule path.
         """
-        actions = {
-            action
-            for risk_level in self.risk_levels.values()
-            if (action := RISK_LEVEL_ACTIONS.get(risk_level))
-        }
+        actions = set()
+        for tool_call in self.tool_calls:
+            sanitized = str(getattr(tool_call, "name", "") or "")
+            risk_level = self.risk_levels.get(sanitized)
+            action = RISK_LEVEL_ACTIONS.get(risk_level) if risk_level else None
+            if action:
+                actions.add(action)
         if "tools:mutate" in actions:
             return "tools:mutate"
         if "tools:invoke" in actions:

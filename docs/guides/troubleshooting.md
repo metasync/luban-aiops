@@ -946,7 +946,10 @@ attribution — this is the race-safe path, not an error.
 - Approvers can verify the outcome in the Approvals view's History section
   (decisions stay listed for 30 days).
 - A `404` on confirm, by contrast, means the confirm id is unknown or was
-  never parked — re-check the session/card you are acting on.
+  never parked — re-check the session/card you are acting on. A `410
+  confirmation expired` means the park outlived its TTL without a live
+  counterpart (evicted session or restart); since SPEC-087 the durable
+  record reconciles to `expired` and the item moves to History.
 
 ## Symptom: A pending confirmation shows "expired" after a service restart
 
@@ -957,7 +960,11 @@ confirmation records older than the HITL confirmation TTL
 (SPEC-031), so the card stays visible in
 the transcript and the approver inbox with an accurate state instead of
 hanging forever. Younger pending rows stay untouched — they may still be
-answerable on a live replica.
+answerable on a live replica. Since SPEC-087 the same TTL closure also
+runs on every approver-inbox load, so an orphan whose live session was
+idle-evicted (without any restart) reconciles to `expired` the next time
+the inbox is opened, and deciding it answers `410 confirmation expired`
+instead of an opaque 404.
 
 **Resolution:**
 

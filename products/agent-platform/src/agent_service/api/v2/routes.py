@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import AsyncIterator
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Header, HTTPException, Query
@@ -840,8 +841,24 @@ async def chat_confirm(
     """
     user_id = _user_id(x_user_id)
     request_id = x_request_id or "untracked"
-    session = get_session(body.session_id)
     kernel = get_runtime_kernel()
+    try:
+        session = get_session(body.session_id)
+    except HTTPException as exc:
+        # SPEC-087 R-2: a TTL-evicted session can leave a durable pending
+        # orphan; past its TTL the confirm answers 410 (an outcome), not an
+        # opaque 404. Verify the requester first — the reconciliation is a
+        # decision-path answer, not an unauthenticated probe. Unknown
+        # sessions/ids keep the anti-enumeration 404.
+        if exc.status_code != 404:
+            raise
+        await _verified_requester(authorization, user_id)
+        _reconcile_orphaned_confirmation(
+            body.session_id,
+            body.confirm_id,
+            kernel.settings.hitl_confirm_timeout,
+        )
+        raise
     await _verified_requester(authorization, user_id)
     registry = get_confirmation_registry()
     candidate = registry.peek_parked(session.session_id)
@@ -893,6 +910,13 @@ async def chat_confirm(
                     "decided_at": record["decided_at"],
                 },
             ) from None
+        # SPEC-087 R-2: a past-TTL pending record whose registry entry is
+        # gone reconciles to 410 expired; within-TTL misses keep the 404.
+        _reconcile_orphaned_confirmation(
+            session.session_id,
+            body.confirm_id,
+            kernel.settings.hitl_confirm_timeout,
+        )
         raise HTTPException(
             status_code=404, detail="confirmation not found"
         ) from None
@@ -1449,6 +1473,59 @@ def _resolved_record(session_id: str, confirm_id: str) -> dict | None:
     if record is None or record["status"] == "pending":
         return None
     return record
+
+
+def _reconcile_orphaned_confirmation(
+    session_id: str, confirm_id: str, timeout: float
+) -> None:
+    """SPEC-087 R-2: reconcile a past-TTL pending orphan on the confirm path.
+
+    A durable pending record whose live entry is gone and whose TTL has
+    elapsed is definitionally unconfirmable: close it claim-once (racing
+    the inbox sweep to exactly one outcome) and answer 410 with the same
+    expired detail the live-expiry branch uses. TTL alone is the authority
+    — no registry/session consultation. Unknown ids, within-TTL records,
+    and store failures keep the caller's existing 404 posture.
+    """
+    try:
+        record = CONFIRMATION_RECORD_STORE.load_record(session_id, confirm_id)
+    except Exception as exc:
+        LOGGER.warning(
+            "confirmation record store unreadable for %s: %s",
+            session_id,
+            exc,
+        )
+        return
+    if record is None or record["status"] != "pending":
+        return
+    try:
+        parked = datetime.fromisoformat(
+            str(record.get("parked_at") or "").replace("Z", "+00:00")
+        )
+    except ValueError:
+        return
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=max(timeout, 0))
+    if parked > cutoff:
+        return
+    try:
+        CONFIRMATION_RECORD_STORE.mark_resolved(
+            session_id, confirm_id, "expired", None, None
+        )
+    except Exception as exc:
+        LOGGER.warning(
+            "confirmation orphan reconciliation failed for %s/%s: %s",
+            session_id,
+            confirm_id,
+            exc,
+        )
+        return
+    LOGGER.info(
+        "confirmation reconciled: session=%s confirm=%s status=expired "
+        "(past TTL, live entry gone)",
+        session_id,
+        confirm_id,
+    )
+    raise HTTPException(status_code=410, detail="confirmation expired")
 
 
 _STREAM_EVENT_TYPES = frozenset(
@@ -2994,6 +3071,26 @@ async def list_confirmations(
     100-row cap silently dropped older decisions as volume grew.
     """
     _user_id(x_user_id)
+
+    # SPEC-087 R-1: reconcile past-TTL pending orphans before loading the
+    # queue — TTL alone is the authority (multi-replica-safe), claim-once
+    # against a racing approve. Bounded staleness with an idle inbox is the
+    # ratified trade-off (no background sweeper); a sweep failure never
+    # fails the inbox load (best-effort store posture).
+    try:
+        reconciled = CONFIRMATION_RECORD_STORE.expire_stale_pending(
+            get_runtime_kernel().settings.hitl_confirm_timeout
+        )
+    except Exception as exc:
+        LOGGER.warning("confirmation expiry sweep failed: %s", exc)
+        reconciled = []
+    for row in reconciled:
+        LOGGER.info(
+            "confirmation reconciled: session=%s confirm=%s status=expired "
+            "(inbox TTL sweep)",
+            row["session_id"],
+            row["confirm_id"],
+        )
 
     def _shape(record: dict) -> dict:
         session = SESSION_STORE.get_session(record["session_id"])

@@ -10,6 +10,13 @@ waves and validation outcomes rather than published product releases.
 
 ## Available Notes
 
+- `2026-12-22-spec-087-approval-lifecycle-consistency.md`
+  - minor (v0.69.0) — SPEC-087 approval-lifecycle consistency: past-TTL
+    orphaned pending confirmations reconcile to `expired` on inbox load
+    (claim-once, both backends) and stale confirms answer 410 instead of an
+    opaque 404; the confirm-bridge action is batch-scoped so read-only parks
+    are owner-confirmable while every mutation still demands the distinct
+    approver. Live-verified on dev-k8s; no contract/policy/schema change.
 - `2026-12-22-spec-086-write-tier-review-remediation.md`
   - patch (v0.68.1) — post-release review remediation of the SPEC-086
     v0.68.0 train: recursive declared-key projection paired with the

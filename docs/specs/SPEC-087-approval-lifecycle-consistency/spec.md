@@ -2,10 +2,11 @@
 
 ## Status
 
-- status: `approved`
+- status: `delivered`
 - owner: chi
 - created: 2026-12-22
 - approved: 2026-12-22
+- delivered: 2026-12-22 as v0.69.0
 - release slice: R4 approval-gated bounded action hardening (the
   SPEC-020/030/031/036 confirmation family); surfaced by the SPEC-086 R-5
   full-drive under R6; target **v0.69.0**, pinned on approval
@@ -258,3 +259,10 @@ R-4 pins it with scenario proofs.
 - 2026-12-22: approved (`draft → approved`); OQ-6 resolved — target
   **v0.69.0** pinned; binding [plan](plan.md) / [tasks](tasks.md) authored;
   implementation authorized to begin.
+- 2026-12-22: delivered as **v0.69.0** (`in-progress → delivered`). R-1..R-4
+  implemented in `products/agent-platform` only (+22 tests; suite 2580 passed
+  + 32 subtests); root `make verify` green; R-5 live verification on dev-k8s
+  passed all three proofs (read park owner-approved `79d5b8ba`, launch park
+  approver-gated `a339daab`, stale confirm 410 `d0c58432`, inbox sweep into
+  History as `expired`) — evidence in [tasks](tasks.md). Living docs, spec
+  index, CHANGELOG, and release note reconciled.

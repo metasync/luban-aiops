@@ -409,6 +409,112 @@ class TestInMemoryStore:
     def test_is_ready(self) -> None:
         assert InMemoryConfirmationRecordStore().is_ready() is True
 
+    # --- SPEC-087 R-1: inbox-load TTL expiry sweep ---
+
+    def test_expire_stale_pending_closes_past_ttl_with_no_decider(self) -> None:
+        """A past-TTL pending confirmation is definitionally unconfirmable;
+        the sweep writes the same shape the live expiry writes."""
+        store = InMemoryConfirmationRecordStore()
+        now = datetime.now(timezone.utc)
+        store.save_parked(
+            _record("cf-old", parked_at=now - timedelta(seconds=601))
+        )
+        reconciled = store.expire_stale_pending(600)
+        assert reconciled == [{"session_id": "ses-1", "confirm_id": "cf-old"}]
+        record = store.load_record("ses-1", "cf-old")
+        assert record["status"] == "expired"
+        assert record["decider_user_id"] is None
+        assert record["decision"] is None
+        assert record["decided_at"] is not None
+
+    def test_expire_stale_pending_leaves_within_ttl_untouched(self) -> None:
+        """SPEC-036 R-2: live parked work cannot be hidden — a within-TTL
+        park stays pending even when its live counterpart is already gone
+        (the documented restart boundary)."""
+        store = InMemoryConfirmationRecordStore()
+        now = datetime.now(timezone.utc)
+        store.save_parked(
+            _record("cf-young", parked_at=now - timedelta(seconds=599))
+        )
+        assert store.expire_stale_pending(600) == []
+        assert store.load_record("ses-1", "cf-young")["status"] == "pending"
+
+    def test_expire_stale_pending_never_rewrites_resolved(self) -> None:
+        """SPEC-031 R-4 claim-once: a resolved record is never rewritten,
+        however old its park."""
+        store = InMemoryConfirmationRecordStore()
+        now = datetime.now(timezone.utc)
+        store.save_parked(
+            _record("cf-done", parked_at=now - timedelta(seconds=601))
+        )
+        store.mark_resolved("ses-1", "cf-done", "approved", "bob", "approve")
+        assert store.expire_stale_pending(600) == []
+        record = store.load_record("ses-1", "cf-done")
+        assert record["status"] == "approved"
+        assert record["decider_user_id"] == "bob"
+
+    def test_expire_stale_pending_race_yields_one_outcome(self) -> None:
+        """A racing approve and sweep yield exactly one outcome in either
+        interleaving (claim-once on both paths)."""
+        now = datetime.now(timezone.utc)
+        old = now - timedelta(seconds=601)
+        # Approve wins the race.
+        store = InMemoryConfirmationRecordStore()
+        store.save_parked(_record("cf-1", parked_at=old))
+        store.mark_resolved("ses-1", "cf-1", "approved", "bob", "approve")
+        assert store.expire_stale_pending(600) == []
+        assert store.load_record("ses-1", "cf-1")["status"] == "approved"
+        # Sweep wins the race.
+        store = InMemoryConfirmationRecordStore()
+        store.save_parked(_record("cf-1", parked_at=old))
+        assert len(store.expire_stale_pending(600)) == 1
+        store.mark_resolved("ses-1", "cf-1", "approved", "bob", "approve")
+        record = store.load_record("ses-1", "cf-1")
+        assert record["status"] == "expired"
+        assert record["decider_user_id"] is None
+
+    def test_expire_stale_pending_skips_clarification_rows(self) -> None:
+        """Clarification-park reconciliation is a noted analog, out of the
+        ratified scope (SPEC-087 Non-Goals)."""
+        store = InMemoryConfirmationRecordStore()
+        now = datetime.now(timezone.utc)
+        store.save_parked(
+            _record(
+                "cf-clar",
+                parked_at=now - timedelta(seconds=601),
+                park_kind="clarification",
+            )
+        )
+        assert store.expire_stale_pending(600) == []
+        assert store.load_record("ses-1", "cf-clar")["status"] == "pending"
+
+    def test_expire_stale_pending_zero_timeout_closes_all_pending(self) -> None:
+        """Bridging disabled (``0``): no live park can exist anywhere, so
+        every pending confirmation closes — the startup sweep semantics."""
+        store = InMemoryConfirmationRecordStore()
+        store.save_parked(_record("cf-1"))
+        store.save_parked(_record("cf-2"))
+        reconciled = store.expire_stale_pending(0)
+        assert {row["confirm_id"] for row in reconciled} == {"cf-1", "cf-2"}
+        assert store.load_pending_inbox() == []
+
+    def test_expired_row_moves_from_pending_inbox_to_history(self) -> None:
+        """The reconciled orphan surfaces in inbox history as expired,
+        never in the pending queue (SPEC-031 R-4: an outcome, not a
+        disappearance)."""
+        store = InMemoryConfirmationRecordStore()
+        now = datetime.now(timezone.utc)
+        store.save_parked(
+            _record("cf-old", parked_at=now - timedelta(seconds=601))
+        )
+        assert len(store.load_pending_inbox()) == 1
+        store.expire_stale_pending(600)
+        assert store.load_pending_inbox() == []
+        history, total = store.load_inbox_history(10, 0)
+        assert total == 1
+        assert history[0]["confirm_id"] == "cf-old"
+        assert history[0]["status"] == "expired"
+
 
 # --- Postgres backend (fake driver) ---
 
@@ -491,6 +597,39 @@ class TestPostgresStore:
         update = next(call for call in calls if "sql" in call)
         assert "UPDATE confirmation_records" in update["sql"]
         assert "AND status = 'pending'" in update["sql"]
+
+    def test_expire_stale_pending_sql_shape_and_returned_pairs(self) -> None:
+        """SPEC-087 R-1: one claim-once UPDATE scoped to confirmation parks
+        past the TTL, returning the reconciled pairs for logging; ``0``
+        mirrors the startup sweep's disabled-bridge semantics."""
+        calls: list[dict] = []
+        rows = [("ses-1", "cf-1"), ("ses-2", "cf-2")]
+        store = PostgresConfirmationRecordStore(
+            db_url="postgresql://fake", connect=_fake_connect(calls, rows=rows)
+        )
+        reconciled = store.expire_stale_pending(600)
+        assert reconciled == [
+            {"session_id": "ses-1", "confirm_id": "cf-1"},
+            {"session_id": "ses-2", "confirm_id": "cf-2"},
+        ]
+        update = next(call for call in calls if "sql" in call)
+        assert "UPDATE confirmation_records" in update["sql"]
+        assert "SET status = 'expired', decided_at = now()" in update["sql"]
+        assert "WHERE status = 'pending'" in update["sql"]
+        assert "AND park_kind = 'confirmation'" in update["sql"]
+        assert "parked_at <= now() - make_interval" in update["sql"]
+        assert "RETURNING session_id, confirm_id" in update["sql"]
+        assert update["params"] == {"stale_after_seconds": 600}
+        assert any(call.get("commit") for call in calls)
+
+    def test_expire_stale_pending_clamps_negative_ttl(self) -> None:
+        calls: list[dict] = []
+        store = PostgresConfirmationRecordStore(
+            db_url="postgresql://fake", connect=_fake_connect(calls)
+        )
+        store.expire_stale_pending(-5)
+        update = next(call for call in calls if "sql" in call)
+        assert update["params"] == {"stale_after_seconds": 0}
 
     def test_save_parked_wraps_pending_calls_in_jsonb_and_bounds(self) -> None:
         from psycopg.types.json import Jsonb
@@ -935,6 +1074,155 @@ def test_confirm_pending_record_without_registry_stays_404() -> None:
         headers={"X-User-ID": "alice"},
     )
     assert response.status_code == 404
+
+
+# --- SPEC-087 R-2: lazy confirm-route reconciliation (410, not opaque 404) ---
+
+
+def test_confirm_past_ttl_orphan_returns_410_and_expires_record() -> None:
+    """A past-TTL pending record whose registry entry is gone answers the
+    expired outcome and reconciles durably (claim-once, no decider)."""
+    client = _client()
+    session = client.post("/api/v2/sessions", headers={"X-User-ID": "alice"})
+    session_id = session.json()["session_id"]
+    now = datetime.now(timezone.utc)
+    CONFIRMATION_RECORD_STORE.save_parked(
+        _record("cf-orphan", session_id=session_id,
+                parked_at=now - timedelta(seconds=601))
+    )
+    response = client.post(
+        "/api/v2/chat/confirm",
+        json={
+            "session_id": session_id,
+            "confirm_id": "cf-orphan",
+            "decision": "approve",
+        },
+        headers={"X-User-ID": "bob-approver"},
+    )
+    assert response.status_code == 410
+    assert response.json()["detail"] == "confirmation expired"
+    record = CONFIRMATION_RECORD_STORE.load_record(session_id, "cf-orphan")
+    assert record["status"] == "expired"
+    assert record["decider_user_id"] is None
+    assert record["decision"] is None
+    assert record["decided_at"] is not None
+
+
+def test_confirm_past_ttl_orphan_with_evicted_session_returns_410() -> None:
+    """The SPEC-086 R-5 drive finding F-1: the live session was TTL-evicted
+    but the durable record stayed pending — approving it now answers 410,
+    not the opaque 404 'session not found'."""
+    client = _client()
+    now = datetime.now(timezone.utc)
+    CONFIRMATION_RECORD_STORE.save_parked(
+        _record("cf-orphan", session_id="ses-evicted",
+                parked_at=now - timedelta(seconds=601))
+    )
+    response = client.post(
+        "/api/v2/chat/confirm",
+        json={
+            "session_id": "ses-evicted",
+            "confirm_id": "cf-orphan",
+            "decision": "approve",
+        },
+        headers={"X-User-ID": "bob-approver"},
+    )
+    assert response.status_code == 410
+    assert response.json()["detail"] == "confirmation expired"
+    record = CONFIRMATION_RECORD_STORE.load_record("ses-evicted", "cf-orphan")
+    assert record["status"] == "expired"
+    assert record["decider_user_id"] is None
+
+
+def test_confirm_unknown_session_unknown_confirm_stays_404() -> None:
+    """Anti-enumeration: a genuinely unknown id keeps the 404 posture."""
+    client = _client()
+    response = client.post(
+        "/api/v2/chat/confirm",
+        json={
+            "session_id": "no-such-session",
+            "confirm_id": "no-such-confirm",
+            "decision": "approve",
+        },
+        headers={"X-User-ID": "alice"},
+    )
+    assert response.status_code == 404
+
+
+def test_confirm_within_ttl_orphan_with_evicted_session_stays_404() -> None:
+    """The bounded restart window: a within-TTL record whose live session
+    is gone keeps today's behavior (Non-Goals — within-TTL recovery)."""
+    client = _client()
+    CONFIRMATION_RECORD_STORE.save_parked(
+        _record("cf-young", session_id="ses-evicted")
+    )
+    response = client.post(
+        "/api/v2/chat/confirm",
+        json={
+            "session_id": "ses-evicted",
+            "confirm_id": "cf-young",
+            "decision": "approve",
+        },
+        headers={"X-User-ID": "bob-approver"},
+    )
+    assert response.status_code == 404
+    assert (
+        CONFIRMATION_RECORD_STORE.load_record("ses-evicted", "cf-young")["status"]
+        == "pending"
+    )
+
+
+def test_confirm_orphan_race_with_inbox_sweep_yields_one_outcome() -> None:
+    """R-1/R-2 race: the confirm reconciles first (410); the later inbox
+    sweep never rewrites the outcome (claim-once, decided_at stable)."""
+    client = _client()
+    session = client.post("/api/v2/sessions", headers={"X-User-ID": "alice"})
+    session_id = session.json()["session_id"]
+    now = datetime.now(timezone.utc)
+    CONFIRMATION_RECORD_STORE.save_parked(
+        _record("cf-orphan", session_id=session_id,
+                parked_at=now - timedelta(seconds=601))
+    )
+    response = client.post(
+        "/api/v2/chat/confirm",
+        json={
+            "session_id": session_id,
+            "confirm_id": "cf-orphan",
+            "decision": "approve",
+        },
+        headers={"X-User-ID": "bob-approver"},
+    )
+    assert response.status_code == 410
+    decided_at = CONFIRMATION_RECORD_STORE.load_record(
+        session_id, "cf-orphan"
+    )["decided_at"]
+    inbox = client.get("/api/v2/confirmations", headers={"X-User-ID": "bob-approver"})
+    assert inbox.status_code == 200
+    record = CONFIRMATION_RECORD_STORE.load_record(session_id, "cf-orphan")
+    assert record["status"] == "expired"
+    assert record["decided_at"] == decided_at
+
+
+def test_inbox_load_reconciles_past_ttl_orphan_into_history() -> None:
+    """SPEC-087 R-1 wiring: the inbox load sweeps the orphan out of the
+    pending queue into history as expired; the within-TTL park stays."""
+    client = _client()
+    now = datetime.now(timezone.utc)
+    CONFIRMATION_RECORD_STORE.save_parked(
+        _record("cf-old", session_id="ses-evicted",
+                parked_at=now - timedelta(seconds=601))
+    )
+    CONFIRMATION_RECORD_STORE.save_parked(_record("cf-young"))
+    response = client.get(
+        "/api/v2/confirmations", headers={"X-User-ID": "bob-approver"}
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert [row["confirm_id"] for row in body["confirmations"]] == ["cf-young"]
+    expired = [row for row in body["history"] if row["confirm_id"] == "cf-old"]
+    assert len(expired) == 1
+    assert expired[0]["status"] == "expired"
+    assert expired[0]["decider_user_id"] is None
 
 
 def test_pending_confirmation_falls_back_to_durable_store() -> None:

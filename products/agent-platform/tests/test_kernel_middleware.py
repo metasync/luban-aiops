@@ -468,6 +468,46 @@ class GatewayPermissionMiddlewareTests(unittest.TestCase):
         self.assertEqual(decision.behavior, PermissionBehavior.ASK)
         self.assertEqual(calls, [])
 
+    def test_write_after_approved_read_park_reasks(self) -> None:
+        """SPEC-087 R-4 no-new-authority proof: the batch-scoped tier
+        bridge is defense-in-depth, not the only gate. A read-only park
+        confirmed at ``tools:invoke`` marks only its own calls ALLOWED; a
+        subsequent write call re-traverses the middleware fresh (PENDING)
+        and ASKs — it parks its own tier_2 card and never rides the read
+        confirmation to execution."""
+        from agentscope.message import ToolCallState
+        from agentscope.permission import (
+            PermissionBehavior,
+            PermissionDecision,
+        )
+
+        mw = GatewayPermissionMiddleware()
+        read_tool = _StubTool(
+            "ansible_get_job", gateway_tool_name="ansible.get_job",
+            is_read_only=True,
+        )
+        already_allowed = PermissionDecision(
+            behavior=PermissionBehavior.ALLOW,
+            message="Already allowed by user confirmation.",
+        )
+        read_decision, _ = self._decide(
+            mw, read_tool, next_decision=already_allowed,
+            tool_call=SimpleNamespace(state=ToolCallState.ALLOWED),
+        )
+        self.assertEqual(read_decision.behavior, PermissionBehavior.ALLOW)
+
+        write_tool = _StubTool(
+            "ansible_launch_job_template",
+            gateway_tool_name="ansible.launch_job_template",
+            is_read_only=False,
+        )
+        write_decision, write_calls = self._decide(
+            mw, write_tool,
+            tool_call=SimpleNamespace(state=ToolCallState.PENDING),
+        )
+        self.assertEqual(write_decision.behavior, PermissionBehavior.ASK)
+        self.assertEqual(write_calls, [])
+
     def _stopped_guard(self):
         from agent_service.services.execution_run_guard import (
             RunGuard,
