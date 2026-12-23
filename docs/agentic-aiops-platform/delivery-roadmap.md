@@ -673,7 +673,13 @@ reconcile to `expired` on inbox load (claim-once, both backends) with a lazy
 confirm-route **410** instead of an opaque 404, and the confirm-bridge action
 is batch-scoped so a read-only park is owner-confirmable while every mutation
 still demands the distinct approver — live-verified on dev-k8s, agent-platform
-only, no contract/policy/schema change.
+only, no contract/policy/schema change. The v0.69.0 train's code & doc review
+closed as **v0.69.1** (2026-12-23): orphan reconciliation now answers the
+truthful structured 409 `already_resolved` when a racing within-TTL approve
+won the claim-once write — never a false 410 over an approved record — with a
+regression test, and the R-1 evidence wording was scoped to the shipped
+memory-behavioral + Postgres SQL-shape test shape; no requirement, contract,
+or authority change.
 
 The theme's central scoping finding (recorded in the
 [machine-consumer credential memo](../workspace/machine-consumer-credential-model-spike.md)):

@@ -11,6 +11,34 @@ portal is enforced by `make validate-version`.
 Versions prior to 0.1.0 were not numbered; Release 0 foundation work and
 Release 1 entries are grouped retrospectively under 0.1.0.
 
+## 0.69.1 — 2026-12-23
+
+Post-release code & doc review remediation for the SPEC-087 v0.69.0
+delivery train. No requirement, contract, or authority change: one
+race-truthfulness fix with a regression test, and record corrections.
+
+### Fixed
+
+- **Orphan reconciliation answers the truthful racing outcome (review
+  M-1).** `_reconcile_orphaned_confirmation` now re-reads the durable
+  record after its claim-once expired write: a racing within-TTL approve
+  that won the outcome in the claim→persist window (cross-replica clock
+  skew) answers the structured **409 `already_resolved`** — same detail
+  shape as the SPEC-031 R-4 path — instead of a false `410 expired` over
+  an approved record, and the reconciliation log line only fires for an
+  actual expired outcome. Mirrors the memory sweep's existing post-write
+  guard; a regression test injects the racing approve. The durable
+  claim-once invariant was already correct (exactly one stored outcome,
+  no double execution); this restores response and log truthfulness.
+
+### Changed
+
+- **Evidence wording scoped to what shipped (review N-1).** The SPEC-087
+  R-1 acceptance parenthetical and plan.md Test Strategy now state the
+  delivered test shape — memory behavioral scenario suite + Postgres
+  SQL-shape pins (the test file's house convention) — matching the
+  tasks.md record; correction logged in the spec changelog.
+
 ## 0.69.0 — 2026-12-22
 
 SPEC-087 approval-lifecycle consistency: the two defects the SPEC-086 R-5
