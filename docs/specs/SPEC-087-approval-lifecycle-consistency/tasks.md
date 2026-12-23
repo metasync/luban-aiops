@@ -90,3 +90,16 @@ and the release surfaces recorded at the v0.69.1 delivery gate below.
 - [x] root `make verify` green at 0.69.1 (VERIFY_EXIT=0; SPEC-063 campaign 797 passed / 2 deselected in 37:17, `.s0691-verify.log`)
 - [x] 27-surface bump + CHANGELOG + release note + index/roadmap reconciled (validate-version OK at 0.69.1; docs-check PASS; release note `2026-12-23-spec-087-review-remediation.md`)
 - [x] split commits + annotated tag `v0.69.1`; L3 deep review and push gated separately
+
+### v0.69.1 deployment (2026-12-24)
+
+Operator-gated rebuild + redeploy of the clean coordinated tag
+`0.69.1-dev-k8s-7f01c663` to dev-k8s: `make build` exit 0 (Docker Hub was
+unreachable from this network — DNS pollution + registry 502; the two
+portal base images `node:22-alpine` / `nginxinc/nginx-unprivileged:1.27-alpine`
+were pulled at `linux/amd64` from the DaoCloud mirror and retagged locally,
+an environment workaround with no repo change), `make deploy` exit 0 on
+the first attempt. Smoke: 16/16 pods Running/Ready; agent-service,
+tool-gateway, and web-ui all on `0.69.1-dev-k8s-7f01c663`; portal HTTPS 200.
+The cluster now runs the M-1 fix (previously the pre-delivery dirty-tag
+image).
