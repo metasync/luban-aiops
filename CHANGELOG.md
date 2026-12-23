@@ -11,6 +11,33 @@ portal is enforced by `make validate-version`.
 Versions prior to 0.1.0 were not numbered; Release 0 foundation work and
 Release 1 entries are grouped retrospectively under 0.1.0.
 
+## 0.69.0 — 2026-12-22
+
+SPEC-087 approval-lifecycle consistency: the two defects the SPEC-086 R-5
+full-drive evidenced on dev-k8s, closed with no contract, policy-bundle,
+schema, audit-enum, or ADR change and no new authority.
+
+### Fixed
+
+- **Orphaned pending confirmations reconcile truthfully (SPEC-087 R-1/R-2).**
+  A durable pending confirmation whose live session was TTL-evicted (or whose
+  registry entry died with a restart) no longer stays `pending` forever:
+  loading the approver inbox sweeps past-TTL pending confirmations to
+  `expired` through the claim-once path (both memory and Postgres backends;
+  within-TTL and resolved records are never touched), and confirming a stale
+  orphan answers **410 `confirmation expired`** instead of an opaque 404.
+  The always-complete inbox invariant holds — reconciled items move to
+  History as `expired`, never silently disappear.
+- **Confirm-bridge action is batch-scoped (SPEC-087 R-3).**
+  `HitlConfirmationBatch.highest_action()` now derives the strictest action
+  from the parked batch's own calls, matching its documented SPEC-030 R-3
+  contract. A read-only park in a write-bearing toolkit bridges
+  `tools:invoke` and is **owner-confirmable**; any write/admin call in the
+  batch still bridges `tools:mutate` (tier_2, distinct approver,
+  self-approval block unchanged). Live-verified on dev-k8s: the operator
+  confirmed their own `ansible.get_job` park while the launch park still
+  demanded the designated approver.
+
 ## 0.68.1 — 2026-12-22
 
 Post-release code & doc review remediation for the SPEC-086 v0.68.0
