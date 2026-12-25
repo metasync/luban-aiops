@@ -92,9 +92,24 @@ version bump, release, and deployment remain separate gates.
       VERSION + 26 product surfaces (8 pyproject + 8 metadata + 2 __init__ +
       8 uv.lock); `make validate-version` OK (all products and portal match
       VERSION=0.70.0); `make docs-check` PASS (pre-existing warnings only)
-- [ ] split commits + annotated tag v0.70.0 (commit gate)
-- [ ] L3 deep review (scan gate) + push (push gate)
-- [ ] rebuild + redeploy clean coordinated tag (deployment gate)
+- [x] split commits + annotated tag v0.70.0 (commit gate) — implementation
+      `cda5a86f` feat(spec-088) (9 files, +1014/−108); docs sweep `ab6e3f83`
+      docs(spec-088); bump `b4bcd535` chore 0.70.0 27-surface lockstep;
+      annotated tag `v0.70.0` on the bump commit
+- [ ] L3 deep review (scan gate) + push (push gate) — L3 deep review ran
+      2026-12-26 on the committed set: **no security issues found**.
+      **Push environment-blocked**: github.com git transports all fail from
+      the host (smart-HTTPS `/info/refs` connect timeout after 75 s, SSH 22
+      and SSH-over-443 also time out) while plain `https://github.com`
+      answers 200 — a network-path block, not a repo/credential failure.
+      `origin/main` stays at `7f01c663`; retry the push when the network
+      path recovers (SPEC-069 env-blocked precedent).
+- [x] rebuild + redeploy clean coordinated tag (deployment gate) —
+      **BUILD_EXIT=0 / DEPLOY_EXIT=0** first try, images
+      `0.70.0-dev-k8s-b4bcd535` (clean — no `-dirty`, built from the clean
+      tree at tag `v0.70.0`); smoke 2026-12-26: 16/16 pods Running,
+      tool-gateway image `luban-aiops/tool-gateway:0.70.0-dev-k8s-b4bcd535`,
+      portal 200 (`.s088-deploy-0700.log`)
 
 ## Live-drive evidence
 
