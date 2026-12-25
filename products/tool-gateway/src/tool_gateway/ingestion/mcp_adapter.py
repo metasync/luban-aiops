@@ -124,19 +124,32 @@ def _type_ok(expected: str, value: Any) -> bool:
     return True  # an unknown/absent type keyword imposes no constraint
 
 
+def _const_ok(expected: Any, value: Any) -> bool:
+    """SPEC-088 R-1: declared-``const`` equality (bool is not an int, as in
+    ``_type_ok``) so a pinned ``true`` can never be satisfied by ``1``."""
+    if isinstance(expected, bool) != isinstance(value, bool):
+        return False
+    return bool(value == expected)
+
+
 def validate_parameters(schema: dict, parameters: Any) -> str | None:
     """Validate untrusted LLM parameters against a gateway-owned schema.
 
     A lightweight JSON-Schema subset (``required`` presence + scalar ``type`` +
-    integer ``minimum``/``maximum``) matching the ad-hoc discipline the other
-    connectors use. Returns an error message or ``None``; never raises, so a bad
-    parameter surfaces as a structured ``INVALID_PARAMETERS`` result.
+    integer ``minimum``/``maximum`` + ``const`` equality) matching the ad-hoc
+    discipline the other connectors use. Returns an error message or ``None``;
+    never raises, so a bad parameter surfaces as a structured
+    ``INVALID_PARAMETERS`` result.
 
     SPEC-086 A-1: an ``object``-typed property that declares nested
     ``properties`` is validated recursively (same subset, dotted error paths),
     so a bounded argument object such as ``extra_vars`` carries the same
     gateway-owned discipline as the top level. An object without declared
     nested properties imposes no nested constraint — unchanged behavior.
+
+    SPEC-088 R-1: a declared ``const`` pins the value fail-closed at both
+    levels (type mismatch still wins first where both apply); a schema
+    without ``const`` validates exactly as before.
     """
     if not isinstance(parameters, dict):
         return "Parameters must be a JSON object."
@@ -151,6 +164,8 @@ def validate_parameters(schema: dict, parameters: Any) -> str | None:
         expected = spec.get("type")
         if expected and not _type_ok(expected, value):
             return f"Parameter '{key}' must be of type {expected}."
+        if "const" in spec and not _const_ok(spec["const"], value):
+            return f"Parameter '{key}' must be {spec['const']!r}."
         if expected == "integer":
             minimum, maximum = spec.get("minimum"), spec.get("maximum")
             if minimum is not None and value < minimum:
@@ -167,7 +182,8 @@ def validate_parameters(schema: dict, parameters: Any) -> str | None:
 def _validate_object(schema: dict, value: dict, path: str) -> str | None:
     """SPEC-086 A-1: the same validation subset one level into a declared
     object. Error paths are dotted (``extra_vars.target_host``) so a rejection
-    names the offending nested key."""
+    names the offending nested key. SPEC-088 R-1: the ``const`` pin applies
+    here identically, with the same dotted path."""
     props = schema.get("properties") or {}
     for required in schema.get("required") or []:
         if value.get(required) in (None, ""):
@@ -179,6 +195,8 @@ def _validate_object(schema: dict, value: dict, path: str) -> str | None:
         expected = spec.get("type")
         if expected and not _type_ok(expected, item):
             return f"Parameter '{path}.{key}' must be of type {expected}."
+        if "const" in spec and not _const_ok(spec["const"], item):
+            return f"Parameter '{path}.{key}' must be {spec['const']!r}."
         if expected == "integer":
             minimum, maximum = spec.get("minimum"), spec.get("maximum")
             if minimum is not None and item < minimum:

@@ -28,7 +28,13 @@ single launch-recording tool (``controller.job_templates_launch_create``):
 it records a new job as ``pending`` and returns the **launch fact** — never a
 verified success — and the job reaches its terminal state on the next
 ``controller.jobs_read`` poll (``failed`` for the designated failure template,
-``successful`` otherwise). This is **machinery proof only — never a production
+``successful`` otherwise). SPEC-088 R-2 adds the check-mode path on the same
+launch tool: ``check_mode=true`` records a check job whose terminal record
+carries **plan facts** (per-task ``would_change``/``ok``/``skipped``/
+``not_checkable`` verdicts + counts + the ``check_mode: true`` marker) and
+whose stdout carries CHECK MODE markers — a preview applies nothing, and a
+not-checkable module is reported, never silently "no change". This is
+**machinery proof only — never a production
 posture**: the dev write runs under the gateway's ``acting_service`` mode
 behind the ``mutating-dev`` gate; the production user-delegated write path
 stays gated on SPEC-070/DI-070. No update tool is exposed, and it gathers no
@@ -130,6 +136,53 @@ _JOB_IDS = itertools.count(2)  # job "1" is the canned completed job above
 _FAILURE_TEMPLATE_ID = "11"  # "Health Check" fails; every other template succeeds
 _POLLED_JOBS: set[str] = set()
 
+# --- SPEC-088 R-2: canned check-mode plan facts (machinery proof only) ------
+# A check launch (``check_mode=true``) records a check job; its first poll
+# reaches a terminal record carrying PLAN FACTS — what the runbook *would*
+# change, never an applied change. The not_checkable task is deliberate: the
+# SPEC-069 OQ-3 honesty rule (a module that cannot check is reported, never
+# silently "no change") is machinery-proven, not just documented. The status
+# names the CHECK RUN's own completion; ``check_mode: true`` + these facts say
+# nothing was applied.
+_CHECK_PLAN_TASKS = [
+    {"task": "Gather facts", "verdict": "ok"},
+    {"task": "Install package", "verdict": "would_change"},
+    {"task": "Restart service", "verdict": "not_checkable",
+     "reason": "module does not support check mode"},
+    {"task": "Optional tuning", "verdict": "skipped"},
+]
+
+
+def _check_plan_facts() -> dict:
+    counts = {"would_change": 0, "ok": 0, "skipped": 0, "not_checkable": 0}
+    for task in _CHECK_PLAN_TASKS:
+        counts[task["verdict"]] += 1
+    return {"tasks": [dict(t) for t in _CHECK_PLAN_TASKS], "counts": counts}
+
+
+def _check_stdout(job: dict) -> list[str]:
+    """Canned CHECK MODE stdout: every verdict line names the mode, and the
+    recap reports changed=0 — a preview applies nothing (no-false-applied)."""
+    template = next((t for t in _JOB_TEMPLATES
+                     if str(t["id"]) == str(job.get("job_template"))), {})
+    name = template.get("name", "Runbook")
+    host = (job.get("extra_vars") or {}).get("target_host", "mock-host-01")
+    return [
+        f"PLAY [{name}] *** CHECK MODE ****************************",
+        "TASK [Gather facts] **************************************",
+        f"ok: [{host}]",
+        "TASK [Install package] ***********************************",
+        f"changed: [{host}] (CHECK MODE: would change, NOT applied)",
+        "TASK [Restart service] ***********************************",
+        f"skipping: [{host}] (CHECK MODE: module does not support check "
+        "mode — not_checkable)",
+        "TASK [Optional tuning] ***********************************",
+        f"skipping: [{host}] (conditional not met)",
+        "PLAY RECAP ***********************************************",
+        f"{host} : ok=1 would_change=1 skipped=1 not_checkable=1 "
+        "changed=0 failed=0",
+    ]
+
 
 def _launched_stdout(job: dict) -> list[str]:
     """Canned stdout matching a launched job's terminal state (never fabricated
@@ -208,11 +261,19 @@ def build_server() -> MCPServer:
         # agent exercises through this read tool (launch-and-return, OQ-2).
         if job.get("status") == "pending" and str(job_id) not in _POLLED_JOBS:
             _POLLED_JOBS.add(str(job_id))
-            job["status"] = (
-                "failed"
-                if str(job.get("job_template")) == _FAILURE_TEMPLATE_ID
-                else "successful"
-            )
+            if job.get("check_mode"):
+                # SPEC-088 R-2: a check job's terminal record carries plan
+                # facts (per-task verdicts + counts) and the check_mode
+                # marker — never an applied change, never a verified runbook
+                # success. The status names the check run's own completion.
+                job["status"] = "successful"
+                job["plan_facts"] = _check_plan_facts()
+            else:
+                job["status"] = (
+                    "failed"
+                    if str(job.get("job_template")) == _FAILURE_TEMPLATE_ID
+                    else "successful"
+                )
         return job
 
     @server.tool(name="controller.jobs_stdout_retrieve",
@@ -227,7 +288,8 @@ def build_server() -> MCPServer:
                 return {"error": "not_found", "job_id": job_id}
             if job.get("status") == "pending":
                 return {"job_id": job_id, "stdout": ""}
-            lines = _launched_stdout(job)
+            lines = (_check_stdout(job) if job.get("check_mode")
+                     else _launched_stdout(job))
         if tail and tail > 0:
             lines = lines[-tail:]
         return {"job_id": job_id, "stdout": "\n".join(lines)}
@@ -236,20 +298,28 @@ def build_server() -> MCPServer:
                  description=(
                      "Launch a job template (runbook). Records a new job and "
                      "returns its id with status pending — the launch fact, "
-                     "not a verified success. Machinery proof only (SPEC-086)."
+                     "not a verified success. check_mode=true records a "
+                     "check-mode preview (plan facts only, applies nothing; "
+                     "SPEC-088). Machinery proof only (SPEC-086)."
                  ))
     def job_templates_launch_create(job_template_id: str, inventory: str,
-                                    extra_vars: dict | None = None) -> dict:
+                                    extra_vars: dict | None = None,
+                                    check_mode: bool = False) -> dict:
         template = next((t for t in _JOB_TEMPLATES
                          if str(t["id"]) == str(job_template_id)), None)
         if template is None:
             return {"error": "not_found", "job_template_id": job_template_id}
         job_id = next(_JOB_IDS)
-        _JOBS[str(job_id)] = {
+        job = {
             "id": job_id, "name": template["name"], "status": "pending",
             "job_template": template["id"], "inventory": inventory,
             "extra_vars": dict(extra_vars or {}),
         }
+        if check_mode:
+            # SPEC-088 R-2: only a check launch carries the marker — the
+            # non-check launch record stays byte-identical (R-4).
+            job["check_mode"] = True
+        _JOBS[str(job_id)] = job
         # The launch result NEVER claims a terminal outcome (no-false-success).
         return {"job_id": job_id, "status": "pending"}
 

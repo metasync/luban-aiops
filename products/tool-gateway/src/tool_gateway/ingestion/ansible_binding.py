@@ -1,5 +1,5 @@
-"""Ansible MCP binding — read discovery + one write-tier runbook launch
-(SPEC-069 R-2/R-6; SPEC-086 R-1).
+"""Ansible MCP binding — read discovery + write-tier runbook launch and
+check-mode preview (SPEC-069 R-2/R-6; SPEC-086 R-1; SPEC-088 R-1).
 
 This is the **configuration** the generic adapter consumes for the Ansible
 target — the admitted tool allowlist, each tool's canonical name, its
@@ -25,9 +25,12 @@ AAP's mutating operations are admitted **one at a time on a named need**
 promoted write-tier launch (below); ``controller.workflow_job_templates_launch_create``
 and ``controller.projects_update`` stay **never admitted at any tier** — they
 are absent from :data:`ANSIBLE_ADMITTED_TOOLS`, so the allowlist denies them
-(R-2/R-3). No ``--check``/dry-run operation is admitted (SPEC-086 OQ-6:
-deferred). Several server *read* tools are deliberately not admitted
-— no use case yet; admit later only on a named need.
+(R-2/R-3). The ``--check`` dry-run preview deferred by SPEC-086 OQ-6 ships as
+SPEC-088's second typed tool on the **same** server operation, with
+``check_mode`` pinned to ``true`` gateway-side — plan facts only, still write
+tier (SPEC-069 OQ-3: a preview is never a read-tier guarantee). Several server
+*read* tools are deliberately not admitted — no use case yet; admit later only
+on a named need.
 
 One honest gap: no host ``gather_facts``/facts tool is admitted, so live fact
 gathering is deferred (the native ``ansible-inventory`` fallback or a later
@@ -42,6 +45,7 @@ change.
 
 from __future__ import annotations
 
+import copy
 from typing import TYPE_CHECKING
 
 from tool_gateway.ingestion.mcp_adapter import (
@@ -88,10 +92,63 @@ _NAME_FILTER_SCHEMA: dict = {
     },
 }
 
+# SPEC-086 R-1/OQ-3: the launch schema is gateway-owned and fixed at config
+# time — declared keys only, with a bounded ``extra_vars`` key set the A-1
+# adapter projection enforces (an invented key at either level never reaches
+# the server). SPEC-088 R-4 pins this shape byte-identical.
+_LAUNCH_PARAMETERS_SCHEMA: dict = {
+    "type": "object",
+    "required": ["job_template_id", "inventory"],
+    "properties": {
+        "job_template_id": {
+            "type": "string",
+            "description": "Job template (runbook) ID to launch.",
+        },
+        "inventory": {
+            "type": "string",
+            "description": "Inventory name or ID the runbook targets.",
+        },
+        "extra_vars": {
+            "type": "object",
+            "description": (
+                "Bounded runbook variables. Only the declared keys "
+                "are forwarded; any other key is dropped."
+            ),
+            "properties": {
+                "target_host": {
+                    "type": "string",
+                    "description": "Managed host the runbook targets.",
+                },
+                "app_version": {
+                    "type": "string",
+                    "description": "Application version to deploy.",
+                },
+            },
+        },
+    },
+}
+
+# SPEC-088 R-1: the check-preview schema is the launch's declared keys PLUS a
+# required ``check_mode`` pinned to ``true`` (the generic ``const`` validation
+# discipline). Any other value — ``false``, ``"true"``, or omission — fails
+# closed gateway-side with INVALID_PARAMETERS before the server is contacted,
+# so the model can never turn a preview into a real launch through this tool.
+_CHECK_PARAMETERS_SCHEMA: dict = copy.deepcopy(_LAUNCH_PARAMETERS_SCHEMA)
+_CHECK_PARAMETERS_SCHEMA["required"] = [
+    *_LAUNCH_PARAMETERS_SCHEMA["required"], "check_mode",
+]
+_CHECK_PARAMETERS_SCHEMA["properties"]["check_mode"] = {
+    "type": "boolean",
+    "const": True,
+    "description": (
+        "Pinned to true: this tool only ever launches a check-mode preview."
+    ),
+}
+
 # The admitted discovery set (Stage-0 item 2), one typed tool per named
-# capability. The six read entries are ``risk_level="read"``; the single
-# SPEC-086 write entry below is ``risk_level="write"`` — the gateway owns the
-# tier; a server-advertised hint can never change it.
+# capability. The six read entries are ``risk_level="read"``; the SPEC-086
+# launch and SPEC-088 check preview below are ``risk_level="write"`` — the
+# gateway owns the tier; a server-advertised hint can never change it.
 ANSIBLE_ADMITTED_TOOLS: tuple[AdmittedTool, ...] = (
     AdmittedTool(
         server_name="controller.inventories_list",
@@ -177,7 +234,8 @@ ANSIBLE_ADMITTED_TOOLS: tuple[AdmittedTool, ...] = (
         category=CATEGORY,
         parameters_schema={"type": "object", "properties": {}},
     ),
-    # SPEC-086 R-1: the single promoted write-tier runbook launch (OQ-1).
+    # SPEC-086 R-1: the promoted write-tier runbook launch (OQ-1); SPEC-088
+    # adds the check preview below on the same server operation.
     # MACHINERY PROOF ONLY — never a production posture: the dev write runs
     # against the ansible-dev mock under ``acting_service`` behind the
     # ``mutating-dev`` gate; the production user-delegated write path stays
@@ -198,37 +256,36 @@ ANSIBLE_ADMITTED_TOOLS: tuple[AdmittedTool, ...] = (
         ),
         risk_level="write",
         category=CATEGORY,
-        parameters_schema={
-            "type": "object",
-            "required": ["job_template_id", "inventory"],
-            "properties": {
-                "job_template_id": {
-                    "type": "string",
-                    "description": "Job template (runbook) ID to launch.",
-                },
-                "inventory": {
-                    "type": "string",
-                    "description": "Inventory name or ID the runbook targets.",
-                },
-                "extra_vars": {
-                    "type": "object",
-                    "description": (
-                        "Bounded runbook variables. Only the declared keys "
-                        "are forwarded; any other key is dropped."
-                    ),
-                    "properties": {
-                        "target_host": {
-                            "type": "string",
-                            "description": "Managed host the runbook targets.",
-                        },
-                        "app_version": {
-                            "type": "string",
-                            "description": "Application version to deploy.",
-                        },
-                    },
-                },
-            },
-        },
+        parameters_schema=_LAUNCH_PARAMETERS_SCHEMA,
+    ),
+    # SPEC-088 R-1/R-2: the check-mode preview — the SPEC-086 OQ-6 named
+    # follow-up. MACHINERY PROOF ONLY — never a production posture: same
+    # ansible-dev mock under ``acting_service`` behind the ``mutating-dev``
+    # gate as the launch; the production user-delegated path (check included)
+    # stays gated on SPEC-070/DI-070. Write tier, NOT read (SPEC-069 OQ-3):
+    # check mode still connects to managed hosts and non-checkable modules
+    # can act, so the distinct-approver gate is unchanged. Bound to the SAME
+    # server operation as the launch; the pinned ``check_mode`` const is
+    # enforced gateway-side fail-closed. The description carries the
+    # plan-facts-only contract: would_change is never "applied", and a
+    # not-checkable module is reported, never silently "no change".
+    AdmittedTool(
+        server_name="controller.job_templates_launch_create",
+        name="ansible.check_job_template",
+        description=(
+            "Launches a runbook job template in CHECK MODE (dry-run preview): "
+            "applies nothing. Returns a job id and initial status (pending) — "
+            "plan facts only, not a verified success. Poll ansible.get_job "
+            "for the terminal plan facts: per-task verdicts "
+            "would_change/ok/skipped/not_checkable plus summary counts. "
+            "would_change means 'would change', never 'applied'; a "
+            "not_checkable module is reported explicitly, never silently "
+            "no change. Running the runbook for real is a fresh "
+            "ansible.launch_job_template call with its own approval."
+        ),
+        risk_level="write",
+        category=CATEGORY,
+        parameters_schema=_CHECK_PARAMETERS_SCHEMA,
     ),
 )
 

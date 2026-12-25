@@ -1,10 +1,12 @@
 #!/bin/sh
 
-# Ansible MCP-ingestion live-check (SPEC-069 R-6; SPEC-086 A-3 write tier).
+# Ansible MCP-ingestion live-check (SPEC-069 R-6; SPEC-086 A-3 write tier;
+# SPEC-088 check-mode preview).
 #
 # Deterministic end-to-end assertions for the Ansible MCP-ingestion surface
-# (the six read-tier ansible.* tools plus the single SPEC-086 write-tier
-# runbook launch the gateway's server-agnostic connector binds), runnable
+# (the six read-tier ansible.* tools plus the SPEC-086 write-tier runbook
+# launch and the SPEC-088 check-mode preview the gateway's server-agnostic
+# connector binds), runnable
 # after `make deploy` of the dev-k8s overlay. It mirrors
 # http-check-demo.sh: it detects the committed state of
 # GATEWAY_ANSIBLE_MCP_ENABLED and asserts the corresponding behaviour.
@@ -16,7 +18,8 @@
 #   enabled (opt-in, runtime-profiles/ansible-dev -> the in-cluster thin mock):
 #     1. unauthenticated discovery/invoke rejected (401)
 #     2. the six read tools present with risk_level=read; the SPEC-086 launch
-#        (ansible.launch_job_template) present at risk_level=write ONLY when
+#        (ansible.launch_job_template) and the SPEC-088 check preview
+#        (ansible.check_job_template) present at risk_level=write ONLY when
 #        GATEWAY_MUTATING_TOOLS_ENABLED=true (the mutating-dev profile) and
 #        absent otherwise; no other mutating verb admitted
 #     3. fail-closed negatives that need no server contact:
@@ -25,7 +28,10 @@
 #            JSON-Schema validation, before any MCP session opens)
 #          - with mutating enabled: the launch with no parameters ->
 #            INVALID_PARAMETERS (proves registration WITHOUT dispatching a
-#            launch — this check never fires a runbook)
+#            launch — this check never fires a real runbook)
+#          - with mutating enabled: the check preview with check_mode=false,
+#            check_mode="true", or a missing check_mode -> INVALID_PARAMETERS
+#            (the pinned const is enforced gateway-side, zero server contact)
 #     4. live reads (GATED on the mock being reachable, proved by an
 #        ansible.get_environment_health probe): inventory list, the demo
 #        inventory's mock managed hosts, job templates, one job, and its
@@ -38,6 +44,14 @@
 #        CREDENTIAL_SCHEME_UNSUPPORTED. This is the deployed counterpart to the
 #        in-process Layer-2 wire test
 #        (products/tool-gateway/tests/test_ansible_mcp_streamable_http.py).
+#        SPEC-088 check leg (mock-only, mutating gate on): dispatch ONE check
+#        preview against the in-cluster mock — which applies nothing in either
+#        path — and poll the terminal PLAN FACTS (per-task verdicts including
+#        not_checkable, counts, check_mode: true) plus CHECK MODE stdout. This
+#        leg NEVER runs under LIVE_TARGET=true: a check launch still connects
+#        to managed hosts, so this script never dispatches one at a real
+#        server. The park -> distinct-human approval -> signed dispatch drive
+#        is the separate gated live drive recorded in the spec's tasks.md.
 #     5. redaction: the mock bearer (read from the ansible-mock-credentials
 #        secret) never appears in ANY tool-result body — the connector rides it
 #        in an httpx header, so a leak here would be a regression.
@@ -135,9 +149,13 @@ RUN_SUFFIX="$(date +%s)-$$"
 DENIED_TOOL="ansible.launch_workflow_job_template"
 # The six admitted read-tier canonical names (ingestion/ansible_binding.py).
 READ_TOOLS="ansible.list_inventories ansible.get_inventory ansible.list_job_templates ansible.get_job ansible.get_job_stdout ansible.get_environment_health"
-# SPEC-086 R-1: the single write-tier launch — present only when mutating tools
+# SPEC-086 R-1: the write-tier launch — present only when mutating tools
 # are enabled; this check asserts its tier but NEVER dispatches a valid launch.
 WRITE_TOOL="ansible.launch_job_template"
+# SPEC-088 R-1: the check-mode preview — same mutating gate, same server
+# operation, check_mode pinned const true. The mock-only check leg below
+# dispatches ONE preview (the mock applies nothing); never at a live target.
+CHECK_TOOL="ansible.check_job_template"
 # Expected values, defaulted to mock_ansible_mcp_server.py's canned topology.
 # Exported so the python3 assertions read them from the environment rather than
 # from interpolated source: a value carrying a quote or a backslash then cannot
@@ -363,13 +381,13 @@ assert not leaked, 'ansible.* registered while disabled: %r' % leaked" \
   exit 0
 fi
 
-echo "==> [3/6] opt-in: the six read tools present (read tier); the SPEC-086 launch only under the mutating gate"
+echo "==> [3/6] opt-in: the six read tools present (read tier); the SPEC-086 launch + SPEC-088 check preview only under the mutating gate"
 
 printf '%s' "$DISCOVERY" | python3 -c "
 import json, sys
 expected = set(sys.argv[1].split())
 denied = sys.argv[2]
-write_tool = sys.argv[3]
+write_tools = sys.argv[3].split()
 mutating = sys.argv[4] == 'true'
 tools = {t['name']: t for t in json.load(sys.stdin)}
 missing = sorted(expected - set(tools))
@@ -377,23 +395,24 @@ assert not missing, 'admitted read tools missing from discovery: %r' % missing
 for name in expected:
     rl = tools[name].get('risk_level')
     assert rl == 'read', '%s risk_level is %r, expected read' % (name, rl)
-if mutating:
-    assert write_tool in tools, 'write-tier launch %r absent despite mutating enabled' % write_tool
-    rl = tools[write_tool].get('risk_level')
-    assert rl == 'write', '%s risk_level is %r, expected write' % (write_tool, rl)
-    expected = expected | {write_tool}
-else:
-    assert write_tool not in tools, 'write-tier launch %r registered while mutating disabled' % write_tool
+for write_tool in write_tools:
+    if mutating:
+        assert write_tool in tools, 'write-tier tool %r absent despite mutating enabled' % write_tool
+        rl = tools[write_tool].get('risk_level')
+        assert rl == 'write', '%s risk_level is %r, expected write' % (write_tool, rl)
+        expected = expected | {write_tool}
+    else:
+        assert write_tool not in tools, 'write-tier tool %r registered while mutating disabled' % write_tool
 ansible_names = {n for n in tools if n.startswith('ansible.')}
 extra = sorted(ansible_names - expected)
 assert not extra, 'unexpected ansible.* tool admitted: %r' % extra
 assert denied not in tools, 'mutating verb %r is admitted' % denied" \
-  "$READ_TOOLS" "$DENIED_TOOL" "$WRITE_TOOL" "$MUTATING_ENABLED" \
+  "$READ_TOOLS" "$DENIED_TOOL" "$WRITE_TOOL $CHECK_TOOL" "$MUTATING_ENABLED" \
   || fail "discovery does not carry exactly the admitted ansible.* tools for the committed posture"
 if [ "$MUTATING_ENABLED" = "true" ]; then
-  echo "six ansible.* read tools (risk_level=read) + $WRITE_TOOL (risk_level=write) registered; no other mutating verb admitted"
+  echo "six ansible.* read tools (risk_level=read) + $WRITE_TOOL and $CHECK_TOOL (risk_level=write) registered; no other mutating verb admitted"
 else
-  echo "six ansible.* read tools registered (risk_level=read); write-tier launch absent (mutating gate off)"
+  echo "six ansible.* read tools registered (risk_level=read); write-tier launch and check preview absent (mutating gate off)"
 fi
 
 echo "==> [4/6] fail-closed negatives (no server contact)"
@@ -422,6 +441,26 @@ if [ "$MUTATING_ENABLED" = "true" ]; then
   printf '%s' "$GATEWAY_BODY" | grep -q 'INVALID_PARAMETERS' \
     || fail "launch missing required params did not fail with INVALID_PARAMETERS: $GATEWAY_BODY"
   echo "$WRITE_TOOL with no parameters rejected with INVALID_PARAMETERS (no launch dispatched)"
+
+  # (d) SPEC-088: the check preview's pinned const is enforced gateway-side.
+  #     check_mode=false, check_mode="true", and a missing check_mode each
+  #     fail closed BEFORE any session opens — zero dispatch, so the model
+  #     can never turn a preview into a real launch through this tool.
+  CHECK_BASE="\"job_template_id\":\"10\",\"inventory\":$(json_str "$EXPECT_INVENTORY_NAME")"
+  for _case in false string missing; do
+    case "$_case" in
+      false) CHECK_PARAMS="{$CHECK_BASE,\"check_mode\":false}" ;;
+      string) CHECK_PARAMS="{$CHECK_BASE,\"check_mode\":\"true\"}" ;;
+      missing) CHECK_PARAMS="{$CHECK_BASE}" ;;
+    esac
+    invoke "$CHECK_TOOL" "$CHECK_PARAMS" "check-const-$_case"
+    [ "$HTTP_CODE" = "400" ] || fail "check const-violation ($_case) answered $HTTP_CODE, expected 400"
+    printf '%s' "$GATEWAY_BODY" | grep -q 'INVALID_PARAMETERS' \
+      || fail "check const-violation ($_case) did not fail with INVALID_PARAMETERS: $GATEWAY_BODY"
+    printf '%s' "$GATEWAY_BODY" | grep -q 'check_mode' \
+      || fail "check const-violation ($_case) error does not name check_mode: $GATEWAY_BODY"
+    echo "$CHECK_TOOL with check_mode $_case rejected with INVALID_PARAMETERS (no dispatch)"
+  done
 fi
 
 echo "==> [5/6] live reads against the $TARGET_LABEL (gated on reachability)"
@@ -503,6 +542,56 @@ out = d.get('stdout', '')
 assert want in out, 'tail-bounded stdout missing %r: %r' % (want, out)" \
     || fail "get_job_stdout($EXPECT_JOB_ID, tail=3) did not project $EXPECT_STDOUT_MARKER"
   echo "ansible.get_job_stdout($EXPECT_JOB_ID, tail=3) projected the tail-bounded recap"
+
+  # SPEC-088 check leg — MOCK ONLY. A check launch still connects to managed
+  # hosts (SPEC-069 OQ-3), so this script never dispatches one at a real
+  # server; the in-cluster mock applies nothing in either path. One preview:
+  # launch fact -> first poll terminal PLAN FACTS (incl. not_checkable) ->
+  # CHECK MODE stdout. The park -> distinct-human approval -> signed dispatch
+  # drive is the separate gated live drive in the spec's tasks.md.
+  if [ "$MUTATING_ENABLED" = "true" ] && [ "$LIVE_TARGET" != "true" ]; then
+    invoke "$CHECK_TOOL" \
+      "{\"job_template_id\":\"10\",\"inventory\":$(json_str "$EXPECT_INVENTORY_NAME"),\"check_mode\":true}" \
+      check-preview
+    [ "$HTTP_CODE" = "200" ] || fail "check preview answered $HTTP_CODE: $GATEWAY_BODY"
+    CHECK_JOB_ID=$(mcp_payload "$GATEWAY_BODY" | python3 -c "
+import json, sys
+d = json.load(sys.stdin)
+assert d.get('status') == 'pending', 'check launch is not the pending launch fact: %r' % d
+assert 'plan_facts' not in d, 'check launch returned plan facts before the poll: %r' % d
+print(d.get('job_id', ''))") \
+      || fail "check preview did not return the launch fact (pending, no plan facts)"
+    [ -n "$CHECK_JOB_ID" ] || fail "check preview returned no job_id"
+    echo "$CHECK_TOOL dispatched one check preview (job $CHECK_JOB_ID, pending launch fact)"
+
+    invoke ansible.get_job "{\"job_id\":$(json_str "$CHECK_JOB_ID")}" check-job
+    [ "$HTTP_CODE" = "200" ] || fail "check job poll answered $HTTP_CODE: $GATEWAY_BODY"
+    mcp_payload "$GATEWAY_BODY" | python3 -c "
+import json, sys
+d = json.load(sys.stdin)
+assert d.get('check_mode') is True, 'terminal check job missing check_mode marker: %r' % d
+facts = d.get('plan_facts') or {}
+verdicts = [t.get('verdict') for t in facts.get('tasks', [])]
+assert 'not_checkable' in verdicts, 'no not_checkable task in plan facts: %r' % verdicts
+assert 'would_change' in verdicts, 'no would_change task in plan facts: %r' % verdicts
+counts = facts.get('counts') or {}
+for verdict, count in counts.items():
+    assert count == verdicts.count(verdict), 'counts drift from verdicts: %r vs %r' % (counts, verdicts)
+assert counts.get('not_checkable', 0) >= 1, 'not_checkable count missing: %r' % counts" \
+      || fail "check job terminal record does not carry the plan-facts contract"
+    echo "ansible.get_job($CHECK_JOB_ID) projected terminal plan facts (check_mode=true, not_checkable reported)"
+
+    invoke ansible.get_job_stdout "{\"job_id\":$(json_str "$CHECK_JOB_ID")}" check-stdout
+    [ "$HTTP_CODE" = "200" ] || fail "check stdout answered $HTTP_CODE: $GATEWAY_BODY"
+    mcp_payload "$GATEWAY_BODY" | python3 -c "
+import json, sys
+out = json.load(sys.stdin).get('stdout', '')
+assert 'CHECK MODE' in out, 'check stdout carries no CHECK MODE marker: %r' % out
+assert 'not_checkable' in out, 'check stdout does not report the not_checkable task: %r' % out
+assert 'changed=0' in out, 'check recap does not report changed=0: %r' % out" \
+      || fail "check stdout does not carry the CHECK MODE / no-applied-change markers"
+    echo "ansible.get_job_stdout($CHECK_JOB_ID) projected CHECK MODE markers (changed=0, not_checkable)"
+  fi
 fi
 
 echo "==> [6/6] redaction: no credential ever appears in a tool result"
@@ -578,11 +667,15 @@ fi
 echo ""
 echo "Ansible MCP-ingestion live-check passed (opt-in, target: $TARGET_LABEL):"
 echo "  - unauthenticated callers rejected (401)"
-echo "  - six ansible.* read tools registered read; the SPEC-086 launch matches the mutating gate"
-echo "  - a non-admitted verb and a missing parameter fail closed (no server contact)"
+echo "  - six ansible.* read tools registered read; the SPEC-086 launch and SPEC-088 check preview match the mutating gate"
+echo "  - a non-admitted verb, a missing parameter, and check_mode const violations fail closed (no server contact)"
 if [ "$LIVE_OK" = "true" ]; then
   echo "  - live reads projected inventory $EXPECT_INVENTORY_NAME, its hosts, template"
   echo "    $EXPECT_JOB_TEMPLATE_NAME, job $EXPECT_JOB_ID ($EXPECT_JOB_STATUS) and its stdout"
+  if [ "$MUTATING_ENABLED" = "true" ] && [ "$LIVE_TARGET" != "true" ]; then
+    echo "  - one check preview dispatched at the mock: terminal plan facts (not_checkable"
+    echo "    reported, check_mode=true) and CHECK MODE stdout (changed=0, nothing applied)"
+  fi
 else
   echo "  - live reads SKIPPED (target not reachable/credentialed, fail-closed above);"
   echo "    re-run with STRICT_LIVE=true after deploying the ansible-dev profile"

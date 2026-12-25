@@ -149,18 +149,25 @@ def _ansible_read_names() -> set[str]:
     return {spec.name for spec in ANSIBLE_ADMITTED_TOOLS if spec.risk_level == "read"}
 
 
-# SPEC-086 R-1: the single promoted write-tier launch (OQ-1).
+# SPEC-086 R-1: the promoted write-tier launch (OQ-1). SPEC-088 R-1: the
+# check preview rides the SAME server operation with check_mode pinned true.
 LAUNCH_TOOL = "ansible.launch_job_template"
+CHECK_TOOL = "ansible.check_job_template"
 LAUNCH_SERVER_TOOL = "controller.job_templates_launch_create"
 _LAUNCH_PARAMS = {
     "job_template_id": "10",
     "inventory": "demo",
     "extra_vars": {"target_host": "mock-host-01", "app_version": "1.2.3"},
 }
+_CHECK_PARAMS = {**_LAUNCH_PARAMS, "check_mode": True}
 
 
 def _launch_spec() -> AdmittedTool:
     return next(s for s in ANSIBLE_ADMITTED_TOOLS if s.name == LAUNCH_TOOL)
+
+
+def _check_spec() -> AdmittedTool:
+    return next(s for s in ANSIBLE_ADMITTED_TOOLS if s.name == CHECK_TOOL)
 
 
 def _unlink(path: str) -> None:
@@ -236,23 +243,29 @@ class RegistrationTests(unittest.TestCase):
             self.assertEqual(d.category, "ansible")
             self.assertTrue(d.name.startswith("ansible."))
         self.assertNotIn(LAUNCH_TOOL, {d.name for d in defs})
+        self.assertNotIn(CHECK_TOOL, {d.name for d in defs})
 
-    def test_mutating_posture_admits_exactly_one_write_tool(self) -> None:
-        # SPEC-086 R-1/OQ-1: one promoted launch at write tier; the other two
-        # mutating ops stay structurally absent from the allowlist.
+    def test_mutating_posture_admits_exactly_two_write_tools(self) -> None:
+        # SPEC-086 R-1/OQ-1 + SPEC-088 R-1: the launch and the check preview
+        # at write tier on the SAME server operation; the other two mutating
+        # ops stay structurally absent from the allowlist.
         registry = ToolRegistry(allow_mutating=True)
         _connector(ANSIBLE_ADMITTED_TOOLS).register_tools(registry)
         defs = {d.name: d for d in registry.list_definitions()}
         self.assertEqual(set(defs), _ansible_names())
-        write_defs = [d for d in defs.values() if d.risk_level != "read"]
-        self.assertEqual(len(write_defs), 1)
-        self.assertEqual(write_defs[0].name, LAUNCH_TOOL)
-        self.assertEqual(write_defs[0].risk_level, "write")
+        write_defs = {d.name: d for d in defs.values() if d.risk_level != "read"}
+        self.assertEqual(set(write_defs), {LAUNCH_TOOL, CHECK_TOOL})
+        for d in write_defs.values():
+            self.assertEqual(d.risk_level, "write")
+        # Registry grounding (SPEC-088 plan Stage 2): two admitted entries
+        # share one server_name — the registry keys by tool name.
+        self.assertEqual(_launch_spec().server_name, LAUNCH_SERVER_TOOL)
+        self.assertEqual(_check_spec().server_name, LAUNCH_SERVER_TOOL)
         server_names = {spec.server_name for spec in ANSIBLE_ADMITTED_TOOLS}
         self.assertIn(LAUNCH_SERVER_TOOL, server_names)
         self.assertFalse(DENIED_SERVER_TOOLS & server_names)
 
-    def test_admitted_set_matches_stage0_plus_spec086_launch(self) -> None:
+    def test_admitted_set_matches_stage0_plus_launch_and_check(self) -> None:
         self.assertEqual(
             _ansible_names(),
             {
@@ -263,6 +276,7 @@ class RegistrationTests(unittest.TestCase):
                 "ansible.get_job_stdout",
                 "ansible.get_environment_health",
                 LAUNCH_TOOL,
+                CHECK_TOOL,
             },
         )
 
@@ -271,10 +285,11 @@ class RegistrationTests(unittest.TestCase):
         server_names = {spec.server_name for spec in ANSIBLE_ADMITTED_TOOLS}
         # The still-denied mutating server tools are never mapped (R-2/R-3 deny).
         self.assertFalse(DENIED_SERVER_TOOLS & server_names)
-        # SPEC-086: the single promoted launch is the ONLY mutating-verb name;
-        # every other admitted name stays free of mutating/dry-run tokens.
+        # SPEC-086 + SPEC-088: the launch and the check preview are the ONLY
+        # mutating/dry-run-verb names; every other admitted name stays free
+        # of mutating/dry-run tokens.
         for token in ("launch", "cancel", "update", "run", "playbook", "runbook", "check", "dry"):
-            for name in names - {LAUNCH_TOOL}:
+            for name in names - {LAUNCH_TOOL, CHECK_TOOL}:
                 self.assertNotIn(token, name.lower())
 
     def test_registration_is_config_driven_and_never_contacts_server(self) -> None:
@@ -429,6 +444,95 @@ class ExecutionTests(unittest.TestCase):
             "ansible.list_inventories", {}, identity))
         self.assertEqual(result.status, "success")
         self.assertEqual(len(server.calls), 1)
+
+
+class ConstValidationTests(unittest.TestCase):
+    """SPEC-088 R-1: the generic ``const`` pin — server-agnostic validation
+    discipline, not Ansible-aware code. A declared const fails closed with
+    structured ``INVALID_PARAMETERS`` and zero server contact at both levels
+    (same dotted-path discipline as SPEC-086 A-1); schemas without ``const``
+    validate exactly as before (the rest of this suite is the R-4 pin)."""
+
+    def _spec(self, props: dict, required: list | None = None) -> AdmittedTool:
+        schema: dict = {"type": "object", "properties": props}
+        if required:
+            schema["required"] = required
+        return AdmittedTool("pinned_op", "demo.pinned", "d", "read", "demo", schema)
+
+    def _invoke(self, spec: AdmittedTool, params: dict):
+        server = FakeServer()
+        registry = ToolRegistry()
+        _connector((spec,), server=server).register_tools(registry)
+        return _run(registry.invoke("demo.pinned", params, {})), server
+
+    def test_const_match_validates_and_dispatches(self) -> None:
+        spec = self._spec({"flag": {"type": "boolean", "const": True}}, ["flag"])
+        result, server = self._invoke(spec, {"flag": True})
+        self.assertEqual(result.status, "success")
+        self.assertEqual(server.calls[-1], ("pinned_op", {"flag": True}))
+
+    def test_const_mismatch_is_invalid_with_zero_server_contact(self) -> None:
+        spec = self._spec({"flag": {"type": "boolean", "const": True}}, ["flag"])
+        result, server = self._invoke(spec, {"flag": False})
+        self.assertEqual(result.status, "error")
+        self.assertEqual(result.error["code"], "INVALID_PARAMETERS")
+        self.assertIn("flag", result.error["message"])
+        self.assertEqual(server.calls, [])
+
+    def test_missing_required_const_is_invalid(self) -> None:
+        spec = self._spec({"flag": {"type": "boolean", "const": True}}, ["flag"])
+        result, server = self._invoke(spec, {})
+        self.assertEqual(result.error["code"], "INVALID_PARAMETERS")
+        self.assertIn("required", result.error["message"])
+        self.assertEqual(server.calls, [])
+
+    def test_type_mismatch_wins_before_const(self) -> None:
+        # The plan's ordering pin: where both apply, the type error is named.
+        spec = self._spec({"flag": {"type": "boolean", "const": True}}, ["flag"])
+        result, server = self._invoke(spec, {"flag": "true"})
+        self.assertEqual(result.error["code"], "INVALID_PARAMETERS")
+        self.assertIn("must be of type boolean", result.error["message"])
+        self.assertEqual(server.calls, [])
+
+    def test_pinned_true_is_never_satisfied_by_integer_one(self) -> None:
+        # bool is not an int (the _type_ok discipline) even without a type
+        # keyword: Python's ``1 == True`` must not slip a 1 past a pinned true.
+        spec = self._spec({"flag": {"const": True}}, ["flag"])
+        result, server = self._invoke(spec, {"flag": 1})
+        self.assertEqual(result.error["code"], "INVALID_PARAMETERS")
+        self.assertEqual(server.calls, [])
+
+    def test_string_const_is_generic_not_boolean_specific(self) -> None:
+        spec = self._spec({"mode": {"type": "string", "const": "preview"}}, ["mode"])
+        ok, server_ok = self._invoke(spec, {"mode": "preview"})
+        self.assertEqual(ok.status, "success")
+        self.assertEqual(server_ok.calls[-1], ("pinned_op", {"mode": "preview"}))
+        bad, server_bad = self._invoke(spec, {"mode": "apply"})
+        self.assertEqual(bad.error["code"], "INVALID_PARAMETERS")
+        self.assertEqual(server_bad.calls, [])
+
+    def test_nested_const_match_and_mismatch_use_dotted_paths(self) -> None:
+        spec = self._spec(
+            {"outer": {"type": "object", "properties": {
+                "flag": {"type": "boolean", "const": True}}}},
+            ["outer"],
+        )
+        ok, server_ok = self._invoke(spec, {"outer": {"flag": True}})
+        self.assertEqual(ok.status, "success")
+        self.assertEqual(server_ok.calls[-1], ("pinned_op", {"outer": {"flag": True}}))
+        bad, server_bad = self._invoke(spec, {"outer": {"flag": False}})
+        self.assertEqual(bad.error["code"], "INVALID_PARAMETERS")
+        self.assertIn("outer.flag", bad.error["message"])
+        self.assertEqual(server_bad.calls, [])
+
+    def test_schema_without_const_accepts_either_boolean(self) -> None:
+        # No-const schemas validate exactly as before (R-4 groundwork).
+        spec = self._spec({"flag": {"type": "boolean"}})
+        for value in (True, False):
+            with self.subTest(value=value):
+                result, server = self._invoke(spec, {"flag": value})
+                self.assertEqual(result.status, "success")
+                self.assertEqual(server.calls[-1], ("pinned_op", {"flag": value}))
 
 
 class FailClosedTests(unittest.TestCase):
@@ -686,10 +790,11 @@ class FailClosedAuditTests(unittest.TestCase):
 
 
 class DryRunExclusionTests(unittest.TestCase):
-    """SPEC-069 R-5 / OQ-3 + SPEC-086 OQ-6: ``--check``/dry-run is never read tier
-    and no ``--check`` surface ships. The read set holds no operation whose
-    safety depends on check mode; the single SPEC-086 write entry is the named
-    launch — a real mutation behind HITL, never a dry-run preview (deferred)."""
+    """SPEC-069 R-5 / OQ-3 + SPEC-086 OQ-6 + SPEC-088: no READ-tier operation
+    depends on check mode. The read set holds no operation whose safety
+    depends on check mode; the two write entries are the named launch (a real
+    mutation behind HITL, no check knob in its schema) and the SPEC-088 check
+    preview (check_mode pinned const true — write tier, never read)."""
 
     def test_no_admitted_operation_depends_on_check_mode(self) -> None:
         forbidden = ("check", "dry", "diff", "plan", "preview",
@@ -699,11 +804,21 @@ class DryRunExclusionTests(unittest.TestCase):
             haystack = f"{spec.name} {spec.server_name}".lower()
             if spec.name == LAUNCH_TOOL:
                 # The promoted launch is write tier, and its schema declares
-                # no check/dry-run knob (OQ-6: no --check surface ships).
+                # no check/dry-run knob (SPEC-088 R-4: byte-identical).
                 self.assertEqual(spec.risk_level, "write")
                 schema_blob = json.dumps(spec.parameters_schema).lower()
                 for token in ("check", "dry", "diff", "preview"):
                     self.assertNotIn(token, schema_blob)
+                continue
+            if spec.name == CHECK_TOOL:
+                # SPEC-088 re-pin (deliberate, the SPEC-087 F-2 precedent):
+                # the check preview is WRITE tier with check_mode required
+                # and pinned const true — the honesty rule stays structural.
+                self.assertEqual(spec.risk_level, "write")
+                schema = spec.parameters_schema
+                self.assertIn("check_mode", schema["required"])
+                self.assertEqual(schema["properties"]["check_mode"]["const"], True)
+                self.assertEqual(schema["properties"]["check_mode"]["type"], "boolean")
                 continue
             self.assertEqual(spec.risk_level, "read")
             for token in forbidden:
@@ -858,6 +973,168 @@ class LaunchContractTests(unittest.TestCase):
         result = _run(self._registry(server).invoke(LAUNCH_TOOL, dict(_LAUNCH_PARAMS), {}))
         self.assertEqual(result.status, "error")
         self.assertEqual(result.error["code"], "MCP_TOOL_ERROR")
+
+
+class CheckPreviewTests(unittest.TestCase):
+    """SPEC-088 R-1/R-2/R-4: the check preview is a second pinned write-tier
+    tool on the same server operation — plan facts only, fail-closed const,
+    and the real launch surface byte-identical."""
+
+    def _registry(self, server):
+        registry = ToolRegistry(allow_mutating=True)
+        _connector(ANSIBLE_ADMITTED_TOOLS, server=server).register_tools(registry)
+        return registry
+
+    def test_check_dispatch_pins_check_mode_and_returns_the_launch_fact(self) -> None:
+        server = FakeServer(responses={
+            LAUNCH_SERVER_TOOL: FakeCallToolResult(
+                structured_content={"job_id": 3, "status": "pending"}),
+        })
+        result = _run(self._registry(server).invoke(CHECK_TOOL, dict(_CHECK_PARAMS), {}))
+        self.assertEqual(result.status, "success")  # the check launch was ACCEPTED
+        self.assertEqual(result.data, {"job_id": 3, "status": "pending"})
+        self.assertEqual(result.evidence["risk_level"], "write")
+        # The SAME server operation, with check_mode truly pinned on the wire.
+        self.assertEqual(server.calls[-1], (LAUNCH_SERVER_TOOL, {
+            "job_template_id": "10",
+            "inventory": "demo",
+            "extra_vars": {"target_host": "mock-host-01", "app_version": "1.2.3"},
+            "check_mode": True,
+        }))
+
+    def test_const_violations_fail_closed_with_zero_server_contact(self) -> None:
+        # R-1: false, "true", integer 1, or a missing check_mode each yield
+        # structured INVALID_PARAMETERS before the server is contacted.
+        for label, params in (
+            ("false", {**_LAUNCH_PARAMS, "check_mode": False}),
+            ("string-true", {**_LAUNCH_PARAMS, "check_mode": "true"}),
+            ("integer-one", {**_LAUNCH_PARAMS, "check_mode": 1}),
+            ("missing", dict(_LAUNCH_PARAMS)),
+        ):
+            with self.subTest(case=label):
+                server = FakeServer()
+                result = _run(self._registry(server).invoke(CHECK_TOOL, params, {}))
+                self.assertEqual(result.status, "error")
+                self.assertEqual(result.error["code"], "INVALID_PARAMETERS")
+                self.assertIn("check_mode", result.error["message"])
+                self.assertEqual(server.calls, [])
+
+    def test_check_description_states_the_plan_facts_contract(self) -> None:
+        description = _check_spec().description
+        for phrase in ("CHECK MODE", "applies nothing", "plan facts only",
+                       "not a verified success", "ansible.get_job",
+                       "would_change", "not_checkable", "never 'applied'",
+                       "never silently", "ansible.launch_job_template"):
+            self.assertIn(phrase, description)
+
+    def test_invented_keys_are_dropped_for_the_check_tool_too(self) -> None:
+        params = dict(_CHECK_PARAMS)
+        params["extra_vars"] = {**_LAUNCH_PARAMS["extra_vars"], "bogus": "x"}
+        params["approval_id"] = "model-made-up"
+        server = FakeServer()
+        _run(self._registry(server).invoke(CHECK_TOOL, params, {}))
+        self.assertEqual(set(server.calls[-1][1]),
+                         {"job_template_id", "inventory", "extra_vars", "check_mode"})
+        self.assertEqual(set(server.calls[-1][1]["extra_vars"]),
+                         {"target_host", "app_version"})
+
+    def test_check_schema_is_the_launch_schema_plus_pinned_check_mode(self) -> None:
+        launch_schema = _launch_spec().parameters_schema
+        check_schema = _check_spec().parameters_schema
+        self.assertEqual(check_schema["required"],
+                         [*launch_schema["required"], "check_mode"])
+        self.assertEqual(
+            {k: v for k, v in check_schema["properties"].items() if k != "check_mode"},
+            launch_schema["properties"],
+        )
+        self.assertEqual(check_schema["properties"]["check_mode"]["const"], True)
+
+    def test_launch_entry_is_byte_identical_to_the_spec086_shape(self) -> None:
+        # SPEC-088 R-4 regression pin: schema + description + tier + dispatch
+        # exactly as delivered by SPEC-086 (v0.68.0).
+        spec = _launch_spec()
+        self.assertEqual(spec.server_name, LAUNCH_SERVER_TOOL)
+        self.assertEqual(spec.risk_level, "write")
+        self.assertEqual(spec.description, (
+            "Launches a runbook job template. Returns a job id and initial "
+            "status (pending) — not a verified success. Poll ansible.get_job "
+            "to confirm the terminal outcome."
+        ))
+        self.assertEqual(spec.parameters_schema, {
+            "type": "object",
+            "required": ["job_template_id", "inventory"],
+            "properties": {
+                "job_template_id": {
+                    "type": "string",
+                    "description": "Job template (runbook) ID to launch.",
+                },
+                "inventory": {
+                    "type": "string",
+                    "description": "Inventory name or ID the runbook targets.",
+                },
+                "extra_vars": {
+                    "type": "object",
+                    "description": (
+                        "Bounded runbook variables. Only the declared keys "
+                        "are forwarded; any other key is dropped."
+                    ),
+                    "properties": {
+                        "target_host": {
+                            "type": "string",
+                            "description": "Managed host the runbook targets.",
+                        },
+                        "app_version": {
+                            "type": "string",
+                            "description": "Application version to deploy.",
+                        },
+                    },
+                },
+            },
+        })
+        # The launch dispatch carries no check_mode even if one is invented.
+        server = FakeServer()
+        _run(self._registry(server).invoke(
+            LAUNCH_TOOL, {**_LAUNCH_PARAMS, "check_mode": True}, {}))
+        self.assertNotIn("check_mode", server.calls[-1][1])
+
+    def test_check_audit_carries_five_fields_and_acting_service_mode(self) -> None:
+        server = FakeServer(responses={
+            LAUNCH_SERVER_TOOL: FakeCallToolResult(
+                structured_content={"job_id": 3, "status": "pending"}),
+        })
+        response, event, _log = _invoke_captured(
+            _connector(ANSIBLE_ADMITTED_TOOLS, server=server),
+            CHECK_TOOL, dict(_CHECK_PARAMS), allow_mutating=True,
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(event["event_type"], "tool_invoked")
+        self.assertEqual(event["subject"], "user-carol")
+        self.assertEqual(event["actor"], "agent-platform")
+        details = event["details"]
+        self.assertEqual(details["target_system"], "ansible")
+        self.assertEqual(details["tool_name"], CHECK_TOOL)
+        self.assertEqual(details["risk_level"], "write")
+        self.assertEqual(details["target_identity_mode"], "acting_service")
+
+    def test_check_non_granted_roles_are_denied_before_dispatch(self) -> None:
+        # OQ-2: no tier relaxation — the preview demands the same
+        # tools:mutate grant as the real launch.
+        for role in ("developer", "read-only-observer", "auditor"):
+            with self.subTest(role=role):
+                identity = IdentityContext(
+                    subject="user-x", username="x.ops", roles=[role],
+                    actor="agent-platform",
+                )
+                server = FakeServer()
+                response, event, _log = _invoke_captured(
+                    _connector(ANSIBLE_ADMITTED_TOOLS, server=server),
+                    CHECK_TOOL, dict(_CHECK_PARAMS), identity=identity,
+                    allow_mutating=True,
+                )
+                self.assertEqual(response.status_code, 403)
+                self.assertEqual(event["event_type"], "policy_decision")
+                self.assertEqual(event["outcome"], "deny")
+                self.assertEqual(server.calls, [])
 
 
 class ReconciliationTests(unittest.TestCase):

@@ -1049,6 +1049,133 @@ def test_curated_effect_sentence_for_the_ansible_launch() -> None:
     ) == 'Launch runbook job template "10" against inventory "demo"'
 
 
+# --- SPEC-088 R-3: the ansible.check_job_template CHECK MODE preview card ---
+
+
+ANSIBLE_CHECK_TOOL_CALL = ToolCallBlock(
+    id="call-ansible-check",
+    name="ansible_check_job_template",
+    input=(
+        '{"job_template_id": "10", "inventory": "demo", '
+        '"extra_vars": {"target_host": "mock-host-01", "app_version": "1.2.3"}, '
+        '"check_mode": true}'
+    ),
+)
+
+
+def test_change_request_ansible_check_names_check_mode_in_the_headline() -> None:
+    """SPEC-088 R-3: the check card is visibly distinct from a real-launch
+    card — the mode is named in the headline, not buried. The fields carry
+    the same runbook + inventory + extra_vars decision content as the launch
+    card (the A-2 payload, inherited)."""
+    params = {
+        "job_template_id": "10",
+        "inventory": "demo",
+        "extra_vars": {"target_host": "mock-host-01", "app_version": "1.2.3"},
+        "check_mode": True,
+    }
+    cr = build_change_request("ansible.check_job_template", params)
+    assert cr["summary"] == (
+        'CHECK MODE preview (no changes applied) of runbook job template "10" '
+        'against inventory "demo" — extra_vars: target_host, app_version'
+    )
+    launch_cr = build_change_request(
+        "ansible.launch_job_template",
+        {k: v for k, v in params.items() if k != "check_mode"},
+    )
+    assert cr["fields"] == launch_cr["fields"]
+    assert cr["summary"] != launch_cr["summary"]
+
+
+def test_change_request_ansible_check_masks_a_secret_named_extra_vars_key() -> None:
+    """Kernel-side secret masking applies to the check card payload too
+    (inherited A-2 guarantee, proven on a secret-bearing extra_vars value)."""
+    cr = build_change_request(
+        "ansible.check_job_template",
+        {
+            "job_template_id": "10",
+            "inventory": "demo",
+            "extra_vars": {"target_host": "mock-host-01", "api_token": "hunter2"},
+            "check_mode": True,
+        },
+    )
+    by_label = {f["label"]: f for f in cr["fields"]}
+    assert by_label["extra_vars.api_token"] == {
+        "label": "extra_vars.api_token", "value": "***", "masked": True,
+    }
+    assert by_label["extra_vars.target_host"]["value"] == "mock-host-01"
+    assert "hunter2" not in json.dumps(cr)
+
+
+def test_ansible_check_raw_parameters_mask_everything_fail_closed() -> None:
+    """The check tool is absent from KNOWN_SAFE_FIELDS, so the raw
+    ``parameters`` sibling masks EVERY key wholesale — check_mode included
+    (the inherited SPEC-055 R-7 fail-closed posture, unchanged)."""
+    raw = {
+        "job_template_id": "10",
+        "inventory": "demo",
+        "extra_vars": {"target_host": "mock-host-01", "api_token": "hunter2"},
+        "check_mode": True,
+    }
+    redacted = redact_parameters("ansible.check_job_template", raw)
+    assert redacted == {
+        "job_template_id": "***", "inventory": "***", "extra_vars": "***",
+        "check_mode": "***",
+    }
+    assert "hunter2" not in json.dumps(redacted)
+
+
+def test_ansible_check_projection_never_mutates_the_signing_input() -> None:
+    """Display-only: neither the projection nor the redaction mutates the
+    raw parameters, so the signed args_digest stays byte-identical."""
+    raw = {
+        "job_template_id": "10",
+        "inventory": "demo",
+        "extra_vars": {"target_host": "mock-host-01", "app_version": "1.2.3"},
+        "check_mode": True,
+    }
+    before = canonical_digest(raw)
+    build_change_request("ansible.check_job_template", raw)
+    redact_parameters("ansible.check_job_template", raw)
+    assert canonical_digest(raw) == before
+
+
+def test_pending_calls_payload_renders_the_check_card_for_action_kind() -> None:
+    """End to end: a parked check preview renders the CHECK MODE projection
+    as a SIBLING of the raw parameters; the digest binds the raw arguments
+    including check_mode."""
+    registry = ConfirmationRegistry()
+    pending = registry.register(
+        "s1", "alice", "r1", [ANSIBLE_CHECK_TOOL_CALL], timeout=600,
+        gateway_names={"ansible_check_job_template": "ansible.check_job_template"},
+        approval_kind="action",
+    )
+    entry = pending.pending_calls_payload()[0]
+    assert entry["tool_name"] == "ansible.check_job_template"
+    assert entry["change_request"]["summary"].startswith(
+        "CHECK MODE preview (no changes applied)"
+    )
+    assert "change_request" not in entry["parameters"]
+    assert entry["parameters"]["check_mode"] is True
+    payload = pending.pending_calls_payload()
+    redact_pending_calls(pending, payload)
+    assert payload[0]["parameters"]["extra_vars"] == "***"
+    assert pending.pending_calls_payload()[0]["parameters"]["extra_vars"] == {
+        "target_host": "mock-host-01", "app_version": "1.2.3",
+    }
+
+
+def test_curated_effect_sentence_for_the_ansible_check() -> None:
+    """The card message sources the CHECK MODE headline for the check tool."""
+    assert curated_effect_sentence(
+        "ansible.check_job_template",
+        {"job_template_id": "10", "inventory": "demo", "check_mode": True},
+    ) == (
+        'CHECK MODE preview (no changes applied) of runbook job template "10" '
+        'against inventory "demo"'
+    )
+
+
 # --- Kernel: park on RequireUserConfirmEvent ---
 
 

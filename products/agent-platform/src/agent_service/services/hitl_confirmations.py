@@ -535,6 +535,32 @@ def _cr_ansible_launch_job_template(parameters: dict, display_hint: str | None) 
     return {"summary": summary, "fields": fields}
 
 
+def _cr_ansible_check_job_template(parameters: dict, display_hint: str | None) -> dict:
+    """The ``ansible.check_job_template`` change-request card (SPEC-088 R-3).
+
+    The check preview's card is visibly distinct from a real-launch card:
+    the headline names **CHECK MODE preview (no changes applied)** — the
+    mode is never buried. Fields, shape-preserving ``extra_vars`` rendering,
+    secret-named-key masking, and the raw ``parameters`` fail-closed
+    wholesale posture are inherited from the A-2 launch formatter unchanged
+    (the check tool has no ``KNOWN_SAFE_FIELDS`` entries either). The launch
+    card itself stays byte-identical (SPEC-088 R-4). Display-only, never a
+    signing input.
+    """
+    projection = _cr_ansible_launch_job_template(parameters, display_hint)
+    job_template_id = _display_value(parameters.get("job_template_id", ""))
+    inventory = _display_value(parameters.get("inventory", ""))
+    summary = (
+        f'CHECK MODE preview (no changes applied) of runbook job template '
+        f'"{job_template_id}" against inventory "{inventory}"'
+    )
+    extra_vars = parameters.get("extra_vars")
+    if isinstance(extra_vars, dict) and extra_vars:
+        summary += " — extra_vars: " + ", ".join(str(key) for key in extra_vars)
+    projection["summary"] = summary
+    return projection
+
+
 # Curated formatters keyed by canonical dotted gateway tool name: the
 # demo-critical mutating tools (R-3). Every other tool takes the generic
 # fallback below.
@@ -550,6 +576,7 @@ _CHANGE_REQUEST_FORMATTERS = {
     "http.post": _cr_http_post,
     "secrets.deliver": _cr_secrets_deliver,
     "ansible.launch_job_template": _cr_ansible_launch_job_template,
+    "ansible.check_job_template": _cr_ansible_check_job_template,
 }
 
 
