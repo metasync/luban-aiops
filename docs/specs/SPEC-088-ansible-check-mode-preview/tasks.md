@@ -78,10 +78,20 @@ version bump, release, and deployment remain separate gates.
 
 ## Stage 5 — delivery boundary (separate gates)
 
-- [ ] living docs reconciled (tool-configuration, READMEs; config-reference
-      only if a knob changes)
-- [ ] CHANGELOG + release note + spec index + roadmap; spec status flips
-- [ ] 27-surface bump to 0.70.0 + validate-version + docs-check
+- [x] living docs reconciled (tool-configuration, READMEs; config-reference
+      only if a knob changes) — no knob changed; tool-configuration (heading,
+      intro contract, check-tool row, deny-by-default note, activation
+      checklist, discovery snippet), configuration-reference (both Ansible
+      rows), tool-gateway README MCP bullet
+- [x] CHANGELOG + release note + spec index + roadmap; spec status flips
+      — CHANGELOG 0.70.0 section; release note
+      `2026-12-26-spec-088-ansible-check-mode-preview.md` + README index;
+      spec index row `approved → delivered`; roadmap closure paragraph;
+      spec.md status `delivered` + delivered date
+- [x] 27-surface bump to 0.70.0 + validate-version + docs-check —
+      VERSION + 26 product surfaces (8 pyproject + 8 metadata + 2 __init__ +
+      8 uv.lock); `make validate-version` OK (all products and portal match
+      VERSION=0.70.0); `make docs-check` PASS (pre-existing warnings only)
 - [ ] split commits + annotated tag v0.70.0 (commit gate)
 - [ ] L3 deep review (scan gate) + push (push gate)
 - [ ] rebuild + redeploy clean coordinated tag (deployment gate)
@@ -158,8 +168,8 @@ root verify), R-5 live (livecheck six legs + the park drive above).
 
 ## Delivery Gate
 
-- [ ] all acceptance criteria in `spec.md` verified (R-1..R-4 offline + R-5 live)
-- [ ] diff guard held (only plan-named surfaces + bump + docs)
-- [ ] living state docs updated
-- [ ] CHANGELOG entry referencing SPEC-088
-- [ ] spec index updated; spec status `delivered`
+- [x] all acceptance criteria in `spec.md` verified (R-1..R-4 offline + R-5 live)
+- [x] diff guard held (only plan-named surfaces + bump + docs)
+- [x] living state docs updated
+- [x] CHANGELOG entry referencing SPEC-088
+- [x] spec index updated; spec status `delivered`

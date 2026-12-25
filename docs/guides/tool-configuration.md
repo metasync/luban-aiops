@@ -163,19 +163,26 @@ The dispatcher emits `secret_delivered` after successful external delivery;
 `PortalCopyChannel` defers that event until actual redemption. New senders must
 never log values and must preserve write-tier authorization.
 
-### Ansible MCP Connector Tools (SPEC-069/086)
+### Ansible MCP Connector Tools (SPEC-069/086/088)
 
 Read-tier access to an Ansible automation control plane (Red Hat AAP or a
 self-hosted AWX) through the gateway's **server-agnostic MCP-ingestion
-connector**, plus **one write-tier runbook launch** (SPEC-086). The gateway is a
+connector**, plus **two write-tier runbook tools** — the launch (SPEC-086)
+and the check-mode dry-run preview (SPEC-088). The gateway is a
 thin MCP *client*: it admits a fixed, gateway-owned allowlist of the remote
 server's `controller.*` operations and exposes each as a typed `ansible.*` tool.
-Six read operations are admitted, plus `ansible.launch_job_template` at
+Six read operations are admitted, plus `ansible.launch_job_template` and
+`ansible.check_job_template` at
 `risk_level=write` — registered **only** when `GATEWAY_MUTATING_TOOLS_ENABLED=true`
 and riding the full write-tier machinery (HITL park/resume, `tools:mutate`
 deny-by-default, signed execution, durable claim). Workflow launch and project
-update stay denied at any tier, and there is no `--check`/dry-run verb
-(SPEC-069 OQ-2/OQ-3; SPEC-086 OQ-6 deferred it). Admission, canonical names,
+update stay denied at any tier; the `--check` dry-run deferred by SPEC-069
+OQ-2/OQ-3 and SPEC-086 OQ-6 shipped in SPEC-088 as the const-pinned
+`ansible.check_job_template`, which returns **plan facts only** — per-task
+`would_change`/`ok`/`skipped`/`not_checkable` verdicts plus counts through
+the existing launch-and-return + read-poll contract; `would_change` never
+means applied, and a not-checkable module is reported explicitly, never
+silently "no change". Admission, canonical names,
 argument schemas, and risk tiers are gateway config
 (`ingestion/ansible_binding.py`); a server-advertised hint is never trusted and
 can never raise a tier or auto-approve.
@@ -189,17 +196,18 @@ can never raise a tier or auto-approve.
 | `ansible.get_job_stdout` | A job's stdout, optionally tail-bounded | `job_id` (required), `tail` (1-5000) | read |
 | `ansible.get_environment_health` | Control-plane health/readiness (launches nothing) | — | read |
 | `ansible.launch_job_template` | Launch a runbook; returns a job id + initial status (**pending**, never a verified success) — poll `ansible.get_job` to confirm the terminal outcome | `job_template_id` (required), `inventory` (required), `extra_vars` (optional object; only the declared keys `target_host`/`app_version` are forwarded, any other key is dropped) | write |
+| `ansible.check_job_template` | Launch a runbook in **CHECK MODE** (dry-run preview; applies nothing); returns a job id + initial status (**pending**) — poll `ansible.get_job` for the terminal **plan facts**: per-task `would_change`/`ok`/`skipped`/`not_checkable` verdicts + counts + a `check_mode: true` marker; a real run is a fresh launch with its own approval | the launch's declared keys plus `check_mode` (required, gateway-pinned `const true` — `false`, `"true"`, or missing fails closed `INVALID_PARAMETERS` before any server contact) | write |
 
 > **Deny-by-default; the write tier is opt-in.** The connector registers only
 > under `GATEWAY_ANSIBLE_MCP_ENABLED=true`; absent it every `ansible.*` call fails
-> closed with `TOOL_NOT_FOUND`. The launch tool registers only when
+> closed with `TOOL_NOT_FOUND`. Both write tools register only when
 > `GATEWAY_MUTATING_TOOLS_ENABLED=true` additionally holds (the `mutating-dev`
-> profile in dev-k8s); in the read posture it is absent from discovery and
+> profile in dev-k8s); in the read posture they are absent from discovery and
 > invoke. The other mutating AAP operations
 > (`controller.workflow_job_templates_launch_create`,
 > `controller.projects_update`) are absent from the allowlist, so they are never
-> exposed no matter how the server describes them. The dev launch is a
-> **machinery proof only** against the in-cluster mock under `acting_service` —
+> exposed no matter how the server describes them. The dev write tools are
+> **machinery proofs only** against the in-cluster mock under `acting_service` —
 > never a production posture; the production user-delegated write path is gated
 > on SPEC-070/DI-070. One honest gap: no host
 > `gather_facts` tool is admitted, so live fact-gathering is deferred rather than
@@ -210,7 +218,7 @@ can never raise a tier or auto-approve.
 
 The connector deep-dive, activation checklist, and the operator's real-AAP
 read-only validation runbook are below
-([Ansible MCP Connector](#ansible-mcp-connector-spec-069086)).
+([Ansible MCP Connector](#ansible-mcp-connector-spec-069086088)).
 
 ### ServiceNow Connector Tools (SPEC-067)
 
@@ -773,7 +781,7 @@ If an incident id does not exist, `incidents.get` returns a structured
 tools return `TOOL_EXECUTION_ERROR`. An empty list result is a success
 (`{"incidents": [], "total": 0}`), not an error.
 
-## Ansible MCP Connector (SPEC-069/086)
+## Ansible MCP Connector (SPEC-069/086/088)
 
 The Ansible connector is the reference binding of the gateway's **generic,
 server-agnostic MCP-ingestion adapter** (`ingestion/mcp_adapter.py`). Luban acts
@@ -792,9 +800,10 @@ adapter-code change.
 - [ ] **`GATEWAY_ANSIBLE_MCP_ENABLED=true`** — registers the six read tools
       (base keeps it `false`; the `ansible-dev` runtime profile flips it in dev)
 - [ ] **`GATEWAY_MUTATING_TOOLS_ENABLED=true`** — additionally registers the
-      SPEC-086 write-tier `ansible.launch_job_template` (the `mutating-dev`
-      profile in dev-k8s); absent it the launch is absent from discovery and
-      invoke, and the surface stays read-only
+      SPEC-086 write-tier `ansible.launch_job_template` and the SPEC-088
+      check-mode preview `ansible.check_job_template` (the `mutating-dev`
+      profile in dev-k8s); absent it both write tools are absent from
+      discovery and invoke, and the surface stays read-only
 - [ ] **`GATEWAY_ANSIBLE_MCP_TRANSPORT`** — `streamable_http` (default; a URL
       endpoint) or `stdio` (a local server process)
 - [ ] **`GATEWAY_ANSIBLE_MCP_URL`** — the MCP endpoint for `streamable_http`
@@ -867,7 +876,8 @@ the tools directly:
 kubectl -n dev-luban-aiops exec deployment/tool-gateway -c tool-gateway -- \
   curl -fsS -H "Authorization: Bearer $TOKEN" http://localhost:8000/api/v2/tools
 # Should include the six ansible.* read tools when enabled, plus
-# ansible.launch_job_template when mutating tools are also enabled
+# ansible.launch_job_template and ansible.check_job_template when mutating
+# tools are also enabled
 ```
 
 **Fail-closed error codes:** `TOOL_NOT_FOUND` (connector off, or a verb outside

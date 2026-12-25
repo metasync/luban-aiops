@@ -681,6 +681,27 @@ regression test, and the R-1 evidence wording was scoped to the shipped
 memory-behavioral + Postgres SQL-shape test shape; no requirement, contract,
 or authority change.
 
+**Ansible check-mode preview delivered — SPEC-088 (2026-12-26, v0.70.0).** The
+`--check` dry-run that SPEC-069 OQ-3 reclassified and SPEC-086 OQ-6 deferred as a
+named follow-up shipped as a second typed tool `ansible.check_job_template` bound to
+the same controller launch operation, with the gateway pinning `check_mode`
+(required `const true` — any other value fails closed `INVALID_PARAMETERS`
+gateway-side, backed by a new generic `const` enforcement in the MCP adapter's
+validation subset) at `risk_level="write"`, riding the shipped write-tier machinery
+unchanged. The tool returns **plan facts only** through the existing
+launch-and-return + read-poll contract: per-task `would_change`/`ok`/`skipped`/
+`not_checkable` verdicts plus counts and a `check_mode: true` marker — never an
+applied change or a verified success, and a not-checkable module is reported
+explicitly, never silently "no change". The A-2 card formatter names CHECK MODE in
+the headline; the real launch tool and card stay byte-identical (regression-pinned).
+The `ansible-dev` mock gained a check path and `ansible-mcp-check.sh` a mock-only
+check leg (never under `LIVE_TARGET=true`); tool-gateway 1127 passed,
+agent-platform 2587 passed, root `make verify` exit 0, the dev-k8s livecheck ran
+all six legs green, and the R-5 park drive passed (distinct-human approval,
+one signed dispatch, `not_checkable` explicit, changed=0). Production stays
+SPEC-070/DI-070-gated; no tier relaxation, no auto-apply from a preview, no new
+audit event type, policy action, contract/schema, portal, or ADR change.
+
 The theme's central scoping finding (recorded in the
 [machine-consumer credential memo](../workspace/machine-consumer-credential-model-spike.md)):
 the long-standing "`client_credentials` gap" label conflates two planes — the

@@ -2,10 +2,11 @@
 
 ## Status
 
-- status: `approved`
+- status: `delivered`
 - owner: chi
 - created: 2026-12-24
 - approved: 2026-12-24
+- delivered: 2026-12-26 (v0.70.0)
 - release slice: R6 write-tier fast-follow (the SPEC-086 named follow-up);
   target **v0.70.0**, pinned on approval
 - related ADRs: ADR-0007 (one gate per mutating flow), ADR-0010 (signed

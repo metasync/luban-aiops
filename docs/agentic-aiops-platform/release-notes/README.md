@@ -10,6 +10,18 @@ waves and validation outcomes rather than published product releases.
 
 ## Available Notes
 
+- `2026-12-26-spec-088-ansible-check-mode-preview.md`
+  - minor (v0.70.0) — SPEC-088 Ansible check-mode preview: a second typed
+    write-tier tool `ansible.check_job_template` bound to the same
+    controller launch operation, with the gateway pinning `check_mode`
+    (required `const true`, backed by a new generic `const` enforcement in
+    the MCP adapter's validation subset, fail-closed `INVALID_PARAMETERS`
+    on any other value with zero server contact). Returns plan facts only —
+    per-task `would_change`/`ok`/`skipped`/`not_checkable` verdicts plus
+    counts, never an applied change or verified success; CHECK MODE named
+    in the A-2 card headline; the real launch tool/card byte-identical;
+    dev mock check path + mock-only livecheck leg; R-5 park drive passed
+    on dev-k8s (distinct-human approval, one signed dispatch, changed=0).
 - `2026-12-23-spec-087-review-remediation.md`
   - patch (v0.69.1) — post-release review of the SPEC-087 v0.69.0 train:
     orphan reconciliation now answers the truthful structured 409

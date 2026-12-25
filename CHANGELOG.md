@@ -11,6 +11,70 @@ portal is enforced by `make validate-version`.
 Versions prior to 0.1.0 were not numbered; Release 0 foundation work and
 Release 1 entries are grouped retrospectively under 0.1.0.
 
+## 0.70.0 — 2026-12-26
+
+SPEC-088 Ansible check-mode preview — dry-run plan facts behind the
+write-tier gate (the SPEC-086 OQ-6 named follow-up). No contract, policy,
+audit-enum, schema, portal, or ADR change; no tier relaxation and no
+auto-apply from a preview.
+
+### Added
+
+- **`ansible.check_job_template` — a const-pinned CHECK MODE dry-run
+  preview at the write tier.** A second typed tool bound to the same
+  `controller.job_templates_launch_create` server operation, admitted at
+  `risk_level="write"` behind the shipped mutating gate and riding the
+  delivered write-tier machinery unchanged (HITL park/resume, `tools:mutate`
+  distinct-approver, signed execution, durable claim, fail-closed masking).
+  Its schema is the launch's declared keys **plus** a required `check_mode`
+  pinned `{"type": "boolean", "const": true}` — `false`, `"true"`, or a
+  missing value fails closed as `INVALID_PARAMETERS` gateway-side with zero
+  server contact. The tool returns **plan facts only** through the existing
+  launch-and-return + read-poll contract: a job id + pending status, then
+  terminal per-task `would_change`/`ok`/`skipped`/`not_checkable` verdicts
+  with counts and a `check_mode: true` marker — `would_change` never means
+  applied, a not-checkable module is reported explicitly and never silently
+  "no change", and running the runbook for real stays a fresh launch with
+  its own approval.
+- **Generic `const` enforcement in the MCP adapter's validation subset**
+  (server-agnostic groundwork, R-1): a declared `const` whose value differs
+  from the supplied value yields a structured dotted-path error →
+  `INVALID_PARAMETERS` at both the top level and nested objects, never
+  raises; bool/int-safe (`1` never satisfies `const: true`); schemas without
+  `const` validate exactly as before.
+- **CHECK MODE approval card (A-2 formatter):** the curated headline names
+  `CHECK MODE preview (no changes applied)` with runbook + inventory +
+  declared `extra_vars` keys; secret-named-key masking and the fail-closed
+  raw-`parameters` wholesale posture inherited unchanged.
+- **Dev mock check path + livecheck check leg:** the `ansible-dev` mock
+  records a check job and flips it terminal on first poll with canned plan
+  facts (incl. an explicit `not_checkable` task) and CHECK MODE stdout
+  (`changed=0`); `ansible-mcp-check.sh` gains three const-violation
+  negatives and a **mock-only** preview dispatch leg that never runs under
+  `LIVE_TARGET=true`.
+
+### Changed
+
+- The real `ansible.launch_job_template` entry, schema, description, and
+  card rendering stay **byte-identical** (regression-pinned); the launch
+  parameters schema is now the extracted `_LAUNCH_PARAMETERS_SCHEMA`
+  constant the check schema derives from.
+- Living docs: tool-configuration (check-tool row + contract + activation
+  checklist), configuration-reference (Ansible rows), tool-gateway README,
+  delivery-roadmap closure paragraph.
+
+### Verification
+
+- tool-gateway **1127 passed** (+87 subtests), agent-platform **2587
+  passed** (+32 subtests), root `make verify` **exit 0** (incl. the 797-case
+  SPEC-063 campaign). dev-k8s livecheck: all six legs green on the deployed
+  build. R-5 park drive passed: CHECK MODE card parked, distinct-human
+  approval (`decider_user_id` luban-approver ≠ owner in
+  `confirmation_records`), one signed dispatch, terminal plan facts with
+  `not_checkable` explicit and changed=0.
+- Production posture unchanged: dev/CI machinery proof only; the
+  user-delegated write path stays SPEC-070/DI-070-gated.
+
 ## 0.69.1 — 2026-12-23
 
 Post-release code & doc review remediation for the SPEC-087 v0.69.0
