@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://metasync.github.io/luban-aiops/schemas/approval.schema.json",
+  "title": "Policy Center Approval (v1)",
+  "description": "The approval resource served by the AIOps policy-center approval API (SPEC-089): created when a policy decision is require_approval and decidable by an authorized approver. It is deliberately distinct from an execution/operation — nothing is executed while pending, and only approved lets the caller proceed, so downstream Operation lifecycles are unchanged. The resource is deduplicated by the caller's idempotency_key (a repeated held call returns the same approval_id). A caller (e.g. luban-ci-mcp S5 M3) mirrors this shape in its client-side Approval handle.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["approval_id", "status", "tool", "requested_by", "created_at"],
+  "properties": {
+    "approval_id": {
+      "type": "string",
+      "description": "Stable identifier of the approval. A repeat create with the same idempotency_key returns the same id."
+    },
+    "status": {
+      "type": "string",
+      "enum": ["pending", "approved", "denied", "expired"],
+      "description": "Lifecycle of the approval. Only approved lets the caller proceed."
+    },
+    "tool": {
+      "type": "string",
+      "description": "The tool whose invocation is held pending approval."
+    },
+    "target": { "$ref": "#/$defs/Target" },
+    "idempotency_key": {
+      "type": "string",
+      "description": "The caller's idempotency key the approval is tied to, so a repeat dedupes to the same handle."
+    },
+    "requested_by": {
+      "type": "string",
+      "description": "The requesting principal the approval is attributed to."
+    },
+    "on_behalf_of": {
+      "type": "string",
+      "description": "The human principal the requester acts for, when the requester is a delegated agent."
+    },
+    "reason": {
+      "type": "string",
+      "description": "Machine-readable reason: the policy reason while pending, the deciding reason once decided."
+    },
+    "approver": {
+      "type": "string",
+      "description": "The principal that decided the approval, when it has been decided."
+    },
+    "policy_matched_rule": {
+      "type": "string",
+      "description": "The policy rule that required the approval, when one matched (decision provenance)."
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the approval was created (the call was held)."
+    },
+    "expires_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When a still-pending approval expires, after which it can no longer be granted."
+    },
+    "decided_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the approval was decided (approved/denied), or when it was observed to have expired."
+    }
+  },
+  "$defs": {
+    "Target": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "project": { "type": "string" },
+        "environment": { "type": "string", "enum": ["snd", "prd"] },
+        "cluster": { "type": "string" }
+      }
+    }
+  }
+}

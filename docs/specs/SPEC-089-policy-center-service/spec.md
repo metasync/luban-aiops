@@ -1,0 +1,444 @@
+# SPEC-089: Policy Center — Central Decision & Approval Hub for First-Party MCP Servers (luban-ci-mcp S5 handoff)
+
+## Status
+
+- status: `approved`
+- owner: chi
+- created: 2026-12-26
+- approved: 2026-12-30 — OQ-1…OQ-5 resolved at operator decision (see Open
+  Questions); target **v0.71.0** pinned. The binding [plan](plan.md) /
+  [tasks](tasks.md) authorize implementation to *begin*; commit/push, version
+  bump, release, and deployment remain separate gates.
+- revised: 2026-12-29 — cross-repo review against the `luban-ci-mcp` S5 client
+  resolved findings F-1…F-5 (hosting, bundle rules, caller auth, `agent_role`
+  semantics, impact surfaces). 2026-12-30 — the operator named the product
+  roadmap (**a suite of first-party MCP servers; luban-ci-mcp is the first,
+  not the only one**), satisfying the multi-consumer carve-out condition by
+  intent: policy-center is built as a **standalone service** (the tenth
+  product), not hosted on the gateways.
+- release slice: R5 control-plane remainder — the `policy-center` service (the
+  "R5-shaped remainder" the SPEC-030 require-approval spike and the
+  policy-rollout-controls spike explicitly deferred), scoped to the two
+  contracts an external consumer needs; target **v0.71.0**
+- related ADRs: none required — contract-first; the decision contract family
+  already exists (`policy-decision` v2, SPEC-030) and this spec adds only two
+  versioned schemas in the same family plus additive bundle rules
+- handoff from: **`luban-ci-mcp` stage S5 — AIOps integration**, milestones
+  **M2 (policy delegation to `policy-center`)** and **M3 (approval path)**. The
+  client side is already shipped contract-first: a `policy-center`-backed
+  `PolicyDecisionProvider` and a distinct `Approval` handle mediated by an
+  `ApprovalProvider`. This spec is the **AIOps-side counterpart** so the
+  service is built to the exact same contract.
+- reference spikes: [policy-require-approval
+  spike](../../workspace/policy-require-approval-spike.md) (option C — the
+  queue-persistence + tiers slice ships here; two-person rules and change
+  windows stay deferred), [policy-rollout-controls
+  spike](../../workspace/policy-rollout-controls-spike.md) (the reload/staging
+  remainder), [hitl-bridging
+  spike](../../workspace/hitl-bridging-spike.md)
+
+## Summary
+
+Stand up `policy-center` as the **central policy decision point (PDP) and
+approval hub for first-party MCP servers** in the Luban suite. A first-party
+server (luban-ci-mcp today; more named on the roadmap) enforces locally (PEP)
+but delegates the run-time **decision** and the **approval path** here, so
+policy is authored once — in the canonical bundle — for the whole suite.
+Vendor/third-party MCP servers ingested by luban-aiops are **not** clients:
+their governance stays permanently at the tool-gateway ingestion boundary
+(Plane 1), evaluated in-process against the same bundle.
+
+The service serves the two versioned HTTP contracts the `luban-ci-mcp` S5
+client already speaks: a synchronous `POST /policy/evaluate` returning a
+`policy-decision` v2, and an approval resource with a `pending | approved |
+denied | expired` lifecycle. No decision vocabulary and no approval semantics
+are invented — both are the already-ratified SPEC-030 outcomes, now served
+over the wire by a dedicated service with its own durable queue.
+
+## Motivation
+
+- **An external consumer already implements the contract.** `luban-ci-mcp` S5
+  ships a `policy-center`-backed `PolicyDecisionProvider` (a single synchronous
+  decision call, fail-closed) and a policy-center-mediated `ApprovalProvider`
+  (create + look up an `Approval` handle), both selected server-side by
+  configuration and both validated against the schemas in this repo. Without a
+  service behind them the integration is a no-op, and the client's contract-first
+  work is wasted.
+- **The positioning is structural, not incidental.** The MCP spec standardizes
+  authentication but leaves authorization to each server. Vendor servers
+  (Ansible/AAP, ServiceNow) cannot call back into a platform PDP — they are
+  governed at our ingestion gateway. First-party servers run their own
+  runtimes and serve consumers that never pass through luban-aiops, so they
+  need governance at their own edge: enforce locally, decide centrally.
+  Policy-center is that central decision + approval authority for the
+  first-party plane, and the operator has named a multi-server roadmap for it.
+- **The substrate already exists.** The full-vocabulary evaluation (`deny >
+  require_approval > allow`, approval mirroring, `agent_roles_any`) is
+  delivered in platform-gateway (`services/policy_engine.py`, SPEC-030); the
+  approval lifecycle (claim-once decide, TTL-as-authority expiry,
+  self-approval gating, decider ≠ owner) is delivered and live-proven in
+  agent-platform's confirmation substrate (SPEC-030/031/087). Policy-center
+  lifts the evaluation and reuses the lifecycle patterns — it invents neither.
+- **The deferral is explicit and named.** The SPEC-030 spike lists option C
+  ("Standalone service, queue persistence, tiers, two-person rules, change
+  windows") as *Deferred — this is the R5-shaped remainder*; the rollout-controls
+  spike likewise names "the policy-center service" as the deferred remainder.
+  This spec ships the queue-persistence + tiers slice of that remainder.
+- **Smallest possible surface for a standalone hub.** Two versioned schemas
+  (`policy-center-evaluate-request`, `approval`) join the existing policy
+  family; the decision contract is unchanged (`policy-decision` v2); additive
+  `luban-ci:*` bundle rules; the gateway engines, the audit taxonomy, and the
+  portal are unchanged consumers.
+
+## Requirements
+
+Each requirement is stable once the spec is `approved` and carries testable
+acceptance criteria.
+
+### R-1: Decision API — `POST /policy/evaluate`
+
+`policy-center` exposes a synchronous decision endpoint that evaluates the
+canonical policy bundle (`policies/policy-default.yaml`, deny-by-default,
+precedence `deny > require_approval > allow`) for a
+`policy-center-evaluate-request` body and returns a `policy-decision` (v2)
+object. The evaluation engine is **lifted from platform-gateway's
+full-vocabulary engine** (never tool-gateway's variant, which deliberately
+skips `require_approval` rules at load); the lift is pinned by the shared
+scenario harness (R-6).
+
+Acceptance criteria:
+
+- a request validating against
+  [`policy-center-evaluate-request.schema.json`](../../../shared/shared-contracts/schemas/policy-center-evaluate-request.schema.json)
+  returns a body validating against
+  [`policy-decision.schema.json`](../../../shared/shared-contracts/schemas/policy-decision.schema.json)
+- an unmatched `(principal, action)` returns **`deny`** with an empty
+  `matched_rule_ids` (deny-by-default); a mixed match returns the **strongest**
+  outcome (`deny` > `require_approval` > `allow`)
+- a `require_approval` decision carries `approval_tier` and the `approval`
+  object (`tier`, `decided_by_roles`, optional `allow_self_approval`) mirrored
+  from the winning rule
+- the evaluated `action` uses the caller's namespaced vocabulary
+  (`<resource>:<verb>`, e.g. `luban-ci:read` / `luban-ci:mutate` /
+  `luban-ci:destroy`); the endpoint does not assume a fixed action set
+- an unknown/absent action still evaluates deny-by-default (no accidental
+  allow on a vocabulary the bundle does not know)
+- the client parses only `decision`, `matched_rule_ids[0]`, and `reason`; the
+  mirrored `approval_tier`/`approval` block serves the approver side and is
+  pinned by contract tests so it is never "simplified away"
+- both gateway engines are **unchanged by this spec** (diff guard against the
+  pre-delivery tree); they deliberately diverge today (tool-gateway skips
+  `require_approval` rules) and are explicitly excluded from the byte-parity
+  suite. The lifted policy-center copy is identical to platform-gateway's
+  engine modulo package/settings renames (the `token_verifier` parity
+  pattern); behavioral drift across all three engines is pinned by the shared
+  scenario suite (R-6 three-engine harness)
+
+### R-2: Approval API — create, look up, decide
+
+`policy-center` owns the approval resource and its durable queue (its own
+Postgres store — OQ-2), with lifecycle `pending | approved | denied | expired`
+(never a silent no-op), reusing the SPEC-087-hardened patterns: claim-once
+decide, TTL-as-authority expiry, truthful structured responses on
+settled-record races (never a false `expired` over an `approved`).
+
+Only an integration that received a `require_approval` decision creates an
+approval; the resource is deduplicated by the caller's `idempotency_key` so a
+repeated held call returns the **same** approval.
+
+Authentication splits by audience: create/look-up authenticate the **machine
+caller** (R-5 token); the decide operation authenticates a **human platform
+identity** (identity-broker JWT validated via JWKS — the `identity-token`
+contract), so a future portal approval UX plugs in with no contract change.
+
+Acceptance criteria:
+
+- **Create** — `POST /approvals` with a body carrying `tool`, `requested_by`,
+  `idempotency_key` (and optional `target`, `on_behalf_of`, `reason`,
+  `policy_matched_rule`) returns an `Approval` handle validating against
+  [`approval.schema.json`](../../../shared/shared-contracts/schemas/approval.schema.json)
+  with `status: pending`, a stable `approval_id`, and an `expires_at`
+- a repeated create with the same `idempotency_key` returns the same
+  `approval_id` (idempotent); the resource is **not** re-created
+- **Look up** — `GET /approvals/{approval_id}` returns the current handle; an
+  unknown id is a not-found (not a fabricated pending). Client note: the
+  `luban-ci-mcp` provider treats any HTTP error as a fail-closed raise (it
+  never observes a 404→`None`); the server-side not-found contract is unchanged
+- **Decide** — `POST /approvals/{approval_id}/decision` (human-authenticated)
+  records `approved`/`denied` with the `approver` principal and a `decided_at`;
+  only a `pending` approval may be decided (a settled one is rejected,
+  claim-once); self-approval is rejected unless the winning rule's
+  `approval.allow_self_approval` (or its tier default) permits it, using the
+  decision's `decided_by_roles` as the approver gate; SPEC-030 tier semantics
+  reused (`tier_1` allows self-approval, `tier_2` forbids)
+- a `pending` approval whose `expires_at` has elapsed reports `expired` (its TTL
+  is the authority — OQ-4); expiry is never hidden behind a stale `pending`
+- the approval carries the requesting principal and `on_behalf_of` where
+  applicable, so the audit trail attributes the outcome to the requester
+- responses carry **no fields beyond `approval.schema.json`** — the client's
+  pydantic model is `extra="forbid"`, so any added field fails client
+  validation and denies the held call
+
+### R-3: Versioned contracts (incl. the `agent_role` semantics fix)
+
+The decision-request and approval contracts are versioned JSON Schemas under
+`shared/shared-contracts/schemas/`, aligned with the client copies
+`luban-ci-mcp` already validates against, so both sides validate against one
+definition.
+
+Acceptance criteria:
+
+- `policy-center-evaluate-request.schema.json` and `approval.schema.json` ship
+  under `shared/shared-contracts/schemas/`, draft 2020-12, `additionalProperties:
+  false`, and are listed in `shared/shared-contracts/README.md`
+- the fields the `luban-ci-mcp` provider builds and parses are exactly the
+  fields the schemas declare (no field the client sends is undeclared and no
+  declaration the client cannot satisfy); structural parity with the client
+  copies is verified by diff (properties/required/enums identical)
+- **`agent_role` is documented as the caller's agent identity as-given** — the
+  SPEC-073 role name where the caller's identity model has one, otherwise its
+  agent identifier (`luban-ci-mcp` sends its `agent_id`, e.g. `agent:<name>`),
+  matched as-given against the `agent_roles_any` axis. Description-only fix; no
+  structural change. The matching description edit in the `luban-ci-mcp` schema
+  copy is a coordinated follow-up owned by that repo
+- `policy-decision.schema.json` is reused **unchanged** (v2, SPEC-030); no
+  decision vocabulary is added
+- the approval lifecycle enum and the decision outcome enum are the already
+  reserved SPEC-030 values — no new outcome, tier, or status
+
+### R-4: Canonical bundle rules for `luban-ci:*` actions
+
+The canonical bundle gains the **minimal additive** rules that make the
+delegation usable; without them every `luban-ci-mcp` evaluation denies by
+default and the client's S5 live acceptance cannot pass.
+
+Acceptance criteria (role vocabulary ratified at OQ-3):
+
+- additive rules only: `luban-ci:read` → `allow`, `roles_any: ["platform-admin",
+  "approver", "operator", "developer"]`; `luban-ci:mutate` → `require_approval`
+  `tier_2`, `decided_by_roles: ["approver", "platform-admin"]`;
+  `luban-ci:destroy` → `require_approval` `tier_2`, same `decided_by_roles`
+  (the `require-approval-tools-mutate` authoring pattern)
+- **no existing rule is modified or removed** — the diff guard pins the change
+  to added `luban-ci:*` rules; the bundle `version` field bumps and
+  `policy-scenarios.yaml` updates per the bundle-integrity convention;
+  `make sync-policy` propagates as usual
+- `validate-policy` passes; `validate-policy-scenarios` gains `luban-ci:*`
+  scenarios (allow / require_approval / tier_2-distinct-approver /
+  deny-by-default on an unknown `luban-ci:*` verb)
+- the `tool-gateway` engine continues to skip `require_approval` rules at load
+  per its existing documented contract (logged, never silent) — no behavior
+  change there; it never evaluates `luban-ci:*` actions
+
+### R-5: Caller authentication and network reachability
+
+The service is reachable **cluster-network-only** and authenticates the machine
+caller with a deploy-provisioned static bearer token, fail-closed. The real
+machine-identity plane (identity-broker client credentials) stays deferred;
+the `Authorization: Bearer` wire shape means swapping the validation source
+later is a server-only change with no client contract change.
+
+Acceptance criteria:
+
+- no public ingress/HTTPRoute is added for policy-center; reachability is the
+  in-cluster Service, with NetworkPolicy admitting the caller where the
+  overlay supports it
+- `deploy.sh` provisions the machine token as a Secret (house secret model);
+  the client's existing optional-token knob consumes it
+- machine-authenticated routes fail **closed**: a missing, malformed, or
+  mismatched token is rejected before any evaluation or store access (never a
+  decision without authentication); rejections and successful calls are
+  audit-logged with the caller identity
+- the decide route does **not** accept the machine token — it requires the
+  human platform identity (R-2 audience split)
+- **recorded dependency, not resolved here:** `luban-ci-mcp` deploys today in
+  the orbstack cluster (`snd-luban-ci-mcp`/`prd-luban-ci-mcp`, ArgoCD GitOps)
+  while the platform runs in the dev-k8s kind cluster; "same cluster network"
+  must be made true (co-deployment into dev-k8s, or an operator-ratified
+  cluster-network path) before S5 live acceptance can run
+- **roles claim mapping — RESOLVED client-side 2027-01-01:** the client read
+  roles from the `luban_roles` access-token claim while the platform
+  identity-broker emits `roles`; the owner shipped an additive fallback
+  (`luban_roles` → `roles`, verified in the client working tree), so the R-4
+  vocabulary reaches the decision request without an IdP rename. The
+  cross-cluster network dependency above is now the **only** remaining joint
+  live-acceptance gate
+
+### R-6: Governance posture, engine strategy, and compatibility
+
+The service is a **coarse, fail-fast guard** — not the source of truth — and
+must not change any delivered behavior of the in-gateway evaluation.
+
+Acceptance criteria:
+
+- **scope boundary (permanent, not a deferral):** policy-center serves
+  **first-party delegators only**; vendor/third-party MCP-ingestion governance
+  stays in the gateways — ingested servers are not and will not be
+  policy-center clients
+- **engine strategy:** the lifted engine is a copy of platform-gateway's
+  full-vocabulary engine — no cross-product runtime imports exist in this
+  repo (per-product packaging; each image ships only its own package), and
+  the ratified copy-with-parity decision governs deliberate duplication;
+  drift is guarded by extending `validate-policy-scenarios` to evaluate the
+  shared scenario suite against **three engines** (tool-gateway,
+  platform-gateway, policy-center) — the existing two-engine harness pattern.
+  Shared-library extraction stays deferred (shared-sdk precedent; this is the
+  third engine copy, under the five-copy revisit trigger — the
+  workspace-model "avoid copied policy logic" aspiration is superseded by
+  that ratified decision until a trigger fires)
+- the service is authoritative for **action outcomes** (allow/deny/
+  require_approval) only; Kubernetes / Argo RBAC and the gateway's own
+  enforcement remain the source of truth for authorization (a policy `allow`
+  that platform RBAC rejects is still a downstream denial)
+- the in-gateway `action_authz` engines (both gateways), the audit taxonomy
+  (`confirmation_decided` unchanged; policy-center emits its own structured
+  log events, no new audit event type), and the portal matrix are unchanged by
+  this spec
+- an unauthorized/unknown principal or an unparseable request fails **closed**
+  (deny), never open; the request carries no secret values (the optional
+  `request`/`target` context is non-secret provenance only)
+- rollback: the service is feature-knob gated (`POLICY_CENTER_ENABLED`,
+  default off — OQ-5); disabling it makes the endpoints unavailable and the
+  client's fail-closed provider denies — never allows
+
+## Non-Goals
+
+- **`luban-ci-mcp` (or any external consumer) implementation** — the client S5
+  M2/M3 providers are owned by `luban-ci-mcp` and already shipped
+  contract-first; the only cross-repo edit is the coordinated description-only
+  `agent_role` fix in its schema copy (R-3), owned by that repo.
+- **Plane-1 ingestion wiring of `luban-ci-mcp`** (the S5 M1
+  `registration-descriptor` consumed by tool-gateway / mcp-broker) — a separate
+  integration path; if it lands later, calls are evaluated twice (in-gateway +
+  delegated) against the same bundle: defense-in-depth, not conflict.
+- **A machine-consumer credential plane** (identity-broker client credentials,
+  per-service principals, rotation/revocation) — deferred; the static token
+  (R-5) is the bounded interim, swappable server-side later.
+- **`allow_with_conditions` / conditions** — stays reserved (SPEC-030 spike),
+  not built here.
+- **Beyond `tier_1`/`tier_2`** — tier-3 governance, two-person rules, and change
+  windows remain deferred (the spike's option-C remainder beyond this slice).
+- **Portal approval UX** — where an approver acts in the UI is the
+  operator-portal's concern; the decide route's human-identity authentication
+  makes that a plug-in later.
+- **An approval notification channel** — out of scope; the API + queue
+  persistence is the slice.
+- **Retiring in-gateway evaluation** — both gateway engines stay; policy-center
+  is the service form of the same evaluation for first-party delegators, not a
+  replacement of the fail-fast in-process guards.
+- **A shared policy-engine library extraction** — deferred (shared-sdk
+  precedent); the three-engine scenario harness is the drift guard.
+
+## Impact
+
+- products touched: `products/policy-center` (**the tenth product** — stub →
+  service: decision endpoint, approval resource + durable queue, policy-bundle
+  loading, machine-token + human-JWT auth); full house registration: product
+  skeleton (Makefile/Dockerfile/pyproject/uv.lock/.python-version/metadata),
+  root `Makefile` `PYTHON_PRODUCTS`/`IMAGE_PRODUCTS`, dev-k8s overlay
+  (Deployment/Service/runtime-config/NetworkPolicy), `deploy.sh` Secret
+  provisioning, `.images.env` entry; version-lockstep surfaces grow
+  (`validate_version.py` globs `products/*/pyproject.toml` automatically)
+- contracts touched:
+  [`shared/shared-contracts/schemas/policy-center-evaluate-request.schema.json`](../../../shared/shared-contracts/schemas/policy-center-evaluate-request.schema.json)
+  (new),
+  [`shared/shared-contracts/schemas/approval.schema.json`](../../../shared/shared-contracts/schemas/approval.schema.json)
+  (new); `policy-decision.schema.json` reused unchanged;
+  `policies/policy-default.yaml` gains additive `luban-ci:*` rules (R-4,
+  version bump, propagated by `make sync-policy`); approval-store SQL migration
+  under `shared/shared-contracts`; `shared/shared-contracts/README.md`
+  inventory updated
+- validation surfaces: `validate-policy-scenarios` extended to the three-engine
+  harness; configuration guides gain the knob/Secret rows
+- identity / policy / audit / execution safety impact: coarse guard; RBAC stays
+  the source of truth; `require_approval` reuses the already-enforced tier
+  semantics; no new audit event type and no new authority are introduced
+- living state docs to update on delivery: `products/policy-center/README.md`
+  (stub → service), `docs/specs/README.md` index, `CHANGELOG.md`,
+  `docs/guides/configuration-reference.md`, and any present-tense
+  "policy-center is a stub" claim (e.g. `shared/shared-contracts/README.md`)
+
+## Open Questions
+
+All resolved at operator decision, 2026-12-30:
+
+- **OQ-1 (resolved — standalone positioning):** policy-center is a standalone
+  service — the central PDP + approval hub for **first-party MCP servers**
+  (operator-named multi-server roadmap; luban-ci-mcp is the first use case).
+  Vendor-ingestion governance stays in the gateways permanently (R-6). Paths:
+  `POST /policy/evaluate`, `POST /approvals`, `GET /approvals/{approval_id}`,
+  `POST /approvals/{approval_id}/decision` — the client pins no path (its
+  evaluate knob is a full URL, its approvals knob a base URL).
+- **OQ-2 (resolved — persistence):** policy-center's own Postgres store on the
+  existing dev-k8s Postgres (house pattern: dedicated database + user,
+  additive migration under `shared/shared-contracts`, provisioned by
+  `deploy.sh`); an in-memory backend behind the same interface serves tests.
+  Claim-once via conditional update; dedupe via the `idempotency_key` unique
+  constraint.
+- **OQ-3 (resolved — rule authoring):** `luban-ci:read` → allow for
+  `["platform-admin", "approver", "operator", "developer"]`; `luban-ci:mutate`
+  and `luban-ci:destroy` → require_approval `tier_2` with `decided_by_roles:
+  ["approver", "platform-admin"]` (the `require-approval-tools-mutate`
+  pattern). Additive only; bundle version bumps.
+- **OQ-4 (resolved — TTL authority):** service-side knob, default **3600 s**
+  (matching the client's in-memory provider), with an optional per-rule bundle
+  override; the client sends no TTL.
+- **OQ-5 (resolved — release slice / rollout):** target **v0.71.0**;
+  `POLICY_CENTER_ENABLED` defaults **off** in the base overlay (routes
+  unavailable → client denies); a dev runtime-profile enables it for the S5
+  acceptance drive, which also needs the R-5 recorded cross-cluster dependency
+  resolved first.
+
+## Changelog
+
+- 2026-12-26: created as `draft` — the AIOps-side handoff from `luban-ci-mcp`
+  stage S5 (M2 policy delegation + M3 approval path), contract-first client
+  already shipped. Adds the versioned `policy-center-evaluate-request` and
+  `approval` schemas; reuses `policy-decision` v2. No implementation authorized.
+- 2026-12-29: revised after the cross-repo review against the `luban-ci-mcp`
+  client code (structural schema parity verified by diff; client behaviors
+  verified in `policies.py`/`approvals.py`/`contracts.py`). Operator decisions:
+  minimal additive `luban-ci:*` bundle rules (F-2, new R-4), static machine
+  token + cluster-network-only reachability with the machine-identity plane
+  deferred (F-3, new R-5), `agent_role` description-only semantics fix (F-4,
+  folded into R-3). Interim hosting decision (F-1) recorded same day.
+- 2026-12-30: **approved** — the operator named the first-party-server suite
+  roadmap, superseding the interim hosted form: policy-center ships as a
+  standalone service (tenth product) with the full registration surfaces, the
+  platform-gateway engine lift pinned by a three-engine scenario harness, and
+  its own Postgres approval queue. OQ-1…OQ-5 resolved exactly as recommended
+  (standalone positioning; own Postgres; ratified role vocabulary; 3600 s TTL
+  knob; v0.71.0 with default-off knob). Implementation authorized to begin;
+  commit/push, bump, release, and deployment remain separate gates.
+- 2026-12-30 (clarification): operator pre-implementation review of the
+  "no cross-product imports" claim corrected two overstatements in the
+  approved text: (a) the two gateway `policy_engine.py` copies are **not**
+  byte-identical (they deliberately diverge and are excluded from
+  `test_module_parity.py`) — the R-1/R-6 guard is now "gateway engines
+  unchanged by this spec; the policy-center copy identical to
+  platform-gateway's modulo package/settings renames; behavioral drift pinned
+  by the three-engine scenario harness"; (b) "repo forbids cross-product
+  imports" restated accurately as the structural convention (per-product
+  packaging, images ship only their own package) plus the ratified
+  copy-with-parity decision, with the workspace-model "avoid copied policy
+  logic" tension recorded (third engine copy, under the five-copy revisit
+  trigger). No requirement, scope, or authority change.
+- 2026-12-30 (client-owner cross-repo review): the `luban-ci-mcp` owner
+  confirmed contract/behavior parity and the configuration-only consumption
+  verdict; two items recorded — (a) a client-side gap where approval-path
+  transport/validation errors escape uncaught instead of denying as
+  `ApprovalError` (fix committed client-side; server contract unchanged), and
+  (b) a new roles-claim-name seam (`luban_roles` client-side vs `roles` from
+  identity-broker; vocabulary matches R-4) added to the R-5 recorded
+  dependencies as a joint live-acceptance gate. No requirement change.
+- 2027-01-01: the client owner reported all review items closed on the
+  `luban-ci-mcp` side; each claim independently verified against the client
+  working tree — `agent_role` description byte-identical, approval provider
+  fail-closed wrapping on both `request()`/`get()` (transport/JSON/validation
+  errors → `ApprovalError`; 49 unit tests green incl. a runtime-level
+  hold-submits-nothing proof), and the roles-claim seam resolved by an
+  additive `luban_roles`→`roles` fallback (R-5 dependency marked resolved;
+  the shared cluster network is now the only joint live-acceptance gate).
+  The client is configuration-ready for the service
+  (`policy_provider=policy-center` + `approval_provider=policy-center`). No
+  spec requirement change.

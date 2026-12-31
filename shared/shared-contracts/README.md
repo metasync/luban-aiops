@@ -27,12 +27,13 @@ This module covers:
 - policy, approval, execution, and audit models
 - versioned contracts consumed across workspace products
 
-Current implementation artifacts (`schemas/` holds 33 versioned JSON Schemas — the directory itself is the authoritative inventory; grouped by domain below):
+Current implementation artifacts (`schemas/` holds 36 versioned JSON Schemas — the directory itself is the authoritative inventory; grouped by domain below):
 
 - **Portal/gateway chat (v1):** `chat-request`, `chat-response`, `chat-confirm`, `session`, `stream-event`, `health-response`, `identity-context`
 - **Agent-service (v2, platform-owned):** `agent-chat-request`, `agent-chat-response`, `agent-stream-event`, `agent-session`, `agent-session-list`, `agent-runtime-metadata`, `agent-health`
 - **Identity:** `identity-token` (JWT claim set issued by identity-broker)
 - **Policy (v1):** `policy-rule` (action-authorization rule), `policy-decision` (decision object), `policy-matrix` (effective permission matrix)
+- **Policy center (SPEC-089):** `policy-center-evaluate-request` (run-time decision request to the standalone `policy-center` service — the central PDP + approval hub for first-party MCP servers), `approval` (the approval resource served for a `require_approval` outcome; durable queue in policy-center's own Postgres store)
 - **Tool execution (v1):** `tool-invocation` (request envelope), `tool-result` (result evidence envelope)
 - **Execution-runtime (SPEC-038/063):** `execution-request`, `execution-receipt`, `execution-observation`, `execution-recovery`, `execution-handoff-response`
 - **Audit:** `audit-event`, `audit-summary`
@@ -88,7 +89,7 @@ Evaluation semantics (implemented by both gateways, each over its own action voc
 
 Rollout controls (SPEC-048): `policy-default.yaml` is the single canonical bundle — edits happen there only, with a `version` bump, and ride `make sync-policy` to the gateway packaged copies and the dev-k8s ConfigMap source. `policies/policy-scenarios.yaml` records the expected outcome for every granted (role, action) pair and is enforced by `make verify`; `make policy-diff CANDIDATE=<bundle>` reports per-(role, action) outcome transitions at review time. Each gateway fingerprints the loaded bundle (SHA-256) on its readiness and matrix surfaces so a deployment can be confirmed against the canonical file. The full procedure is the Policy Bundle Rollout runbook in `docs/guides/configuration-reference.md`.
 
-`policy-center` is currently a stub; when it becomes a service it will serve this same contract, so consumers swap a local evaluation call for a network call without contract changes.
+`policy-center` is currently a stub; SPEC-089 (approved) builds it as the standalone central decision + approval hub for first-party MCP servers, serving this same contract — consumers swap a local evaluation call for a network call without contract changes.
 
 ## Tool Execution Contract Conventions (v1)
 
