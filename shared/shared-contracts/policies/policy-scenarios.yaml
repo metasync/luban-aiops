@@ -358,6 +358,56 @@ tools:
     action: tools:invoke
     expect: deny
 
+# SPEC-089 R-6: the third engine — the standalone policy-center. Its
+# vocabulary is the namespaced first-party MCP-server delegation surface
+# (today luban-ci:<verb>, produced by luban-ci-mcp's _ACTION_BY_RISK_TIER
+# mapping), and unlike the tool-gateway it honors require_approval: the
+# mutating tiers park on a distinct human approver through the policy-center
+# approval API rather than being skipped at load. The two gateway engines
+# never evaluate these pairs — luban-ci:* lies outside both of their
+# PROTECTED_ACTIONS vocabularies, so platform-gateway skips the
+# require_approval rules as delegated vocabulary (SPEC-089 A-1) and
+# tool-gateway skips every require_approval rule (SPEC-030 R-2). This
+# section is the behavioral drift guard across all three engines: the same
+# canonical bundle, three vocabularies, pinned outcomes.
+policy_center:
+  # allow-luban-ci-read: reads are granted to the operational trio plus
+  # developer (the chat/session grant shape); everything else denies.
+  - roles: ["platform-admin", "approver", "operator", "developer"]
+    action: luban-ci:read
+    expect: allow
+  - roles: ["read-only-observer", "auditor", "unknown"]
+    action: luban-ci:read
+    expect: deny
+
+  # require-approval-luban-ci-mutate / -destroy: tier_2, decided by a
+  # designated approver distinct from the requester. developer is deliberately
+  # absent from decided_by_roles but still a holder, so its mutations park.
+  - roles: ["platform-admin", "approver", "operator", "developer"]
+    action: luban-ci:mutate
+    expect: require_approval
+    approval_tier: tier_2
+  - roles: ["platform-admin", "approver", "operator", "developer"]
+    action: luban-ci:destroy
+    expect: require_approval
+    approval_tier: tier_2
+  - roles: ["read-only-observer", "auditor", "unknown"]
+    actions: ["luban-ci:mutate", "luban-ci:destroy"]
+    expect: deny
+
+  # Cross-vocabulary floor: this engine enforces only the delegated
+  # first-party vocabularies, so a platform-vocabulary action never matches a
+  # rule here and denies by default — the gateways keep owning their own
+  # vocabularies (SPEC-089 scope boundary).
+  - role: platform-admin
+    actions: ["tools:mutate", "secrets:deliver", "chat"]
+    expect: deny
+
+  # Deny-by-default floor.
+  - role: ghost-role
+    action: luban-ci:read
+    expect: deny
+
 # SPEC-074 agent-role axis demonstration (SPEC-076 phase 5). The canonical
 # bundle now carries the minimal agent_roles_any rules and the orchestration-path
 # expectations above pin them on the *deployed* bundle; this section complements

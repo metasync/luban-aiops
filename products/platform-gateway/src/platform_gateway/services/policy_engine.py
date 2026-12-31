@@ -333,8 +333,24 @@ def _parse_rules(text: str, source: str) -> tuple[int, list[PolicyRule]]:
                 )
             approval: ApprovalSpec | None = None
             if outcome == OUTCOME_REQUIRE_APPROVAL:
-                approval = _parse_approval(decision, rule_id, source)
                 actions_any = tuple(match["actions_any"])
+                # SPEC-089 A-1: a require_approval rule whose actions are all
+                # outside this gateway's PROTECTED_ACTIONS vocabulary belongs
+                # to a delegated vocabulary another engine bridges (the
+                # standalone policy-center serves the namespaced first-party
+                # vocabularies, e.g. luban-ci:*). Skip it at load, logged —
+                # the tool-gateway SPEC-030 R-2 skip pattern applied to
+                # rules this gateway can never bridge. Fail-closed: an
+                # unknown action still denies by default on this engine.
+                # Mixed rules (any action in-vocabulary) stay subject to the
+                # strict bridged validation below — ambiguous authoring fails.
+                if not (set(actions_any) & PROTECTED_ACTIONS):
+                    LOGGER.info(
+                        "skipping delegated-vocabulary require_approval rule",
+                        extra={"rule_id": rule_id, "actions": list(actions_any)},
+                    )
+                    continue
+                approval = _parse_approval(decision, rule_id, source)
                 unbridged = set(actions_any) - APPROVAL_BRIDGED_ACTIONS
                 if unbridged:
                     raise PolicyLoadError(

@@ -491,3 +491,54 @@ rules:
       actions_any: ["remediate:stage"]
     decision:
       outcome: allow
+
+  # Luban CI delegation (SPEC-089 R-4, OQ-3 ratified 2026-12-30): the first
+  # first-party MCP-server vocabulary — luban-ci-mcp (S5 M2/M3) delegates its
+  # decision to the standalone policy-center engine over the namespaced
+  # luban-ci:<verb> vocabulary its _ACTION_BY_RISK_TIER mapping produces
+  # (read_only -> luban-ci:read, mutating_* -> luban-ci:mutate, destructive ->
+  # luban-ci:destroy, unknown tier -> luban-ci:destroy fail-safe). Evaluated
+  # ONLY by the policy-center engine: platform-gateway skips these
+  # require_approval rules at load as delegated vocabulary (SPEC-089 A-1 —
+  # logged, never silent; an unknown action still denies by default there),
+  # and tool-gateway skips every require_approval rule per its existing
+  # SPEC-030 R-2 contract and never routes luban-ci:* actions. Additive only:
+  # no existing rule is modified. Grant shape mirrors the chat/session family
+  # for reads and require-approval-tools-mutate for the mutating tiers
+  # (tier_2, developer deliberately absent from decided_by_roles).
+  - id: allow-luban-ci-read
+    domain: action_authz
+    description: Operational and developer roles may read Luban CI state through luban-ci-mcp.
+    priority: 100
+    enabled: true
+    match:
+      roles_any: ["platform-admin", "approver", "operator", "developer"]
+      actions_any: ["luban-ci:read"]
+    decision:
+      outcome: allow
+  - id: require-approval-luban-ci-mutate
+    domain: action_authz
+    description: Mutating Luban CI operations require tier-2 approval by a designated approver distinct from the requester.
+    priority: 200
+    enabled: true
+    match:
+      roles_any: ["platform-admin", "approver", "operator", "developer"]
+      actions_any: ["luban-ci:mutate"]
+    decision:
+      outcome: require_approval
+      approval:
+        tier: tier_2
+        decided_by_roles: ["approver", "platform-admin"]
+  - id: require-approval-luban-ci-destroy
+    domain: action_authz
+    description: Destructive Luban CI operations require tier-2 approval by a designated approver distinct from the requester.
+    priority: 200
+    enabled: true
+    match:
+      roles_any: ["platform-admin", "approver", "operator", "developer"]
+      actions_any: ["luban-ci:destroy"]
+    decision:
+      outcome: require_approval
+      approval:
+        tier: tier_2
+        decided_by_roles: ["approver", "platform-admin"]

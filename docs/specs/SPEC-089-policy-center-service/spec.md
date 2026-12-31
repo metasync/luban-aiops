@@ -345,7 +345,11 @@ Acceptance criteria:
   [`shared/shared-contracts/schemas/approval.schema.json`](../../../shared/shared-contracts/schemas/approval.schema.json)
   (new); `policy-decision.schema.json` reused unchanged;
   `policies/policy-default.yaml` gains additive `luban-ci:*` rules (R-4,
-  version bump, propagated by `make sync-policy`); approval-store SQL migration
+  propagated by `make sync-policy`; the bundle's `version:` field is the
+  *format* version pinned to `1` by `validate_policy.py` and does not move —
+  see amendment A-1); `platform-gateway`'s `services/policy_engine.py` gains
+  the A-1 load-time skip for delegated-vocabulary `require_approval` rules;
+  approval-store SQL migration
   under `shared/shared-contracts`; `shared/shared-contracts/README.md`
   inventory updated
 - validation surfaces: `validate-policy-scenarios` extended to the three-engine
@@ -379,7 +383,9 @@ All resolved at operator decision, 2026-12-30:
   `["platform-admin", "approver", "operator", "developer"]`; `luban-ci:mutate`
   and `luban-ci:destroy` → require_approval `tier_2` with `decided_by_roles:
   ["approver", "platform-admin"]` (the `require-approval-tools-mutate`
-  pattern). Additive only; bundle version bumps.
+  pattern). Additive only, within bundle format `version: 1` — that field is
+  the format version pinned by `validate_policy.py`, not a content revision,
+  so it does not move (amendment A-1).
 - **OQ-4 (resolved — TTL authority):** service-side knob, default **3600 s**
   (matching the client's in-memory provider), with an optional per-rule bundle
   override; the client sends no TTL.
@@ -388,6 +394,34 @@ All resolved at operator decision, 2026-12-30:
   unavailable → client denies); a dev runtime-profile enables it for the S5
   acceptance drive, which also needs the R-5 recorded cross-cluster dependency
   resolved first.
+
+## Implementation amendments
+
+Amendments are implementation-time discoveries that change what the approved
+requirement text implied. They are recorded here rather than silently folded
+into the requirements, and each keeps the approved intent intact.
+
+- **A-1 (2027-01-01, found while implementing R-4):** platform-gateway's
+  engine **hard-fails at load** on any `require_approval` rule whose actions
+  are not all in its `APPROVAL_BRIDGED_ACTIONS` set (today only
+  `tools:mutate`). Adding the ratified `luban-ci:mutate`/`luban-ci:destroy`
+  `require_approval` rules to the canonical bundle would therefore have broken
+  platform-gateway's bundle load — a shared-bundle coupling the approved spec
+  did not account for. Resolution, fail-closed and minimal: a
+  `require_approval` rule whose actions are **all** outside that engine's
+  `PROTECTED_ACTIONS` vocabulary is skipped at load with an info log (the
+  tool-gateway SPEC-030 R-2 skip pattern applied to rules this gateway can
+  never bridge). `evaluate()` semantics are unchanged, unknown actions still
+  deny by default on that engine, and mixed rules (any action in-vocabulary)
+  remain subject to the strict bridged validation, so ambiguous authoring
+  still fails. Same discovery, second half: the bundle's `version:` field is
+  the **format** version asserted `== 1` by
+  `shared/shared-contracts/scripts/validate_policy.py`, not a content
+  revision — the earlier "version bump" wording in R-4/OQ-3 was wrong and is
+  corrected above. R-4 lands additive-only inside format `version: 1`.
+  Evidence: `validate-policy` OK (28 rules), scenario harness OK on both
+  existing engines (169 api / 42 tools), platform-gateway 564 tests and
+  tool-gateway 1127 tests green.
 
 ## Changelog
 
@@ -442,3 +476,11 @@ All resolved at operator decision, 2026-12-30:
   The client is configuration-ready for the service
   (`policy_provider=policy-center` + `approval_provider=policy-center`). No
   spec requirement change.
+- 2027-01-01: implementation begun (docs commit `7ed0cffb` first). Stage 1
+  landed: the additive R-4 `luban-ci:*` bundle rules (format `version: 1`
+  unchanged), the `policy_center` scenario section for the three-engine
+  harness, and amendment **A-1** — platform-gateway's engine gained a
+  fail-closed load-time skip for delegated-vocabulary `require_approval`
+  rules, without which the ratified rules would have broken its bundle
+  load. Green: validate-policy 28 rules, scenarios 169 api / 42 tools,
+  platform-gateway 564 tests, tool-gateway 1127 tests.
