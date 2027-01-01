@@ -79,7 +79,8 @@ override deferred; TTL is knob-only).
   rules whose actions are all outside its protected vocabulary at load
   (info-logged, never silent; mixed rules still fail strict validation) so
   the shared bundle stays canonical for all engines; the evaluation core
-  is byte-identical (test-pinned). tool-gateway is untouched.
+  is byte-identical (test-pinned). tool-gateway's engine is untouched (its
+  packaged bundle copy gains the same additive rules via `make sync-policy`).
 - Living docs: `shared/shared-contracts/README.md` (policy-center now
   implemented), `docs/guides/configuration-reference.md` (activation
   matrix, `### policy-center` knob table, Secret contract, sixth

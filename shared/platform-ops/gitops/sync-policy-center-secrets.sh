@@ -83,6 +83,13 @@ if kubectl -n "$NAMESPACE" get secret "$SECRET_NAME" >/dev/null 2>&1; then
   echo "Reusing the existing policy-center credentials from the cluster secret."
   kubectl -n "$NAMESPACE" get secret "$SECRET_NAME" \
     -o jsonpath='{.data.policy-center-db-password}' | base64 --decode > "$PW_FILE"
+  # An externally-injected Secret (SKIP_POLICY_CENTER_SECRETS/CI) may carry only
+  # the two env keys. Never rotate the role to an empty password — that would
+  # silently destroy a working credential on the idempotent re-run path.
+  if [ ! -s "$PW_FILE" ]; then
+    echo "Secret '$SECRET_NAME' has no policy-center-db-password key; refusing to rotate to an empty password." >&2
+    exit 1
+  fi
   if [ -z "${POLICY_CENTER_MACHINE_TOKEN:-}" ]; then
     POLICY_CENTER_MACHINE_TOKEN=$(kubectl -n "$NAMESPACE" get secret "$SECRET_NAME" \
       -o jsonpath='{.data.POLICY_CENTER_MACHINE_TOKEN}' | base64 --decode)

@@ -236,8 +236,10 @@ Acceptance criteria (role vocabulary ratified at OQ-3):
   `luban-ci:destroy` → `require_approval` `tier_2`, same `decided_by_roles`
   (the `require-approval-tools-mutate` authoring pattern)
 - **no existing rule is modified or removed** — the diff guard pins the change
-  to added `luban-ci:*` rules; the bundle `version` field bumps and
-  `policy-scenarios.yaml` updates per the bundle-integrity convention;
+  to added `luban-ci:*` rules within format `version: 1` (amendment A-1: the
+  `version` field is the format version asserted `== 1` by `validate_policy.py`,
+  not a content revision — the earlier "version bump" wording here was corrected
+  by A-1); `policy-scenarios.yaml` updates per the bundle-integrity convention;
   `make sync-policy` propagates as usual
 - `validate-policy` passes; `validate-policy-scenarios` gains `luban-ci:*`
   scenarios (allow / require_approval / tier_2-distinct-approver /
@@ -631,3 +633,36 @@ into the requirements, and each keeps the approved intent intact.
   separate gates, unchanged: push (L3 security review first), the v0.71.0
   version bump/release (the CHANGELOG `Unreleased` entry closes into it),
   deployment, and the recorded S5 live-acceptance network dependency.
+- 2027-01-01: **Pre-release code & doc review** (operator-requested, full
+  range `7ed0cffb..1e13b3e9`, independent CodeReview pass): verdict
+  **ship-as-is** — no Critical/Major findings; the reviewer re-ran the
+  policy-center 120 / platform-gateway 564 / tool-gateway 1127 suites and
+  the three-engine harness, recomputed every governance sha256 pin against
+  the baseline, and diffed all bundle/SQL copies — all matched the recorded
+  claims. Three Minor findings remediated before the release gate:
+  (1) `sync-policy-center-secrets.sh` now refuses to rotate the role to an
+  **empty** password when an externally-injected Secret lacks the
+  `policy-center-db-password` key (the reuse path previously would have
+  silently destroyed a working credential; fail-closed 503 afterwards, but
+  destructive and hard to diagnose); (2) the R-4 acceptance bullet's stale
+  "bundle `version` field bumps" wording corrected to the format-version
+  semantics — this completes the clerical correction A-1 already recorded
+  ("corrected above") but had missed in this one bullet (no requirement
+  change); (3) the tasks.md skeleton evidence overclaimed
+  `core/observability.py` as "copied byte-identical" — it differs from
+  platform-gateway's by one docstring line (telemetry.py is byte-identical);
+  wording corrected. Also remediated: the decide-route machine-token
+  rejection shortcut now uses `hmac.compare_digest` (was plain `==`;
+  rejection-only, no bypass, but the constant-time discipline is now
+  uniform), and the CHANGELOG's "tool-gateway is untouched" clarified to
+  engine-scoped (its packaged bundle copy gains the additive rules via
+  `make sync-policy`). Reviewed and accepted without change (recorded
+  nits): `ApprovalStore.is_ready()` is implemented but not consulted by
+  `/health/ready` (every store route already fails closed 503; wiring it
+  as a hard gate would crash-loop on transient DB blips); the store-factory
+  singleton is unsynchronized but the lifespan warm-up closes the window
+  (Postgres stores are stateless, a duplicate build is harmless);
+  `upsert_env_line`'s sed replacement would mangle an operator-supplied
+  token override containing `|`/`&`/`\` (generated values are hex-safe;
+  the helper mirrors the house incident-script pattern — a family-wide
+  rewrite belongs to a future spec).

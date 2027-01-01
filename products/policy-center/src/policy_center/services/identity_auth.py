@@ -16,6 +16,7 @@ subject) is rejected even when cryptographically valid.
 
 from __future__ import annotations
 
+import hmac
 import logging
 from dataclasses import dataclass, field
 from typing import Any
@@ -160,7 +161,9 @@ def require_human_identity(request: Request) -> IdentityContext:
     presented = header[7:].strip()
     if not presented:
         _reject("human_identity", "human bearer token required", request)
-    if settings.machine_token and presented == settings.machine_token:
+    if settings.machine_token and hmac.compare_digest(
+        presented.encode(), settings.machine_token.encode()
+    ):
         _reject(
             "machine_token_on_decide",
             "the machine token cannot decide an approval",
