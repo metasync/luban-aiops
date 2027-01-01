@@ -720,8 +720,9 @@ coarse-guard posture: no execution surface, an allow never elevates the
 principal, downstream RBAC stays the authorization source of truth. Root
 `make verify` exit 0; the independent pre-release review closed ship-as-is
 with three Minor remediations. The S5 live-acceptance network dependency
-(luban-ci-mcp ↔ platform cluster network) stays recorded and open until the
-operator ratifies the path; vendor MCP-ingestion governance stays in the
+(luban-ci-mcp ↔ platform cluster network) was closed 2027-01-01 by the
+operator-ratified co-deployment path — joint live acceptance green (see the
+SPEC-089 changelog); vendor MCP-ingestion governance stays in the
 gateways permanently.
 
 The theme's central scoping finding (recorded in the

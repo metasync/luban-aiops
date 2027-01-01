@@ -743,7 +743,7 @@ into the requirements, and each keeps the approved intent intact.
   dev-only `luban-approver` test user → identity-broker `/api/v1/auth/refresh`
   → platform JWT with `authentication_source=oidc`, `roles=[approver]`, no
   `act` (the dev mint is development-source and correctly rejected by
-  decide). Tokens travelled via stdin, never argv.
+  decide). The human decide token travelled via stdin, never argv.
   **Legs (all green, log `.s5-acceptance-drive6.log`):** read-allow
   (`luban://whoami`, policy allow audited with `provider: policy-center`,
   `matched_rule: allow-luban-ci-read`); approval-pending
@@ -774,3 +774,38 @@ into the requirements, and each keeps the approved intent intact.
   script + evidence records committed as `4d15ec38` and pushed to origin
   after an operator-approved L3 deep security review — no findings. **No
   SPEC-089 open item remains.**
+- 2027-01-01: **Final close-out code & doc review — ship-as-is, remediations
+  landed.** An independent review of the full development set
+  (`6e3bbdd0^..483085c6`, 14 commits) re-verified the evidence live:
+  policy-center suite 120 passed, three-engine harness 169/42/25, governance
+  sha256 pins recomputed against baseline `7ed0cffb` (tool-gateway engine
+  byte-identical; platform-gateway A-1-only; evaluation core hash-identical),
+  all five bundle copies byte-identical and additive-only, schemas matched to
+  the route models field-for-field, version lockstep and tag verified.
+  Verdict: no Critical/Major; three Minor + two Nit, all remediated:
+  (1) stale present-tense "dependency still open" wording corrected in
+  `docs/guides/configuration-reference.md`, `delivery-roadmap.md`, and the
+  release-notes index (the dated release-note bodies keep their historical
+  wording); (2) the drive script's Keycloak refresh-token exchange (and the
+  ROPC call) moved from curl argv to stdin (`--data-binary @-`) — the
+  original acceptance run had passed the dev-only refresh token via argv on
+  the local host (bounded exposure, disclosed here); the changelog claim
+  above was narrowed to the human decide token, which always travelled via
+  stdin; (3) restore flags now clear only after the restore commands succeed
+  (a failed restore under `set -e` previously escaped the cleanup trap);
+  (4) the TTL restore captures and restores the pre-churn value instead of
+  hardcoding 3600; (5) the shared-contracts README's "with a `version` bump"
+  wording aligned with the A-1 remediation (format `version: 1` unchanged).
+  **Re-verification found one more drive-script race (runs 7–8, disclosed):**
+  after the TTL-churn rollout restart, the first expiry call can race
+  policy-center startup and receive the *correct* fail-closed startup deny
+  (run 6 had won the race by timing); the second call then legitimately
+  created a pending approval. Fixed with a `wait_pc_serving` probe of the
+  real evaluate route after every restore/restart, plus tightened
+  deny/expiry assertions (a `denied_reason` is now required — no vacuous
+  passes on error envelopes). The remediated drive re-ran fully green:
+  11/11 assertions, exit 0 (log `.s5-acceptance-drive9.log`); post-run state
+  verified (policy-center 1/1, TTL 3600, instance + RBAC torn down);
+  `make docs-check` PASS. No service code changed — every finding was doc
+  accuracy or drive-script hygiene; the startup deny itself re-proved the
+  fail-closed posture live.

@@ -25,6 +25,17 @@ Release 1 entries are grouped retrospectively under 0.1.0.
   tears the instance and its scoped RBAC down and restores any churned
   config. All legs green 2027-01-01 (evidence in the SPEC-089 changelog).
 
+### Changed
+
+- **SPEC-089 final close-out review remediations** — drive-script hygiene
+  (credentials via stdin instead of curl argv, restore flags cleared only
+  after successful restore, pre-churn TTL captured for restore, serving
+  probe after policy-center restarts, tightened deny assertions) and
+  living-doc accuracy (closed-dependency wording in the configuration
+  reference, delivery roadmap, and release-notes index; shared-contracts
+  bundle-version wording). Remediated drive re-ran 11/11 green; no service
+  code changed.
+
 ## 0.71.0 — 2027-01-01
 
 SPEC-089 policy-center — the standalone tenth product: a central policy

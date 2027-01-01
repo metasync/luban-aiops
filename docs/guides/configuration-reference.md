@@ -991,9 +991,9 @@ Deployment/Service plus an Ingress-only NetworkPolicy admitting
 namespace-local callers on port 8000 — no HTTPRoute/Ingress exists for
 policy-center. The dev kind CNI (kindnet) does not enforce NetworkPolicy;
 the object is the declarative admission boundary a policy-capable CNI
-enforces unchanged. The recorded S5 live-acceptance dependency still
-applies: `luban-ci-mcp` (orbstack) must share a cluster network with the
-platform before the client's live acceptance can run (SPEC-089 R-5).
+enforces unchanged. The recorded S5 live-acceptance dependency was resolved
+2027-01-01 by the operator-ratified co-deployment path (SPEC-089 R-5; drive
+script `shared/platform-ops/e2e/policy-center-s5-acceptance.sh`).
 
 ### Shared (all pods)
 

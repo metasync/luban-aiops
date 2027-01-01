@@ -22,7 +22,8 @@ waves and validation outcomes rather than published product releases.
     cluster-network-only dev-k8s ops with deploy-provisioned secrets and a
     default-off knob; R-6 gateway-unchanged sha256 pins + coarse-guard
     proofs. Pre-release review ship-as-is; three Minor remediations
-    recorded. S5 live-acceptance network dependency stays open.
+    recorded. S5 live-acceptance network dependency closed 2027-01-01
+    (operator-ratified co-deployment; see the SPEC-089 changelog).
 - `2026-12-26-spec-088-ansible-check-mode-preview.md`
   - minor (v0.70.0) — SPEC-088 Ansible check-mode preview: a second typed
     write-tier tool `ansible.check_job_template` bound to the same

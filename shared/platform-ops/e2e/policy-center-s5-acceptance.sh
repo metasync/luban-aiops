@@ -29,7 +29,8 @@
 #   deny-submits-nothing re-call after deny is denied, nothing submitted
 #   outage-fail-closed  policy-center scaled to 0 -> call denied, audited
 #   expiry-denies       (EXPIRY_LEG=1, default) TTL temporarily 30s -> expired
-#                       approval denies the re-call; TTL restored to 3600
+#                       approval denies the re-call; TTL restored to its
+#                       pre-churn value
 #
 # The human decide token is minted the genuine way: Keycloak ROPC for the
 # dev-only luban-approver test user (reconcile-luban-realm.sh) -> identity-broker
@@ -61,13 +62,14 @@ KUBECTL=${KUBECTL_BIN:-kubectl}
 PF_PID=""
 TTL_PATCHED=0
 SCALED_DOWN=0
+ORIG_TTL=""
 
 cleanup() {
   rc=$?
   if [ "$TTL_PATCHED" = "1" ]; then
-    echo "== restoring POLICY_CENTER_APPROVAL_TTL_SECONDS=3600 =="
+    echo "== restoring POLICY_CENTER_APPROVAL_TTL_SECONDS=${ORIG_TTL:-3600} =="
     "$KUBECTL" -n "$NAMESPACE" patch configmap platform-runtime-config \
-      --type merge -p '{"data":{"POLICY_CENTER_APPROVAL_TTL_SECONDS":"3600"}}' >/dev/null || true
+      --type merge -p "{\"data\":{\"POLICY_CENTER_APPROVAL_TTL_SECONDS\":\"${ORIG_TTL:-3600}\"}}" >/dev/null || true
     "$KUBECTL" -n "$NAMESPACE" rollout restart deploy/policy-center >/dev/null 2>&1 || true
     "$KUBECTL" -n "$NAMESPACE" rollout status deploy/policy-center --timeout=120s >/dev/null 2>&1 || true
   fi
@@ -190,18 +192,19 @@ EOF
 "$KUBECTL" -n "$NAMESPACE" rollout status deploy/"$NAME" --timeout=120s
 
 echo "== minting human approver JWT (ROPC -> identity-broker refresh) =="
-KC_JSON=$(curl -sS -X POST \
-  "$KEYCLOAK_BASE_URL/realms/$KEYCLOAK_REALM/protocol/openid-connect/token" \
-  -d grant_type=password -d "client_id=$OIDC_CLIENT_ID" \
-  -d "username=$APPROVER_USER" -d "password=$LUBAN_TEST_USER_PASSWORD" \
-  -d scope=openid)
+# Credentials travel via stdin (--data-binary @-), never curl argv.
+KC_JSON=$(printf 'grant_type=password&client_id=%s&username=%s&password=%s&scope=openid' \
+  "$OIDC_CLIENT_ID" "$APPROVER_USER" "$LUBAN_TEST_USER_PASSWORD" \
+  | curl -sS -X POST \
+      "$KEYCLOAK_BASE_URL/realms/$KEYCLOAK_REALM/protocol/openid-connect/token" \
+      --data-binary @-)
 REFRESH_TOKEN=$(printf '%s' "$KC_JSON" | jq -er '.refresh_token')
 "$KUBECTL" -n "$NAMESPACE" port-forward svc/identity-service "$PF_PORT:8000" >/dev/null 2>&1 &
 PF_PID=$!
 sleep 2
-HUMAN_TOKEN=$(curl -sS -X POST "http://localhost:$PF_PORT/api/v1/auth/refresh" \
-  -H 'Content-Type: application/json' \
-  -d "{\"refresh_token\":\"$REFRESH_TOKEN\"}" | jq -er '.access_token')
+HUMAN_TOKEN=$(printf '{"refresh_token":"%s"}' "$REFRESH_TOKEN" \
+  | curl -sS -X POST "http://localhost:$PF_PORT/api/v1/auth/refresh" \
+      -H 'Content-Type: application/json' --data-binary @- | jq -er '.access_token')
 kill "$PF_PID" >/dev/null 2>&1 || true
 PF_PID=""
 printf '%s' "$HUMAN_TOKEN" | python3 -c '
@@ -285,7 +288,8 @@ async def run():
                 rec("human-deny", code == 200 and body.get("status") == "denied",
                     http=code, status=body.get("status"))
                 e4 = env_of(await s.call_tool("register_location", {**ARGS, "idempotency_key": K2}))
-                rec("deny-submits-nothing", e4.get("accepted") is False and not e4.get("result"),
+                rec("deny-submits-nothing", e4.get("accepted") is False and not e4.get("result")
+                    and bool(e4.get("denied_reason")),
                     denied_reason=e4.get("denied_reason"))
             elif LEG == "outage":
                 e = env_of(await s.call_tool("get_operation", {"operation_id": "op-does-not-exist"}))
@@ -296,11 +300,12 @@ async def run():
                 e = env_of(await s.call_tool("register_location", {**ARGS, "idempotency_key": K3}))
                 a = e.get("approval") or {}
                 rec("expiry-pending", a.get("status") == "pending",
-                    approval_id=a.get("approval_id"), expires_at=a.get("expires_at"))
+                    approval_id=a.get("approval_id"), expires_at=a.get("expires_at"), raw=e)
                 await asyncio.sleep(35)
                 e2 = env_of(await s.call_tool("register_location", {**ARGS, "idempotency_key": K3}))
-                rec("expiry-denies", e2.get("accepted") is False and not e2.get("result"),
-                    denied_reason=e2.get("denied_reason"))
+                rec("expiry-denies", e2.get("accepted") is False and not e2.get("result")
+                    and bool(e2.get("denied_reason")),
+                    denied_reason=e2.get("denied_reason"), raw=e2)
     print(json.dumps(report, indent=1))
     if not all(x["ok"] for x in report):
         sys.exit(1)
@@ -314,6 +319,27 @@ drive() {
     /app/.venv/bin/python -c "$DRIVER" "$1" "$RUN_ID"
 }
 
+# Rollout-ready is not the same as serving: after a restart the pod can pass
+# readiness a moment before the app answers. Probe the real evaluate route
+# (401 without a token still proves the HTTP surface is up) so a leg never
+# races startup and misreads a fail-closed startup deny as a leg outcome.
+wait_pc_serving() {
+  i=0
+  while [ "$i" -lt 30 ]; do
+    code=$("$KUBECTL" -n "$NAMESPACE" exec deploy/"$NAME" -- \
+      /app/.venv/bin/python -c \
+      'import urllib.request,urllib.error;
+try: urllib.request.urlopen("http://policy-center:8000/policy/evaluate", timeout=2)
+except urllib.error.HTTPError as e: print(e.code)
+except Exception: print("down")' 2>/dev/null || echo down)
+    case "$code" in 401|405|400|422) return 0 ;; esac
+    sleep 2
+    i=$((i + 1))
+  done
+  echo "policy-center not serving after rollout" >&2
+  return 1
+}
+
 echo "== leg group: main (read / pending / dedupe / grant / deny) =="
 drive main
 
@@ -322,23 +348,30 @@ SCALED_DOWN=1
 "$KUBECTL" -n "$NAMESPACE" scale deploy/policy-center --replicas=0
 "$KUBECTL" -n "$NAMESPACE" wait --for=delete pod -l app=policy-center --timeout=90s
 drive outage
-SCALED_DOWN=0
 "$KUBECTL" -n "$NAMESPACE" scale deploy/policy-center --replicas=1
 "$KUBECTL" -n "$NAMESPACE" rollout status deploy/policy-center --timeout=120s
+wait_pc_serving
+# Clear the flag only after the restore succeeded — under set -e a failed
+# restore must leave the flag set so the cleanup trap still retries it.
+SCALED_DOWN=0
 
 if [ "$EXPIRY_LEG" = "1" ]; then
   echo "== leg group: expiry (TTL temporarily 30s; restored on exit) =="
+  ORIG_TTL=$("$KUBECTL" -n "$NAMESPACE" get configmap platform-runtime-config \
+    -o jsonpath='{.data.POLICY_CENTER_APPROVAL_TTL_SECONDS}')
+  [ -n "$ORIG_TTL" ] || ORIG_TTL=3600
   TTL_PATCHED=1
   "$KUBECTL" -n "$NAMESPACE" patch configmap platform-runtime-config \
     --type merge -p '{"data":{"POLICY_CENTER_APPROVAL_TTL_SECONDS":"30"}}'
   "$KUBECTL" -n "$NAMESPACE" rollout restart deploy/policy-center
   "$KUBECTL" -n "$NAMESPACE" rollout status deploy/policy-center --timeout=120s
+  wait_pc_serving
   drive expiry
-  TTL_PATCHED=0
   "$KUBECTL" -n "$NAMESPACE" patch configmap platform-runtime-config \
-    --type merge -p '{"data":{"POLICY_CENTER_APPROVAL_TTL_SECONDS":"3600"}}'
+    --type merge -p "{\"data\":{\"POLICY_CENTER_APPROVAL_TTL_SECONDS\":\"$ORIG_TTL\"}}"
   "$KUBECTL" -n "$NAMESPACE" rollout restart deploy/policy-center
   "$KUBECTL" -n "$NAMESPACE" rollout status deploy/policy-center --timeout=120s
+  TTL_PATCHED=0
 fi
 
 echo "== audit evidence (client stderr, decision provenance) =="
