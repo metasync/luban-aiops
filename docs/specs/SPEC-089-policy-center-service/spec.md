@@ -670,6 +670,11 @@ into the requirements, and each keeps the approved intent intact.
   closed into `## 0.71.0 — 2027-01-01`; release note
   `docs/agentic-aiops-platform/release-notes/2027-01-01-spec-089-policy-center.md`
   (+ README index entry) and the delivery-roadmap closure paragraph added;
-  VERSION bumped with the full lockstep surface set. Push (L3 review first),
-  deployment, and the S5 live-acceptance network dependency remain separate
-  gates.
+  VERSION bumped with the full lockstep surface set (`4d8783a6` docs close,
+  `cd7f769f` 31-surface bump). Root `make verify` re-run **exit 0 at 0.71.0**
+  (all suites incl. the skills-hub Docker-Postgres legs and the 797-case
+  campaign; log `.s89-verify-071-r2.log`); the first 0.71.0 attempt hit a
+  re-hung OrbStack Docker engine mid-run — the same host prerequisite as at
+  the delivery gate, recovered with a second operator-approved restart, not
+  a regression. Push (L3 review first), deployment, and the S5
+  live-acceptance network dependency remain separate gates.
