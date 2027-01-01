@@ -2,13 +2,18 @@
 
 ## Status
 
-- status: `in-progress`
+- status: `delivered`
 - owner: chi
 - created: 2026-12-26
 - approved: 2026-12-30 — OQ-1…OQ-5 resolved at operator decision (see Open
   Questions); target **v0.71.0** pinned. The binding [plan](plan.md) /
   [tasks](tasks.md) authorize implementation to *begin*; commit/push, version
   bump, release, and deployment remain separate gates.
+- delivered: 2027-01-01 — all acceptance criteria met, root `make verify`
+  green (evidence in the Changelog and `tasks.md`). The **v0.71.0** version
+  bump/release is a separate gate; the CHANGELOG entry rides under
+  `Unreleased` until then. The S5 live-acceptance network dependency
+  (R-5) stays recorded and open until the operator ratifies the path.
 - revised: 2026-12-29 — cross-repo review against the `luban-ci-mcp` S5 client
   resolved findings F-1…F-5 (hosting, bundle rules, caller auth, `agent_role`
   semantics, impact surfaces). 2026-12-30 — the operator named the product
@@ -611,3 +616,18 @@ into the requirements, and each keeps the approved intent intact.
   implemented paragraph, spec status `approved` → `in-progress`, the spec
   index row updated with the stage commits, and the CHANGELOG `Unreleased`
   entry added. The delivery gate (root `make verify` + status flip) remains.
+- 2027-01-01: **Delivered** — the delivery gate closed: root `make verify`
+  green end-to-end (docs-check PASS; validate-policy 28 rules; three-engine
+  scenarios 169 api / 42 tools / 25 policy_center; version lockstep 0.70.0;
+  vocabulary/contract gates OK; product suites incl. policy-center 120,
+  platform-gateway 564, tool-gateway 1127, skills-hub 296 — the SPEC-066
+  Docker-Postgres legs included; portal 622; SPEC-063 campaign 797).
+  Environment note (no code impact): the first verify attempt failed
+  because the local OrbStack Docker engine was hung (skills-hub's SPEC-066
+  Postgres tests could not start their container); an operator-approved
+  OrbStack restart recovered the engine and the rerun passed — the failure
+  was a host prerequisite, not a SPEC-089 regression. Status flipped
+  `in-progress` → `delivered`; the spec index row updated. Remaining
+  separate gates, unchanged: push (L3 security review first), the v0.71.0
+  version bump/release (the CHANGELOG `Unreleased` entry closes into it),
+  deployment, and the recorded S5 live-acceptance network dependency.

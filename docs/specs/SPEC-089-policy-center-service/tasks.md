@@ -71,8 +71,8 @@ IDs.
 
 ## Delivery Gate
 
-- [ ] all acceptance criteria in `spec.md` verified (incl. root `make verify` green)
+- [x] all acceptance criteria in `spec.md` verified (incl. root `make verify` green) — *2027-01-01: root `make verify` exit 0 end-to-end (docs-check PASS, validate-policy 28 rules, three-engine scenarios 169/42/25, version lockstep 0.70.0, vocabulary/contract gates OK, policy-center 120, platform-gateway 564, tool-gateway 1127, skills-hub 296 incl. the SPEC-066 Docker-Postgres legs, portal 622, SPEC-063 campaign 797; log `.s89-verify2.log`). First attempt failed on a hung local OrbStack Docker engine (host prerequisite, not a regression); an operator-approved OrbStack restart recovered it and the rerun passed*
 - [x] living state docs updated (see spec `Impact`) — `products/policy-center/README.md` (stub → service, **done 2027-01-01**), `shared/shared-contracts/README.md` stub claim (**replaced 2027-01-01**: policy-center described as implemented, default-off via `POLICY_CENTER_ENABLED`, engine lift + three-engine scenario drift guard noted; schema inventory lists `policy-center-evaluate-request` and `approval`), configuration guides (**done 2027-01-01**, Stage 4)
 - [x] `CHANGELOG.md` entry added referencing the spec ID — *2027-01-01: `## Unreleased` section added (SPEC-089 header + Added/Changed covering the product, approval queue, contracts/bundle, R-5 ops, R-6 guards, and the A-1-only gateway delta); closes into a versioned section at the release gate*
-- [ ] spec index in `docs/specs/README.md` updated
-- [ ] spec status set to `delivered`
+- [x] spec index in `docs/specs/README.md` updated — *2027-01-01: the SPEC-089 row carries the delivered summary with all five stage commits and the separate-gates note; status column `delivered`*
+- [x] spec status set to `delivered` — *2027-01-01: status header flipped with a `delivered:` line (acceptance met, `make verify` green; v0.71.0 release a separate gate) and a delivery changelog entry recording the evidence and the OrbStack environment note*
