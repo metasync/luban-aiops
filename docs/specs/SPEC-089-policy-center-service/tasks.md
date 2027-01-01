@@ -76,3 +76,5 @@ IDs.
 - [x] `CHANGELOG.md` entry added referencing the spec ID — *2027-01-01: `## Unreleased` section added (SPEC-089 header + Added/Changed covering the product, approval queue, contracts/bundle, R-5 ops, R-6 guards, and the A-1-only gateway delta); closes into a versioned section at the release gate*
 - [x] spec index in `docs/specs/README.md` updated — *2027-01-01: the SPEC-089 row carries the delivered summary with all five stage commits and the separate-gates note; status column `delivered`*
 - [x] spec status set to `delivered` — *2027-01-01: status header flipped with a `delivered:` line (acceptance met, `make verify` green; v0.71.0 release a separate gate) and a delivery changelog entry recording the evidence and the OrbStack environment note*
+
+Release close (2027-01-01): the pre-release code & doc review closed ship-as-is (three Minor remediations, commit `d792ee95`); CHANGELOG `Unreleased` closed into `## 0.71.0 — 2027-01-01`, release note + README index + delivery-roadmap paragraph added, VERSION bumped with full lockstep. Push (L3 review first) and deployment remain separate gates; the S5 live-acceptance network dependency stays open.

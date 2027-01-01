@@ -702,6 +702,28 @@ one signed dispatch, `not_checkable` explicit, changed=0). Production stays
 SPEC-070/DI-070-gated; no tier relaxation, no auto-apply from a preview, no new
 audit event type, policy action, contract/schema, portal, or ADR change.
 
+**Policy center delivered — SPEC-089 (2027-01-01, v0.71.0).** The tenth
+product: a standalone central PDP + approval hub for **first-party MCP
+servers** (the operator-named suite roadmap; `luban-ci-mcp` S5 is the first
+consumer), serving the two contracts the client already speaks —
+`POST /policy/evaluate` on the existing `policy-decision` v2 (a lift of
+platform-gateway's full-vocabulary engine, drift-pinned by a three-engine
+scenario harness and the A-2 delegated-vocabulary boundary) and an approval
+resource with human-JWKS decide auth, claim-once, TTL-as-authority expiry,
+and a durable queue in policy-center's own Postgres store (fail-closed 503,
+never a silent memory fallback). Additive `luban-ci:*` bundle rules only;
+cluster-network-only dev-k8s ops with deploy-provisioned secrets, a
+default-off knob (`POLICY_CENTER_ENABLED=false`), and the `policy-center-dev`
+posture. R-6 governance guards pin both gateway engines to the approved-docs
+baseline (platform-gateway gains only the A-1 load-time skip) and prove the
+coarse-guard posture: no execution surface, an allow never elevates the
+principal, downstream RBAC stays the authorization source of truth. Root
+`make verify` exit 0; the independent pre-release review closed ship-as-is
+with three Minor remediations. The S5 live-acceptance network dependency
+(luban-ci-mcp ↔ platform cluster network) stays recorded and open until the
+operator ratifies the path; vendor MCP-ingestion governance stays in the
+gateways permanently.
+
 The theme's central scoping finding (recorded in the
 [machine-consumer credential memo](../workspace/machine-consumer-credential-model-spike.md)):
 the long-standing "`client_credentials` gap" label conflates two planes — the

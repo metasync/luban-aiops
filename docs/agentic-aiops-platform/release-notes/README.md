@@ -10,6 +10,19 @@ waves and validation outcomes rather than published product releases.
 
 ## Available Notes
 
+- `2027-01-01-spec-089-policy-center.md`
+  - minor (v0.71.0) — SPEC-089 policy-center: the standalone tenth product,
+    a central PDP + approval hub for first-party MCP servers (first
+    consumer: luban-ci-mcp S5). `POST /policy/evaluate` serves the existing
+    policy-decision v2 contract via a lift of platform-gateway's engine
+    (three-engine drift harness, A-2 delegated-vocabulary boundary);
+    approval create/lookup/decide with human-JWKS decide auth, claim-once,
+    TTL-as-authority expiry, and a durable Postgres queue (fail-closed 503,
+    never a memory fallback); additive `luban-ci:*` bundle rules;
+    cluster-network-only dev-k8s ops with deploy-provisioned secrets and a
+    default-off knob; R-6 gateway-unchanged sha256 pins + coarse-guard
+    proofs. Pre-release review ship-as-is; three Minor remediations
+    recorded. S5 live-acceptance network dependency stays open.
 - `2026-12-26-spec-088-ansible-check-mode-preview.md`
   - minor (v0.70.0) — SPEC-088 Ansible check-mode preview: a second typed
     write-tier tool `ansible.check_job_template` bound to the same

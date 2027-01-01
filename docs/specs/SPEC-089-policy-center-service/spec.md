@@ -9,11 +9,11 @@
   Questions); target **v0.71.0** pinned. The binding [plan](plan.md) /
   [tasks](tasks.md) authorize implementation to *begin*; commit/push, version
   bump, release, and deployment remain separate gates.
-- delivered: 2027-01-01 — all acceptance criteria met, root `make verify`
-  green (evidence in the Changelog and `tasks.md`). The **v0.71.0** version
-  bump/release is a separate gate; the CHANGELOG entry rides under
-  `Unreleased` until then. The S5 live-acceptance network dependency
-  (R-5) stays recorded and open until the operator ratifies the path.
+- delivered: 2027-01-01 as **v0.71.0** — all acceptance criteria met, root
+  `make verify` green (evidence in the Changelog and `tasks.md`); the
+  pre-release code & doc review closed ship-as-is with three Minor
+  remediations. The S5 live-acceptance network dependency (R-5) stays
+  recorded and open until the operator ratifies the network path.
 - revised: 2026-12-29 — cross-repo review against the `luban-ci-mcp` S5 client
   resolved findings F-1…F-5 (hosting, bundle rules, caller auth, `agent_role`
   semantics, impact surfaces). 2026-12-30 — the operator named the product
@@ -666,3 +666,10 @@ into the requirements, and each keeps the approved intent intact.
   token override containing `|`/`&`/`\` (generated values are hex-safe;
   the helper mirrors the house incident-script pattern — a family-wide
   rewrite belongs to a future spec).
+- 2027-01-01: **Released as v0.71.0** — the CHANGELOG `Unreleased` section
+  closed into `## 0.71.0 — 2027-01-01`; release note
+  `docs/agentic-aiops-platform/release-notes/2027-01-01-spec-089-policy-center.md`
+  (+ README index entry) and the delivery-roadmap closure paragraph added;
+  VERSION bumped with the full lockstep surface set. Push (L3 review first),
+  deployment, and the S5 live-acceptance network dependency remain separate
+  gates.

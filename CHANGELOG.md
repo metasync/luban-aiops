@@ -11,7 +11,7 @@ portal is enforced by `make validate-version`.
 Versions prior to 0.1.0 were not numbered; Release 0 foundation work and
 Release 1 entries are grouped retrospectively under 0.1.0.
 
-## Unreleased
+## 0.71.0 — 2027-01-01
 
 SPEC-089 policy-center — the standalone tenth product: a central policy
 decision point (PDP) + approval hub for first-party MCP servers (first
