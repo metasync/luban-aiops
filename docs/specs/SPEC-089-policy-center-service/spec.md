@@ -2,7 +2,7 @@
 
 ## Status
 
-- status: `approved`
+- status: `in-progress`
 - owner: chi
 - created: 2026-12-26
 - approved: 2026-12-30 — OQ-1…OQ-5 resolved at operator decision (see Open
@@ -586,3 +586,28 @@ into the requirements, and each keeps the approved intent intact.
   (activation matrix, per-service table, Secret contract, profile list) and
   the product README deployment section. R-6 diff guards and the delivery
   gate remain.
+- 2027-01-01: Stage 5 landed — the R-6 governance guards
+  (`tests/test_governance_guards.py`, 7 tests; policy-center suite now 120).
+  **Gateway-unchanged diff pins** (`GatewayDiffGuardTests`): sha256 constants
+  computed from the approved-docs baseline `7ed0cffb` — tool-gateway's engine
+  is byte-identical (full-file pin); platform-gateway matches its post-A-1
+  full-file pin with the `SPEC-089 A-1` marker strictly upstream of
+  `def evaluate(`; the evaluation core (`def evaluate(` → EOF) hashes
+  identically before and after A-1, proving the skip is load-time only.
+  Together with the existing `LiftGuardTests` this closes the three-engine
+  chain: baseline → A-1-only platform-gateway → renamed policy-center lift.
+  **Coarse-guard proofs** (`CoarseGuardTests`): the enabled app's OpenAPI
+  path inventory is pinned exactly (decisions, approval records, health —
+  no execution surface exists), an `allow` on one (principal, action) pair
+  elevates nothing on any other pair, decision payloads are pinned to the
+  outcome-only key set (`decision`, `matched_rule_ids`, `reason`, `action`
+  — schema-validated; one implementation-time correction: the initial pin
+  expected a `policy_version` field the lifted engine does not emit), and
+  an approved approval is a schema-valid decision record with no execution
+  handle. Downstream Kubernetes/Argo RBAC and gateway enforcement remain
+  the authorization source of truth — the proofs model that boundary at
+  the service surface, honestly (the service cannot execute anything).
+  Living docs: the shared-contracts README stub claim replaced with the
+  implemented paragraph, spec status `approved` → `in-progress`, the spec
+  index row updated with the stage commits, and the CHANGELOG `Unreleased`
+  entry added. The delivery gate (root `make verify` + status flip) remains.

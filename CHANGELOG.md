@@ -11,6 +11,80 @@ portal is enforced by `make validate-version`.
 Versions prior to 0.1.0 were not numbered; Release 0 foundation work and
 Release 1 entries are grouped retrospectively under 0.1.0.
 
+## Unreleased
+
+SPEC-089 policy-center — the standalone tenth product: a central policy
+decision point (PDP) + approval hub for first-party MCP servers (first
+consumer: `luban-ci-mcp` S5). Default-off (`POLICY_CENTER_ENABLED=false`);
+no delivered gateway behavior changes beyond the ratified A-1 load-time
+skip. Amendments A-1 (platform-gateway skips delegated-vocabulary
+`require_approval` rules at load — logged, fail-closed), A-2 (the
+`evaluate_delegated()` boundary denies any action outside policy-center's
+delegated vocabulary before evaluation, so the shared bundle's
+platform-owned allow rules can never be served here), A-3 (per-rule TTL
+override deferred; TTL is knob-only).
+
+### Added
+
+- **`products/policy-center` — central decision + approval service.**
+  `POST /policy/evaluate` (machine bearer, constant-time; 401 before
+  evaluation; deny-by-default; `allow`/`deny`/`require_approval` outcomes
+  validated against `policy-decision.schema.json`), the approval API
+  (`POST /approvals` with `idempotency_key` create-dedupe,
+  `GET /approvals/{approval_id}`, `POST /approvals/{approval_id}/decision`
+  on a **human** identity-broker JWT via JWKS — the machine token is
+  rejected there; self-approval and `decided_by_roles` gating from the
+  winning rule, claim-once TTL-guarded decide, truthful
+  `already_resolved` conflicts), health/readiness + metrics. The engine
+  is a deliberate lift of platform-gateway's full-vocabulary engine,
+  drift-pinned by `LiftGuardTests` and the three-engine scenario harness
+  (`make validate-policy-scenarios`: 169 api / 42 tools / 25 policy_center).
+- **Durable approval queue** (OQ-2): in-memory and Postgres store backends
+  behind one interface; additive
+  `shared/shared-contracts/sql/policy-center-approvals-v1.sql` migration
+  (byte-identical packaged copy, parity-tested); a Postgres failure is
+  fail-closed (503) — never a silent in-memory fallback. TTL-as-authority
+  expiry via sweep + lazy reconciliation (`POLICY_CENTER_APPROVAL_TTL_SECONDS`).
+- **Contracts + bundle:** `policy-center-evaluate-request` and `approval`
+  JSON Schemas; additive `luban-ci:*` rules in the canonical policy bundle
+  (read allow for the granted roles; mutate and destroy `require_approval`
+  at tier_2 with `decided_by_roles: [approver, platform-admin]` — developer
+  deliberately absent; ungranted roles and unknown actions deny by
+  default) with expected outcomes recorded in
+  `policies/policy-scenarios.yaml`.
+- **Ops (R-5):** dev-k8s base overlay `base/policy-center/` (Deployment
+  mounting the shared `platform-policy` bundle, Service, Ingress-only
+  NetworkPolicy — cluster-network-only, no HTTPRoute),
+  `create-policy-center-db.sql`, `sync-policy-center-secrets.sh`
+  (dedicated `policy_center` database/user; deploy-generated password
+  reused on re-runs; machine token + DSN in
+  `policy-center-runtime-secrets`), the env-only `policy-center-dev`
+  runtime-profile (sixth non-LLM posture), coordinated
+  `POLICY_CENTER_IMAGE` in `deploy-overlay.sh` with a Secret-guarded
+  rollout wait (an enabled service fails startup validation until
+  provisioned — fail-closed).
+- **Governance guards (R-6):** `tests/test_governance_guards.py` —
+  gateway-unchanged sha256 diff pins against the approved-docs baseline
+  (tool-gateway engine byte-identical; platform-gateway gains only the
+  A-1 load-time skip, evaluation core hash-identical) and coarse-guard
+  proofs (no execution surface in the enabled route inventory; an allow
+  never elevates the principal; decisions carry outcome fields only; an
+  approved approval is a record, not an operation — downstream
+  Kubernetes/Argo RBAC and gateway enforcement stay the authorization
+  source of truth).
+
+### Changed
+
+- **platform-gateway (A-1 only):** `_parse_rules` skips `require_approval`
+  rules whose actions are all outside its protected vocabulary at load
+  (info-logged, never silent; mixed rules still fail strict validation) so
+  the shared bundle stays canonical for all engines; the evaluation core
+  is byte-identical (test-pinned). tool-gateway is untouched.
+- Living docs: `shared/shared-contracts/README.md` (policy-center now
+  implemented), `docs/guides/configuration-reference.md` (activation
+  matrix, `### policy-center` knob table, Secret contract, sixth
+  posture), runtime-profiles README, product README, spec index.
+
 ## 0.70.0 — 2026-12-26
 
 SPEC-088 Ansible check-mode preview — dry-run plan facts behind the
