@@ -14,7 +14,7 @@ from policy_center.core.observability import configure_logging, log_event
 from policy_center.core.request_context import resolve_request_id
 from policy_center.core.telemetry import setup_telemetry
 from policy_center.metadata import SERVICE_NAME, SERVICE_TITLE, SERVICE_VERSION
-from policy_center.services import policy_engine
+from policy_center.services import approvals, policy_engine
 
 LOGGER = logging.getLogger(__name__)
 
@@ -32,6 +32,13 @@ async def lifespan(app: FastAPI):
             # Degraded, not fatal: readiness reports it and every evaluation
             # answers 503, so a consumer denies rather than receiving an allow.
             LOGGER.error("policy bundle unavailable at startup: %s", exc)
+        try:
+            # Warm the approval store (Postgres: additive migration + TTL
+            # sweep). Failure is degraded, not fatal — every approval route
+            # answers 503 (fail-closed), never a silent in-memory fallback.
+            approvals.get_approval_store(settings)
+        except approvals.ApprovalStoreUnavailable as exc:
+            LOGGER.error("approval store unavailable at startup: %s", exc)
     LOGGER.info(
         "policy-center ready",
         extra={
@@ -45,6 +52,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         policy_engine.reset_policy_state()
+        approvals.reset_approval_store()
 
 
 def create_app() -> FastAPI:

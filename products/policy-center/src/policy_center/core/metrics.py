@@ -30,6 +30,7 @@ OTEL_MIRROR_FAMILIES = (
     ("http_requests_total", "counter", ("method", "handler", "status")),
     ("http_request_duration_seconds", "histogram", ("method", "handler")),
     ("policy_center_decisions_total", "counter", ("decision",)),
+    ("policy_center_approvals_total", "counter", ("operation",)),
     ("policy_center_auth_rejected_total", "counter", ("reason",)),
     ("policy_center_bundle_errors_total", "counter", ("operation",)),
 )
@@ -52,6 +53,12 @@ POLICY_CENTER_DECISIONS = Counter(
     "policy_center_decisions_total",
     "Decisions served by POST /policy/evaluate, by outcome.",
     ["decision"],
+)
+
+POLICY_CENTER_APPROVALS = Counter(
+    "policy_center_approvals_total",
+    "Approval lifecycle events (create/dedupe/approved/denied/expired).",
+    ["operation"],
 )
 
 POLICY_CENTER_AUTH_REJECTED = Counter(
@@ -110,6 +117,11 @@ def setup_metrics(app: FastAPI) -> None:
 def record_decision(decision: str) -> None:
     POLICY_CENTER_DECISIONS.labels(decision=decision).inc()
     _MIRROR.count("policy_center_decisions_total", 1, {"decision": decision})
+
+
+def record_approval_event(operation: str) -> None:
+    POLICY_CENTER_APPROVALS.labels(operation=operation).inc()
+    _MIRROR.count("policy_center_approvals_total", 1, {"operation": operation})
 
 
 def record_auth_rejected(reason: str) -> None:

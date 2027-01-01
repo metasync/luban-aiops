@@ -47,8 +47,12 @@ class PolicyCenterSettings:
     # OQ-4: TTL authority is service-side; the client sends no TTL.
     approval_ttl_seconds: int = 3600
     # R-2 decide audience: human identity-broker JWT validated via JWKS.
+    # Unconfigured JWKS/issuer makes the decide route fail closed (401) —
+    # create/look-up (machine audience) are unaffected.
     identity_issuer_url: str = ""
     identity_audience: str = "policy-center"
+    identity_jwks_url: str = ""
+    identity_jwks_cache_seconds: int = 300
 
     @classmethod
     def from_env(cls) -> "PolicyCenterSettings":
@@ -67,6 +71,11 @@ class PolicyCenterSettings:
             identity_issuer_url=os.getenv("POLICY_CENTER_IDENTITY_ISSUER_URL", ""),
             identity_audience=os.getenv(
                 "POLICY_CENTER_IDENTITY_AUDIENCE", "policy-center"
+            ),
+            identity_jwks_url=os.getenv("POLICY_CENTER_IDENTITY_JWKS_URL", ""),
+            identity_jwks_cache_seconds=parse_positive_int(
+                os.getenv("POLICY_CENTER_IDENTITY_JWKS_CACHE_SECONDS", "300"),
+                "POLICY_CENTER_IDENTITY_JWKS_CACHE_SECONDS",
             ),
         )
 

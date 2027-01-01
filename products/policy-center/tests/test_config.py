@@ -99,6 +99,28 @@ class KnobParsingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 PolicyCenterSettings.from_env()
 
+    def test_identity_jwks_knobs(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True):
+            settings = PolicyCenterSettings.from_env()
+        self.assertEqual(settings.identity_jwks_url, "")
+        self.assertEqual(settings.identity_jwks_cache_seconds, 300)
+        with mock.patch.dict(
+            os.environ,
+            {
+                "POLICY_CENTER_IDENTITY_JWKS_URL": "http://identity/jwks",
+                "POLICY_CENTER_IDENTITY_JWKS_CACHE_SECONDS": "60",
+            },
+            clear=True,
+        ):
+            settings = PolicyCenterSettings.from_env()
+        self.assertEqual(settings.identity_jwks_url, "http://identity/jwks")
+        self.assertEqual(settings.identity_jwks_cache_seconds, 60)
+        with mock.patch.dict(
+            os.environ, {"POLICY_CENTER_IDENTITY_JWKS_CACHE_SECONDS": "0"}, clear=True
+        ):
+            with self.assertRaises(ValueError):
+                PolicyCenterSettings.from_env()
+
 
 if __name__ == "__main__":
     unittest.main()

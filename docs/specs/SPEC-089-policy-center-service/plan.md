@@ -135,11 +135,13 @@ No change to either gateway's policy engine, the audit taxonomy, or the portal.
     `idempotency_key` (**unique constraint** — create-dedupe for free, race
     included), `status`, `tool`, `target` JSONB, `requested_by`,
     `on_behalf_of`, `reason`, `approver`, `policy_matched_rule`, `created_at`,
-    `expires_at`, `decided_at`, plus the decide-claim columns. In-memory
-    backend behind the same interface for tests.
+    `expires_at`, `decided_at` — the claim itself is the conditional update
+    on `status` (no separate claim columns; `approver`/`decided_at` record the
+    winning claim). In-memory backend behind the same interface for tests.
   - **Create** `POST /approvals` (machine token): insert-or-return on the
     unique constraint; `status: pending`; `expires_at = created_at + TTL`
-    (OQ-4: knob default 3600 s, optional per-rule bundle override).
+    (OQ-4: knob default 3600 s; the optional per-rule bundle override is
+    deferred — amendment A-3, it would modify the diff-guarded lifted core).
   - **Look up** `GET /approvals/{approval_id}` (machine token): current handle
     or 404 (never a fabricated pending); a past-`expires_at` pending handle is
     reported `expired` — the SPEC-087 TTL-sweep + lazy-reconciliation patterns

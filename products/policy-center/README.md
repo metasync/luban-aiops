@@ -13,17 +13,27 @@ gateways permanently. This service serves the first-party product suite.
 | Route | Audience | Purpose |
 | --- | --- | --- |
 | `POST /policy/evaluate` | machine bearer token | Evaluate a namespaced action (`luban-ci:read` / `:mutate` / `:destroy`) against the canonical bundle |
+| `POST /approvals` | machine bearer token | Create-or-return a pending approval handle, deduped on `idempotency_key` |
+| `GET /approvals/{approval_id}` | machine bearer token | Current handle or 404; a past-TTL pending reports `expired` |
+| `POST /approvals/{approval_id}/decision` | **human** identity-broker JWT (JWKS) | Claim-once approve/deny; the machine token is never accepted |
 | `GET /health/live`, `GET /health/ready` | unauthenticated | Liveness; readiness reports the enforced bundle's version/source/sha256 |
 | `GET /metrics` | unauthenticated | Always-on Prometheus RED + domain families |
 
 Fail-closed posture: an unauthenticated caller is rejected with **401 before any
-evaluation**; an unloadable bundle answers **503**; an unmatched
-`(principal, action)` is a **200 `deny`** with empty `matched_rule_ids`. A
-consumer denies on any error, so no failure path can produce an allow.
+evaluation or store access**; an unloadable bundle or unavailable store answers
+**503**; an unmatched `(principal, action)` is a **200 `deny`** with empty
+`matched_rule_ids`. A consumer denies on any error, so no failure path can
+produce an allow.
 
-The approval API (`POST /approvals`, `GET /approvals/{id}`,
-`POST /approvals/{id}/decision`) lands with SPEC-089 R-2; the decide route
-authenticates a **human** identity-broker JWT via JWKS, never the machine token.
+Approval lifecycle (SPEC-089 R-2, the SPEC-087-hardened patterns): create-dedupe
+on the `idempotency_key` unique constraint (race included); claim-once decide
+guarded on `status = 'pending'` and the TTL; TTL-as-authority expiry (sweep +
+lazy reconciliation); a settled record answers the truthful structured
+`already_resolved` 409 — never a false `expired` over an `approved`. Decide is
+gated by the winning rule's `decided_by_roles` and self-approval semantics
+(SPEC-030 tiers); an unresolvable rule fails closed. Responses carry exactly the
+`approval.schema.json` field set (the client's `extra="forbid"` pin). The
+approval resource is distinct from an operation — nothing is executed here.
 
 ## Engine
 
@@ -42,11 +52,13 @@ harness (`shared/shared-contracts/policies/policy-scenarios.yaml`,
 | `POLICY_CENTER_ENABLED` | `false` | Off ⇒ decision/approval routes are not registered (consumers deny) |
 | `POLICY_CENTER_POLICY_PATH` | unset | Configured bundle path; unset ⇒ packaged default; invalid ⇒ 503, never a silent fallback |
 | `POLICY_CENTER_MACHINE_TOKEN` | unset | Static machine bearer token (Secret). Required when enabled |
-| `POLICY_CENTER_STORE_BACKEND` | `memory` | `memory` (tests) or `postgres` (OQ-2 durable queue) |
+| `POLICY_CENTER_STORE_BACKEND` | `memory` | `memory` (tests) or `postgres` (OQ-2 durable queue). Postgres failure is fail-closed (503) — never a silent memory fallback |
 | `POLICY_CENTER_DB_URL` | unset | Required when the backend is `postgres` |
 | `POLICY_CENTER_APPROVAL_TTL_SECONDS` | `3600` | Service-side TTL authority (OQ-4); the client sends no TTL |
-| `POLICY_CENTER_IDENTITY_ISSUER_URL` | unset | Human identity-broker issuer for the decide route (JWKS discovery) |
+| `POLICY_CENTER_IDENTITY_ISSUER_URL` | unset | Human identity-broker issuer for the decide route; unset ⇒ decide fails closed (401) |
 | `POLICY_CENTER_IDENTITY_AUDIENCE` | `policy-center` | Expected JWT audience |
+| `POLICY_CENTER_IDENTITY_JWKS_URL` | unset | JWKS endpoint for local JWT verification; unset ⇒ decide fails closed (401) |
+| `POLICY_CENTER_IDENTITY_JWKS_CACHE_SECONDS` | `300` | JWKS key-cache lifetime |
 | `POLICY_CENTER_HOST` / `POLICY_CENTER_PORT` | `0.0.0.0` / `8000` | Bind address |
 
 ## Development

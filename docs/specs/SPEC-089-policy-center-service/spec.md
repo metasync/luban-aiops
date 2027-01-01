@@ -399,7 +399,7 @@ All resolved at operator decision, 2026-12-30:
   so it does not move (amendment A-1).
 - **OQ-4 (resolved — TTL authority):** service-side knob, default **3600 s**
   (matching the client's in-memory provider), with an optional per-rule bundle
-  override; the client sends no TTL.
+  override (deferred — amendment A-3); the client sends no TTL.
 - **OQ-5 (resolved — release slice / rollout):** target **v0.71.0**;
   `POLICY_CENTER_ENABLED` defaults **off** in the base overlay (routes
   unavailable → client denies); a dev runtime-profile enables it for the S5
@@ -449,6 +449,21 @@ into the requirements, and each keeps the approved intent intact.
   adding its namespace plus its bundle rules. Evidence: three-engine harness
   OK (169 api / 42 tools / 25 policy_center, 12 delegated pairs covered),
   policy-center 42 tests green including the boundary and lift-guard tests.
+
+- **A-3 (2027-01-01, found while implementing R-2):** OQ-4's *optional*
+  per-rule bundle TTL override is **deferred** — the lifted engine's
+  `ApprovalSpec` parses only `tier` / `decided_by_roles` /
+  `allow_self_approval`, and adding a TTL field would modify the lifted core
+  that the R-6 diff guard pins to platform-gateway's engine text. The TTL is
+  therefore knob-only (`POLICY_CENTER_APPROVAL_TTL_SECONDS`, default 3600 s),
+  which satisfies the ratified OQ-4 authority (service-side; the client sends
+  no TTL). The optional override stays available as a future additive change
+  coordinated across the engine-copy family. Related pin (existing SPEC-030
+  semantics, not a change): the engine rejects `tier_2` +
+  `allow_self_approval: true` at load, so the only valid explicit-override
+  direction is `tier_1` + `allow_self_approval: false` — both directions are
+  test-pinned. Evidence: policy-center 113 tests green including the
+  bundle-override and load-rejection tests.
 
 ## Changelog
 
@@ -522,3 +537,23 @@ into the requirements, and each keeps the approved intent intact.
   platform allow rules let this engine authorize gateway-owned vocabulary.
   Green: policy-center 42 tests, harness 169/42/25, version lockstep 0.70.0.
   R-2 approvals, R-5 ops and the delivery gate remain.
+- 2027-01-01: Stage 3 landed — the R-2 approval API: `services/approvals.py`
+  (store interface + in-memory and Postgres backends, create-dedupe on the
+  `idempotency_key` unique constraint, claim-once TTL-guarded decide,
+  TTL-as-authority expiry via sweep + lazy reconciliation, truthful
+  `already_resolved` conflicts), the additive
+  `shared/shared-contracts/sql/policy-center-approvals-v1.sql` migration with
+  its byte-identical packaged copy (parity-tested), create/look-up routes on
+  the machine bearer and the decide route on a human identity-broker JWT via
+  JWKS (`services/identity_auth.py`, the platform-gateway `token_verifier`
+  pattern; the machine token is explicitly rejected there), self-approval and
+  `decided_by_roles` gating from the winning rule with fail-closed
+  unresolvable-rule handling. A Postgres failure is fail-closed (503) — never
+  a silent in-memory fallback. Amendment **A-3** added: OQ-4's optional
+  per-rule TTL override deferred (it would modify the diff-guarded lifted
+  core); TTL is knob-only. Green: policy-center 113 tests (incl. live-response
+  validation against `approval.schema.json`), harness 169/42/25,
+  validate-policy 28 rules, lockstep 0.70.0; platform-gateway 564 and
+  tool-gateway 1127 suites green with no gateway file touched. R-5 ops
+  (Secret/DB provisioning, overlay, NetworkPolicy) and the delivery gate
+  remain.

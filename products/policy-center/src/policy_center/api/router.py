@@ -15,7 +15,8 @@ def build_router(settings: PolicyCenterSettings) -> APIRouter:
     router = APIRouter()
     router.include_router(health.router)
     if settings.enabled:
-        from policy_center.api.routes import policy
+        from policy_center.api.routes import approvals, policy
 
         router.include_router(policy.router)
+        router.include_router(approvals.router)
     return router
