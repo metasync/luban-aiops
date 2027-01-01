@@ -42,12 +42,20 @@ NAMESPACE=${NAMESPACE:-dev-luban-aiops}
 # time; read-class browser checks still work.
 "$SCRIPT_DIR/../sync-browser-credentials.sh" "$NAMESPACE"
 
+# kubectl rejects a rollout restart triggered within a second of the previous
+# one on the same deployment; the browser/ansible/servicenow sync scripts each
+# restart tool-gateway back-to-back, so space them out (observed deploy failure
+# 2027-01-01 on a fast host).
+sleep 2
+
 # Provision the Ansible MCP credentials (SPEC-069 R-6) unless skipped.
 # Set SKIP_ANSIBLE_CREDENTIALS=true when secrets are injected externally
 # (e.g. CI). One generator / two sinks: the gateway's credential set and the
 # mock server's bearer gate. Without it both fail closed (CREDENTIAL_SET_NOT_FOUND
 # on the connector, 401 at the mock) rather than running open.
 "$SCRIPT_DIR/../sync-ansible-credentials.sh" "$NAMESPACE"
+
+sleep 2  # same sub-second restart guard as above (ansible -> servicenow)
 
 # Provision the ServiceNow credentials (SPEC-067 R-6) unless skipped.
 # Set SKIP_SERVICENOW_CREDENTIALS=true when secrets are injected externally

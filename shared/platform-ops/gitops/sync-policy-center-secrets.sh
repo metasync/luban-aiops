@@ -74,10 +74,11 @@ echo "Database 'policy_center' (owner policy_center) is present on $POSTGRES_POD
 # --- generated credentials (reuse on re-run, never argv, never committed) ----
 
 SECRET_NAME=policy-center-runtime-secrets
-PW_FILE=$(mktemp);   chmod 600 "$PW_FILE"
-DSN_FILE=$(mktemp);  chmod 600 "$DSN_FILE"
-PW_SQL=$(mktemp);    chmod 600 "$PW_SQL"
-trap 'rm -f "$PW_FILE" "$DSN_FILE" "$PW_SQL"' EXIT
+PW_FILE=$(mktemp);    chmod 600 "$PW_FILE"
+DSN_FILE=$(mktemp);   chmod 600 "$DSN_FILE"
+PW_SQL=$(mktemp);     chmod 600 "$PW_SQL"
+TOKEN_FILE=$(mktemp); chmod 600 "$TOKEN_FILE"
+trap 'rm -f "$PW_FILE" "$DSN_FILE" "$PW_SQL" "$TOKEN_FILE"' EXIT
 
 if kubectl -n "$NAMESPACE" get secret "$SECRET_NAME" >/dev/null 2>&1; then
   echo "Reusing the existing policy-center credentials from the cluster secret."
@@ -102,6 +103,8 @@ if [ -z "${POLICY_CENTER_MACHINE_TOKEN:-}" ]; then
   POLICY_CENTER_MACHINE_TOKEN=$(openssl rand -hex 24)
   echo "Generated POLICY_CENTER_MACHINE_TOKEN (export it to reuse across runs)."
 fi
+# No trailing newline — the file content becomes the exact secret value.
+printf '%s' "$POLICY_CENTER_MACHINE_TOKEN" > "$TOKEN_FILE"
 
 # The password reaches psql through the stdin SQL stream (a 0600 temp file),
 # never argv, never the committed tree, never a log line. (kubectl exec does
@@ -138,9 +141,12 @@ upsert_env_line "$SECRET_FILE" POLICY_CENTER_DB_URL \
   "POLICY_CENTER_DB_URL=$(cat "$DSN_FILE")"
 
 # The raw password key is the idempotent re-run path's read-back source (the
-# custody pattern); envFrom surfaces it as an inert extra env var.
+# custody pattern: --from-file=KEY=file entries only — kubectl forbids mixing
+# --from-env-file with --from-file); envFrom surfaces it as an inert extra env
+# var.
 kubectl -n "$NAMESPACE" create secret generic "$SECRET_NAME" \
-  --from-env-file="$SECRET_FILE" \
+  --from-file=POLICY_CENTER_MACHINE_TOKEN="$TOKEN_FILE" \
+  --from-file=POLICY_CENTER_DB_URL="$DSN_FILE" \
   --from-file=policy-center-db-password="$PW_FILE" \
   --dry-run=client -o yaml | kubectl apply -f -
 echo "Synced secret '$SECRET_NAME' in namespace '$NAMESPACE'."

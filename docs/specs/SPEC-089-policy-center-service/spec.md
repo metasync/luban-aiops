@@ -678,3 +678,29 @@ into the requirements, and each keeps the approved intent intact.
   the delivery gate, recovered with a second operator-approved restart, not
   a regression. Push (L3 review first), deployment, and the S5
   live-acceptance network dependency remain separate gates.
+- 2027-01-01: **Deployed to dev-k8s; live in-cluster smoke green.**
+  `make build` exit 0 (`IMAGE_TAG=0.71.0-dev-k8s-f5b3450d`); `make deploy`
+  exit 0 after two live-discovered fixes. (1) A genuine Stage 4 defect in
+  `sync-policy-center-secrets.sh`, surfaced only by the first real
+  provisioning run: kubectl forbids combining `--from-env-file` with
+  `--from-file`; secret creation now uses three `--from-file=KEY=file`
+  entries (the machine token written to a 0600 temp file without a trailing
+  newline), matching the custody-script pattern — the unit-level `sh -n`
+  gate could not catch this kubectl-side constraint. (2) A pre-existing
+  deploy-chain flake **outside SPEC-089 scope**: the browser/ansible/
+  servicenow credential syncs each rollout-restart tool-gateway
+  back-to-back and kubectl rejects a second restart within one second;
+  `dev-k8s/deploy.sh` now sleeps 2 s between those sync calls (disclosed as
+  an ops fix, not a spec change). Post-deploy: 17/17 pods Running,
+  policy-center 1/1. Live smoke from inside the pod (machine token passed
+  via stdin, never argv): `/health/live` + `/health/ready` 200 (version
+  0.71.0, enabled, configured bundle sha256 `c4b98ad5…`); evaluate returns
+  `allow` for `luban-ci:read`/operator, `require_approval` tier_2 with
+  `decided_by_roles` for `luban-ci:mutate`/developer, `deny` for an unknown
+  action **and** for `tools:mutate`/platform-admin (the A-2 boundary —
+  platform-owned allow rules are never served here); 401 for bad and
+  missing machine tokens. Approval resource against the durable Postgres
+  store: create → get → idempotency dedupe returns the same `approval_id`
+  (TTL 1 h), decide with the machine token rejected 401 ("verified human
+  identity required"), unknown id 404. Push + annotated tag remain the
+  final gate; the S5 live-acceptance network dependency stays open.
