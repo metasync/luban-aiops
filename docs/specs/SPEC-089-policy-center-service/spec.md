@@ -770,4 +770,7 @@ into the requirements, and each keeps the approved intent intact.
   the scoped Role above, incidentally demonstrating the RBAC-source-of-truth
   invariant live), then `cluster_unreachable` (registry-key mismatch — fixed
   by the env override above). No policy-center code or configuration changed
-  for the acceptance beyond the temporary, restored TTL churn.
+  for the acceptance beyond the temporary, restored TTL churn. The drive
+  script + evidence records committed as `4d15ec38` and pushed to origin
+  after an operator-approved L3 deep security review — no findings. **No
+  SPEC-089 open item remains.**
