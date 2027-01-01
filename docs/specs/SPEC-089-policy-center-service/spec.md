@@ -126,13 +126,24 @@ Acceptance criteria:
 - the client parses only `decision`, `matched_rule_ids[0]`, and `reason`; the
   mirrored `approval_tier`/`approval` block serves the approver side and is
   pinned by contract tests so it is never "simplified away"
-- both gateway engines are **unchanged by this spec** (diff guard against the
-  pre-delivery tree); they deliberately diverge today (tool-gateway skips
-  `require_approval` rules) and are explicitly excluded from the byte-parity
-  suite. The lifted policy-center copy is identical to platform-gateway's
-  engine modulo package/settings renames (the `token_verifier` parity
-  pattern); behavioral drift across all three engines is pinned by the shared
-  scenario suite (R-6 three-engine harness)
+- tool-gateway's engine is **unchanged by this spec** (diff guard against the
+  pre-delivery tree). platform-gateway's engine gains **only** the A-1
+  load-time skip for delegated-vocabulary `require_approval` rules — without
+  it the ratified R-4 rules break its bundle load — and its `evaluate()`
+  semantics are unchanged (diff guard on the evaluation core). The two gateway
+  engines deliberately diverge today (tool-gateway skips `require_approval`
+  rules) and are explicitly excluded from the byte-parity suite. The lifted
+  policy-center copy is identical to platform-gateway's engine modulo
+  package/settings renames (the `token_verifier` parity pattern), pinned by a
+  diff guard on everything from `OUTCOME_ALLOW` down; the vocabulary block and
+  the A-2 delegated-vocabulary boundary are product-authored. Behavioral drift
+  across all three engines is pinned by the shared scenario suite (R-6
+  three-engine harness)
+- policy-center answers **only** its delegated vocabulary (A-2): an action
+  outside `PROTECTED_ACTIONS` is denied before evaluation with a truthful
+  reason and empty `matched_rule_ids`, because the shared bundle's
+  platform-vocabulary `allow` rules otherwise load on this engine and would
+  let it authorize vocabulary the gateways own
 
 ### R-2: Approval API — create, look up, decide
 
@@ -423,6 +434,22 @@ into the requirements, and each keeps the approved intent intact.
   existing engines (169 api / 42 tools), platform-gateway 564 tests and
   tool-gateway 1127 tests green.
 
+- **A-2 (2027-01-01, found by the Stage 2 smoke test):** the canonical bundle is
+  shared, and only `require_approval` rules are vocabulary-skipped at load —
+  the platform-vocabulary **`allow`** rules load on the lifted policy-center
+  engine too. A first smoke run therefore returned `allow` for
+  `platform-admin × tools:mutate` (and would for `secrets:deliver`), i.e.
+  policy-center answering decisions for vocabulary the gateways own, against
+  the SPEC-089 scope boundary. Resolution: a product-authored
+  `evaluate_delegated()` boundary in front of the pristine lifted core denies
+  any action outside `PROTECTED_ACTIONS` before evaluation, with a truthful
+  reason and empty `matched_rule_ids`; the route and the scenario harness both
+  call that entry point, so the guard is enforced where decisions are actually
+  served. Fail-closed and additive — a future first-party consumer joins by
+  adding its namespace plus its bundle rules. Evidence: three-engine harness
+  OK (169 api / 42 tools / 25 policy_center, 12 delegated pairs covered),
+  policy-center 42 tests green including the boundary and lift-guard tests.
+
 ## Changelog
 
 - 2026-12-26: created as `draft` — the AIOps-side handoff from `luban-ci-mcp`
@@ -484,3 +511,14 @@ into the requirements, and each keeps the approved intent intact.
   rules, without which the ratified rules would have broken its bundle
   load. Green: validate-policy 28 rules, scenarios 169 api / 42 tools,
   platform-gateway 564 tests, tool-gateway 1127 tests.
+- 2027-01-01: Stage 2 landed — the tenth product `policy-center` exists: house
+  skeleton (Makefile/Dockerfile/pyproject + uv.lock/metadata lockstep at
+  0.70.0), root-Makefile `PYTHON_PRODUCTS`/`IMAGE_PRODUCTS`/build/kind-load
+  registration, `POLICY_TARGETS` sync entry, the R-1 engine lift with its
+  diff guard, `POST /policy/evaluate` (machine bearer, 401 before evaluation,
+  400 invalid body, 503 degraded bundle, 200 deny-by-default), and the R-6
+  three-engine harness wiring (`--engine policy_center`). Amendment **A-2**
+  added: the delegated-vocabulary boundary, without which the shared bundle's
+  platform allow rules let this engine authorize gateway-owned vocabulary.
+  Green: policy-center 42 tests, harness 169/42/25, version lockstep 0.70.0.
+  R-2 approvals, R-5 ops and the delivery gate remain.

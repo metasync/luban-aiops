@@ -11,10 +11,13 @@ so a new grant with no recorded expectation fails the gate.
 Usage:
     python validate_policy_scenarios.py --engine api [--bundle PATH] [--scenarios PATH]
     python validate_policy_scenarios.py --engine tools [--bundle PATH] [--scenarios PATH]
+    python validate_policy_scenarios.py --engine policy_center [--bundle PATH] [--scenarios PATH]
 
 Run inside the owning product's uv env (the root Makefile does this):
 `--engine api` under products/platform-gateway, `--engine tools` under
-products/tool-gateway. Exits 0 on success, 1 on any mismatch or coverage gap.
+products/tool-gateway, `--engine policy_center` under products/policy-center
+(SPEC-089 R-6: the three-engine behavioral drift guard). Exits 0 on success,
+1 on any mismatch or coverage gap.
 """
 
 from __future__ import annotations
@@ -42,9 +45,24 @@ def _load_engine(engine: str):
     elif engine == "tools":
         from tool_gateway.core.config import GatewaySettings as PlatformGatewaySettings
         from tool_gateway.services import policy_engine
+    elif engine == "policy_center":
+        from policy_center.core.config import (
+            PolicyCenterSettings as PlatformGatewaySettings,
+        )
+        from policy_center.services import policy_engine
     else:  # pragma: no cover — argparse restricts the choice
         raise ValueError(f"unknown engine {engine!r}")
     return PlatformGatewaySettings, policy_engine
+
+
+def _evaluate_fn(policy_engine):
+    """The entry point the owning service actually calls (SPEC-089 R-6).
+
+    policy-center wraps the lifted core in ``evaluate_delegated`` — the
+    delegated-vocabulary boundary (amendment A-2) its route uses — so the
+    harness must evaluate through the same function, not the raw core.
+    """
+    return getattr(policy_engine, "evaluate_delegated", policy_engine.evaluate)
 
 
 def _expand_entries(
@@ -122,7 +140,9 @@ def _granted_pairs(policy_engine) -> set[tuple[str, str]]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--engine", required=True, choices=["api", "tools"])
+    parser.add_argument(
+        "--engine", required=True, choices=["api", "tools", "policy_center"]
+    )
     parser.add_argument("--bundle", type=Path, default=DEFAULT_BUNDLE)
     parser.add_argument("--scenarios", type=Path, default=DEFAULT_SCENARIOS)
     args = parser.parse_args()
@@ -142,6 +162,7 @@ def main() -> int:
     expectations = _expand_entries(table[args.engine])
 
     settings_cls, policy_engine = _load_engine(args.engine)
+    evaluate = _evaluate_fn(policy_engine)
     settings = settings_cls(policy_path=str(args.bundle))
     try:
         policy_engine.load_bundle(settings)
@@ -156,7 +177,7 @@ def main() -> int:
     # identically to the pre-axis baseline; SPEC-076 phase-5 orchestration-path
     # entries name a role and pin the canonical agent_roles_any rules directly.
     for (role, action, agent_role), (expect, tier) in _sorted_keys(expectations):
-        decision = policy_engine.evaluate(settings, [role], action, agent_role)
+        decision = evaluate(settings, [role], action, agent_role)
         label = f"{role} x {action}" + (f" (agent_role={agent_role})" if agent_role else "")
         if decision.decision != expect:
             failures.append(
@@ -202,7 +223,7 @@ def main() -> int:
             else:
                 for (role, action, agent_role), (expect, tier) in _sorted_keys(demo_expectations):
                     demo_count += 1
-                    decision = policy_engine.evaluate(demo_settings, [role], action, agent_role)
+                    decision = evaluate(demo_settings, [role], action, agent_role)
                     label = f"[agent-role demo] {role} x {action} (agent_role={agent_role})"
                     if decision.decision != expect:
                         failures.append(

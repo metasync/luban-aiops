@@ -97,7 +97,9 @@ No change to either gateway's policy engine, the audit taxonomy, or the portal.
     each image ships only its own package), so the copy is deliberate per the
     ratified copy-with-parity decision (shared-sdk spike); the copy is
     identical to platform-gateway's engine modulo package/settings renames
-    (the `token_verifier` parity pattern), and drift is guarded by the
+    (the `token_verifier` parity pattern) from `OUTCOME_ALLOW` down, with a
+    product-authored vocabulary block and the A-2 `evaluate_delegated()`
+    boundary in front of it; drift is guarded by the
     three-engine scenario harness (R-6), the existing two-engine pattern
     extended. Note: the two gateway engines deliberately diverge and are
     excluded from `test_module_parity.py` — the guard here is behavioral
@@ -181,17 +183,21 @@ No change to either gateway's policy engine, the audit taxonomy, or the portal.
 ### R-4: Canonical bundle rules for `luban-ci:*`
 
 - affected files: `shared/shared-contracts/policies/policy-default.yaml`
-  (additive rules + `version` bump), `policy-scenarios.yaml`,
+  (additive rules within format `version: 1` — that field is the format
+  version pinned by `validate_policy.py`, amendment A-1), `policy-scenarios.yaml`,
   `make sync-policy` propagation, scenario-harness additions
 - chosen approach (OQ-3 ratified): three minimal rules — `luban-ci:read` →
   `allow`, `roles_any: ["platform-admin", "approver", "operator", "developer"]`;
   `luban-ci:mutate` → `require_approval` `tier_2`; `luban-ci:destroy` →
   `require_approval` `tier_2`; both with `decided_by_roles: ["approver",
   "platform-admin"]` and full `approval` blocks (the
-  `require-approval-tools-mutate` authoring pattern). The platform-gateway and
-  policy-center engines load and mirror them; the tool-gateway engine skips
-  the `require_approval` rules at load per its existing documented contract
-  (logged) and never evaluates `luban-ci:*` actions — no behavior change there.
+  `require-approval-tools-mutate` authoring pattern). The policy-center engine loads and mirrors them;
+  platform-gateway skips them at load as delegated vocabulary (amendment
+  A-1 — its engine hard-fails on unbridged require_approval actions, so
+  without the skip the ratified rules break its bundle load) and never
+  evaluates `luban-ci:*`; tool-gateway skips every `require_approval` rule
+  per its existing documented contract (logged) and never evaluates
+  `luban-ci:*` — no evaluation-semantics change on either gateway.
 - alternatives considered: shipping deny-all and leaving rule authoring to ops
   (rejected — the client's S5 live acceptance is gated on this service);
   `destroy` as explicit `deny` (operator chose require_approval tier_2 at F-2;
@@ -232,10 +238,13 @@ No change to either gateway's policy engine, the audit taxonomy, or the portal.
   proofs: deny-by-default on unknown/unmatched actions; no `allow` for an
   unauthenticated or malformed request; a policy `allow` remains subject to
   downstream RBAC (coarse guard); knob-off → endpoints unavailable → client
-  denies. Diff guards: both gateways' `policy_engine.py` **unchanged by this
-  spec** (they deliberately diverge — tool-gateway skips `require_approval` —
-  and are excluded from the byte-parity suite); the policy-center copy
-  identical to platform-gateway's modulo package/settings renames; bundle
+  denies. Diff guards: tool-gateway's `policy_engine.py` **unchanged by this
+  spec**; platform-gateway's gains only the A-1 load-time skip (its
+  `evaluate()` core unchanged); the two deliberately diverge — tool-gateway
+  skips `require_approval` — and are excluded from the byte-parity suite;
+  the policy-center copy identical to platform-gateway's modulo
+  package/settings renames from `OUTCOME_ALLOW` down (test-enforced), with
+  the A-2 boundary product-authored; bundle
   diff additive-only; no audit-taxonomy or portal file touched. Scope boundary
   pinned in docs: policy-center serves first-party delegators only; vendor
   ingestion governance stays in the gateways permanently.

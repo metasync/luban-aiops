@@ -12,9 +12,9 @@
 SHELL := /bin/sh
 
 # Products with a Python (uv) test suite.
-PYTHON_PRODUCTS := agent-platform audit-service execution-runtime identity-broker incident-service platform-gateway skills-hub tool-gateway
+PYTHON_PRODUCTS := agent-platform audit-service execution-runtime identity-broker incident-service platform-gateway policy-center skills-hub tool-gateway
 # Products with a container image.
-IMAGE_PRODUCTS := agent-platform audit-service execution-runtime identity-broker incident-service platform-gateway skills-hub tool-gateway operator-portal
+IMAGE_PRODUCTS := agent-platform audit-service execution-runtime identity-broker incident-service platform-gateway policy-center skills-hub tool-gateway operator-portal
 
 # GitOps overlays rendered as part of verification.
 GITOPS_DIR := shared/platform-ops/gitops
@@ -115,6 +115,7 @@ build: base-images ## Build all images (coordinated tag) and write .images.env f
 	@echo "SKILLS_HUB_IMAGE=luban-aiops/skills-hub:$(IMAGE_TAG)" >> $(IMAGE_STATE)
 	@echo "INCIDENT_SERVICE_IMAGE=luban-aiops/incident-service:$(IMAGE_TAG)" >> $(IMAGE_STATE)
 	@echo "EXECUTION_RUNTIME_IMAGE=luban-aiops/execution-runtime:$(IMAGE_TAG)" >> $(IMAGE_STATE)
+	@echo "POLICY_CENTER_IMAGE=luban-aiops/policy-center:$(IMAGE_TAG)" >> $(IMAGE_STATE)
 	@echo "WEB_UI_IMAGE=luban-aiops/web-ui:$(IMAGE_TAG)" >> $(IMAGE_STATE)
 	@echo "Built images with IMAGE_TAG=$(IMAGE_TAG); wrote $(IMAGE_STATE)"
 	@if [ "$(AUTO_LOAD_KIND)" = "true" ]; then \
@@ -130,7 +131,8 @@ build: base-images ## Build all images (coordinated tag) and write .images.env f
 			"luban-aiops/audit-service:$(IMAGE_TAG)" \
 			"luban-aiops/skills-hub:$(IMAGE_TAG)" \
 			"luban-aiops/incident-service:$(IMAGE_TAG)" \
-			"luban-aiops/execution-runtime:$(IMAGE_TAG)"; \
+			"luban-aiops/execution-runtime:$(IMAGE_TAG)" \
+			"luban-aiops/policy-center:$(IMAGE_TAG)"; \
 	fi
 
 .PHONY: push
@@ -146,6 +148,7 @@ PASSWORD_POLICY_CANONICAL := shared/shared-contracts/policies/password-policy.ya
 POLICY_TARGETS := \
 	products/tool-gateway/src/tool_gateway/policies/policy-default.yaml \
 	products/platform-gateway/src/platform_gateway/policies/policy-default.yaml \
+	products/policy-center/src/policy_center/policies/policy-default.yaml \
 	shared/platform-ops/gitops/dev-k8s/base/shared/policy.yaml
 PASSWORD_POLICY_TARGETS := \
 	products/tool-gateway/src/tool_gateway/policies/password-policy.yaml
@@ -164,9 +167,10 @@ validate-policy: ## Validate canonical policy bundle against JSON schema
 	@cd products/tool-gateway && uv run python ../../shared/shared-contracts/scripts/validate_policy.py
 
 .PHONY: validate-policy-scenarios
-validate-policy-scenarios: ## Evaluate scenario expectations against the canonical bundle (both engines)
+validate-policy-scenarios: ## Evaluate scenario expectations against the canonical bundle (three engines)
 	@cd products/platform-gateway && uv run python ../../shared/shared-contracts/scripts/validate_policy_scenarios.py --engine api
 	@cd products/tool-gateway && uv run python ../../shared/shared-contracts/scripts/validate_policy_scenarios.py --engine tools
+	@cd products/policy-center && uv run python ../../shared/shared-contracts/scripts/validate_policy_scenarios.py --engine policy_center
 
 .PHONY: policy-diff
 policy-diff: ## Per-(role, action) outcome report: canonical vs CANDIDATE=<path> bundle
