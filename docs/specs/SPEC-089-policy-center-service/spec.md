@@ -704,3 +704,9 @@ into the requirements, and each keeps the approved intent intact.
   (TTL 1 h), decide with the machine token rejected 401 ("verified human
   identity required"), unknown id 404. Push + annotated tag remain the
   final gate; the S5 live-acceptance network dependency stays open.
+- 2027-01-01: **Pushed — all SPEC-089 gates closed.** The final commit set
+  (incl. the live-deploy fixes, `b768bb8b`) passed a second operator-approved
+  L3 deep security review with no findings; `main` (`41b2ce56..b768bb8b`)
+  and the annotated tag `v0.71.0` pushed to origin. The S5 live-acceptance
+  network dependency (luban-ci-mcp must share a cluster network with the
+  platform) remains the only open item.
