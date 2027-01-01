@@ -11,6 +11,20 @@ portal is enforced by `make validate-version`.
 Versions prior to 0.1.0 were not numbered; Release 0 foundation work and
 Release 1 entries are grouped retrospectively under 0.1.0.
 
+## Unreleased
+
+### Added
+
+- **SPEC-089 S5 joint live-acceptance drive** —
+  `shared/platform-ops/e2e/policy-center-s5-acceptance.sh`: closes the
+  recorded R-5 network dependency by the operator-ratified co-deployment
+  path (ephemeral `luban-ci-mcp` S5 acceptance instance beside policy-center
+  in `dev-luban-aiops`; no policy widening). Drives read-allow, approval
+  pending/dedupe, human approve/deny (genuine OIDC JWT), grant provenance,
+  fail-closed outage, and TTL expiry against the deployed service, then
+  tears the instance and its scoped RBAC down and restores any churned
+  config. All legs green 2027-01-01 (evidence in the SPEC-089 changelog).
+
 ## 0.71.0 — 2027-01-01
 
 SPEC-089 policy-center — the standalone tenth product: a central policy

@@ -12,8 +12,9 @@
 - delivered: 2027-01-01 as **v0.71.0** — all acceptance criteria met, root
   `make verify` green (evidence in the Changelog and `tasks.md`); the
   pre-release code & doc review closed ship-as-is with three Minor
-  remediations. The S5 live-acceptance network dependency (R-5) stays
-  recorded and open until the operator ratifies the network path.
+  remediations. The S5 live-acceptance network dependency (R-5) was closed
+  the same day by the operator-ratified co-deployment path — joint live
+  acceptance green (evidence in the Changelog).
 - revised: 2026-12-29 — cross-repo review against the `luban-ci-mcp` S5 client
   resolved findings F-1…F-5 (hosting, bundle rules, caller auth, `agent_role`
   semantics, impact surfaces). 2026-12-30 — the operator named the product
@@ -269,18 +270,23 @@ Acceptance criteria:
   audit-logged with the caller identity
 - the decide route does **not** accept the machine token — it requires the
   human platform identity (R-2 audience split)
-- **recorded dependency, not resolved here:** `luban-ci-mcp` deploys today in
-  the orbstack cluster (`snd-luban-ci-mcp`/`prd-luban-ci-mcp`, ArgoCD GitOps)
-  while the platform runs in the dev-k8s kind cluster; "same cluster network"
-  must be made true (co-deployment into dev-k8s, or an operator-ratified
-  cluster-network path) before S5 live acceptance can run
+- **recorded dependency — RESOLVED 2027-01-01 (operator-ratified
+  co-deployment):** `luban-ci-mcp` deploys today in the orbstack cluster
+  (`snd-luban-ci-mcp`/`prd-luban-ci-mcp`, ArgoCD GitOps) while the platform
+  runs in the dev-k8s kind cluster; "same cluster network" was made true by
+  the operator-ratified path: an ephemeral dev acceptance instance of the S5
+  client co-deployed into `dev-luban-aiops` beside policy-center (the existing
+  same-namespace NetworkPolicy admits it; no policy widening, no snd/prd or
+  GitOps change). Joint live acceptance ran green against the deployed
+  v0.71.0 service — evidence in the Changelog; drive script
+  `shared/platform-ops/e2e/policy-center-s5-acceptance.sh`
 - **roles claim mapping — RESOLVED client-side 2027-01-01:** the client read
   roles from the `luban_roles` access-token claim while the platform
   identity-broker emits `roles`; the owner shipped an additive fallback
   (`luban_roles` → `roles`, verified in the client working tree), so the R-4
-  vocabulary reaches the decision request without an IdP rename. The
-  cross-cluster network dependency above is now the **only** remaining joint
-  live-acceptance gate
+  vocabulary reaches the decision request without an IdP rename. With the
+  network dependency resolved above (2027-01-01), no joint live-acceptance
+  gate remains open
 
 ### R-6: Governance posture, engine strategy, and compatibility
 
@@ -710,3 +716,58 @@ into the requirements, and each keeps the approved intent intact.
   and the annotated tag `v0.71.0` pushed to origin. The S5 live-acceptance
   network dependency (luban-ci-mcp must share a cluster network with the
   platform) remains the only open item.
+- 2027-01-01: **S5 joint live acceptance green — the last open item closed.**
+  The operator ratified the **co-deployment path**: an ephemeral dev
+  acceptance instance of the `luban-ci-mcp` S5 client ran in
+  `dev-luban-aiops` beside the deployed v0.71.0 policy-center, admitted by
+  the existing same-namespace NetworkPolicy — no policy widening, no
+  snd/prd or GitOps change, no client-repo commit. Drive script:
+  `shared/platform-ops/e2e/policy-center-s5-acceptance.sh` (creates the
+  instance, drives the legs, tears everything down incl. its RBAC; restores
+  any temporarily-churned platform config).
+  **Provenance disclosure:** the client image
+  (`luban-aiops/luban-ci-mcp:s5-acceptance-ab7bcd5-wt`) was built from the
+  client repo **working tree** at HEAD `ab7bcd5` — the S5 client ships
+  contract-first ahead of its own release train, so the acceptance exercised
+  the owner's uncommitted S5 code; the deployed snd instance (0.2.0) was not
+  touched. The acceptance instance ran with a dedicated ServiceAccount and a
+  resourceName-scoped `get configmaps/luban-config` Role in `luban-ci`
+  (narrower than the client's own snd ClusterRole; the mock operation backend
+  never writes to the cluster), machine token from
+  `policy-center-runtime-secrets`, `OPERATION_BACKEND=mock` (the Argo
+  backend is S2-verified and out of this gate's scope), and
+  `LUBAN_CI_MCP_CLUSTER_REGISTRY_KEY=cluster_map` (the deployed
+  `luban-config` stores the registry under that key, not the client's
+  default `cluster_registry`).
+  **Human decide identity minted the genuine way:** Keycloak ROPC for the
+  dev-only `luban-approver` test user → identity-broker `/api/v1/auth/refresh`
+  → platform JWT with `authentication_source=oidc`, `roles=[approver]`, no
+  `act` (the dev mint is development-source and correctly rejected by
+  decide). Tokens travelled via stdin, never argv.
+  **Legs (all green, log `.s5-acceptance-drive6.log`):** read-allow
+  (`luban://whoami`, policy allow audited with `provider: policy-center`,
+  `matched_rule: allow-luban-ci-read`); approval-pending
+  (`register_location` → `apr-2f28f0b0…` pending, nothing submitted);
+  approval-dedupe (repeat call → same `approval_id`); human-approve (200,
+  `approver: luban-approver`); grant-submits (re-call accepted,
+  `mock-000001` submitted; terminal audit event carries *"executed after
+  approval apr-2f28f0b0… granted by luban-approver"* — M2/M3 provenance end
+  to end); grant-recall-still-granted (further re-calls stay accepted with
+  no new approval — the mock backend mints a fresh operation per submit;
+  operation-level dedupe is the Argo backend's S2 scope); human-deny (200,
+  denied); deny-submits-nothing (re-call denied, nothing submitted);
+  outage-fail-closed (policy-center scaled to 0 → call denied with
+  *"policy-center unavailable … denying (fail-closed)"*, audited, then
+  restored); expiry-denies (TTL temporarily 30 s → pending approval expired
+  and the re-call denied; TTL restored to 3600 and rollout verified).
+  Post-run state verified: policy-center 1/1, TTL 3600, acceptance instance
+  + SA + Role/RoleBinding deleted.
+  **Drive iterations disclosed (environment/config seams, not service
+  defects):** the in-pod driver needed the mcp 2.x SDK API (the runtime
+  image ships `httpx2`, not dev-only `httpx`); per-run idempotency keys were
+  required because approval records are durable across runs; the first
+  grant attempt hit `rbac_denied` on `luban-config` (default SA — fixed with
+  the scoped Role above, incidentally demonstrating the RBAC-source-of-truth
+  invariant live), then `cluster_unreachable` (registry-key mismatch — fixed
+  by the env override above). No policy-center code or configuration changed
+  for the acceptance beyond the temporary, restored TTL churn.
