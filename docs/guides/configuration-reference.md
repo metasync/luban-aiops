@@ -28,6 +28,7 @@ activate them. A feature is **active** when all required variables are set to no
 | **Email secret delivery (SPEC-062)** | Secrets + mutating/HITL/signed execution enabled; `GATEWAY_EMAIL_HOST`, sender, TLS, optional SMTP Secret; paired gateway/agent recipient allowlists; `secrets:deliver` + `tools:mutate` | tool-gateway, agent-service, platform-gateway, policy bundle | SMTP unconfigured; inert |
 | **Output redaction** | `GATEWAY_REDACTION_ENABLED` | tool-gateway | enabled (`true`) |
 | **Policy enforcement** | `GATEWAY_POLICY_PATH`, `PLATFORM_GATEWAY_POLICY_PATH` | tool-gateway, platform-gateway | `/etc/luban/policy/policy.yaml` |
+| **Policy delegation for first-party MCP servers (SPEC-089)** | `POLICY_CENTER_ENABLED=true`, `POLICY_CENTER_MACHINE_TOKEN` (↔ the consumer's bearer token), `POLICY_CENTER_STORE_BACKEND=postgres` + `POLICY_CENTER_DB_URL`; the decide route additionally needs `POLICY_CENTER_IDENTITY_ISSUER_URL` + `POLICY_CENTER_IDENTITY_JWKS_URL` | policy-center | disabled in base (`false`); dev-k8s opts in via the `policy-center-dev` profile; token + DSN via `sync-policy-center-secrets.sh` |
 | **OpenTelemetry push** | `OTEL_ENABLED=true`, `OTEL_EXPORTER_OTLP_ENDPOINT`, auth `OTEL_EXPORTER_OTLP_HEADERS` | all services | enabled (OpenObserve; header via `sync-otel-secrets.sh`) |
 | **Observability dashboards (SPEC-065)** | *(no activation switch — config-as-code)*; rendering requires the **OpenTelemetry push** row above (`OTEL_ENABLED=true`) so the mirrored domain metrics reach OpenObserve; the token panel additionally needs traffic on the always-on `agent_llm_tokens_total`. Dashboard JSON lives under `shared/platform-ops/dashboards/`, validated by `make validate-dashboards` and applied by `apply-dashboards.sh` | all services (mirrored via the OTel push); dashboards are a platform-ops artifact | applied by `apply-dashboards.sh` (an operator step, not on deploy); panels empty when `OTEL_ENABLED=false` |
 | **LLM runtime** | `AGENTSCOPE_PROVIDER`, `AGENTSCOPE_MODEL_NAME`, `AGENTSCOPE_API_KEY` | agent-service | via runtime profile |
@@ -966,6 +967,34 @@ Config fragment: `shared/platform-ops/gitops/dev-k8s/base/incident-service/runti
 | `INCIDENT_AUDIT_CLIENT_ID` | Audit ingest client id | `incident-service` | runtime-config |
 | `INCIDENT_AUDIT_CLIENT_SECRET` | Audit ingest credential | *(none)* | **runtime-secrets** |
 
+### policy-center
+
+Source: `products/policy-center/src/policy_center/core/config.py`
+Config fragment: `shared/platform-ops/gitops/dev-k8s/base/policy-center/runtime-config.env`
+
+| Variable | Purpose | Default | Source |
+|---|---|---|---|
+| `POLICY_CENTER_ENABLED` | Register the decision/approval routes (off ⇒ consumers deny, never an allow) | `false` | runtime-config; `policy-center-dev` profile sets `true` |
+| `POLICY_CENTER_POLICY_PATH` | Canonical bundle path (mounted `platform-policy`, shared with the gateways); unset ⇒ packaged default; invalid ⇒ 503 | `/etc/luban/policy/policy.yaml` (dev-k8s) | runtime-config |
+| `POLICY_CENTER_MACHINE_TOKEN` | Static machine bearer token (evaluate + approvals create/look-up); required when enabled — startup fails closed without it | *(none)* | **runtime-secrets** (`sync-policy-center-secrets.sh`) |
+| `POLICY_CENTER_STORE_BACKEND` | Approval store: `memory` (tests) or `postgres` (durable queue); Postgres failure is fail-closed 503, never a memory fallback | `memory` | code default; `policy-center-dev` profile sets `postgres` |
+| `POLICY_CENTER_DB_URL` | Approval-queue DSN (dedicated `policy_center` database/user); required when the backend is `postgres` | *(none)* | **runtime-secrets** (`sync-policy-center-secrets.sh`) |
+| `POLICY_CENTER_APPROVAL_TTL_SECONDS` | Service-side approval TTL authority (OQ-4); the client sends no TTL | `3600` | runtime-config |
+| `POLICY_CENTER_IDENTITY_ISSUER_URL` | Expected human-JWT issuer for decide — must equal the broker's `IDENTITY_TOKEN_ISSUER` (dev: `luban-identity-broker`); unset ⇒ decide fails closed 401 | *(none)* | runtime-config |
+| `POLICY_CENTER_IDENTITY_AUDIENCE` | Expected human-JWT audience; dev accepts `platform-gateway` because the dev broker signs a single audience (`IDENTITY_TOKEN_AUDIENCE`) | `policy-center` | code default; runtime-config sets `platform-gateway` (dev) |
+| `POLICY_CENTER_IDENTITY_JWKS_URL` | JWKS endpoint for local human-JWT verification; unset ⇒ decide fails closed 401 | *(none)* | runtime-config (`http://identity-service:8000/.well-known/jwks.json`) |
+| `POLICY_CENTER_IDENTITY_JWKS_CACHE_SECONDS` | JWKS key-cache lifetime | `300` | code default |
+| `POLICY_CENTER_HOST` / `POLICY_CENTER_PORT` | Bind address | `0.0.0.0` / `8000` | code default |
+
+Reachability is cluster-network-only: the dev-k8s base ships the
+Deployment/Service plus an Ingress-only NetworkPolicy admitting
+namespace-local callers on port 8000 — no HTTPRoute/Ingress exists for
+policy-center. The dev kind CNI (kindnet) does not enforce NetworkPolicy;
+the object is the declarative admission boundary a policy-capable CNI
+enforces unchanged. The recorded S5 live-acceptance dependency still
+applies: `luban-ci-mcp` (orbstack) must share a cluster network with the
+platform before the client's live acceptance can run (SPEC-089 R-5).
+
 ### Shared (all pods)
 
 Source: `shared/platform-ops/gitops/dev-k8s/base/shared/runtime.env`
@@ -1086,6 +1115,14 @@ Secrets are provisioned as Kubernetes `Secret` objects, never committed to Git.
 | `INCIDENT_AUDIT_CLIENT_SECRET` | Audit ingest credential for the built-in `audit` connector | `sync-audit-secrets.sh` |
 | `OTEL_EXPORTER_OTLP_HEADERS` | OTLP ingest auth (Basic) for the OTel push pipeline | `sync-otel-secrets.sh` |
 
+### `policy-center-runtime-secrets`
+
+| Key | Purpose | How to Provision |
+|---|---|---|
+| `POLICY_CENTER_MACHINE_TOKEN` | Machine bearer token (evaluate + approvals create/look-up); the consumer sends the same value | `sync-policy-center-secrets.sh` |
+| `POLICY_CENTER_DB_URL` | Approval-queue DSN (dedicated `policy_center` database/user, generated role password) | `sync-policy-center-secrets.sh` |
+| `policy-center-db-password` | Raw role password — the idempotent re-run read-back source (custody pattern); inert as an env var | `sync-policy-center-secrets.sh` |
+
 ## Runtime Profiles
 
 The agent-service supports pluggable LLM backends through Kustomize profile overlays.
@@ -1102,7 +1139,7 @@ Switch profiles with:
 shared/platform-ops/gitops/select-runtime-profile.sh <profile-name>
 ```
 
-Five non-LLM postures ride alongside the active profile permanently in dev-k8s:
+Six non-LLM postures ride alongside the active profile permanently in dev-k8s:
 `mutating-dev` (SPEC-022 R-3, pod-delete RBAC + `GATEWAY_MUTATING_TOOLS_ENABLED=true`),
 `browser-dev` (SPEC-049 R-7, `GATEWAY_BROWSER_ENABLED=true` + the
 chromium-headless-shell sidecar on tool-gateway; SPEC-061 retired the static
@@ -1116,7 +1153,11 @@ exposes `ansible.launch_job_template` at `risk_level=write` — machinery proof
 only, never a production posture), and
 `servicenow-dev` (SPEC-067 R-6, `GATEWAY_SERVICENOW_ENABLED=true` + the
 in-cluster mock Table-API/OAuth responder with its Ingress-only NetworkPolicy +
-the gateway's ServiceNow credential-set mount). None is switchable; each merges
+the gateway's ServiceNow credential-set mount), and
+`policy-center-dev` (SPEC-089 R-5, `POLICY_CENTER_ENABLED=true` +
+`POLICY_CENTER_STORE_BACKEND=postgres`; env-only — the Deployment/Service/
+Ingress-only NetworkPolicy live in the base, and the machine token + queue
+DSN arrive via `sync-policy-center-secrets.sh`). None is switchable; each merges
 its env into `platform-runtime-config`, and the base stays deny-by-default. The
 two ingestion profiles point at mocks so the overlay validates end to end with no
 licensed target and no live external call (OQ-5); repointing either at a real

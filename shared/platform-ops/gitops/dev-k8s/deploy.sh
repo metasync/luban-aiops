@@ -61,6 +61,13 @@ NAMESPACE=${NAMESPACE:-dev-luban-aiops}
 # (SPEC-016). Idempotent; no secrets involved.
 "$SCRIPT_DIR/../sync-sessions-db.sh" "$NAMESPACE"
 
+# Provision the policy-center machine token + durable approval queue
+# (SPEC-089 R-5) unless skipped. Set SKIP_POLICY_CENTER_SECRETS=true when
+# secrets are injected externally (e.g. CI). Without the token/DSN an enabled
+# policy-center fails startup validation (fail-closed); the base overlay
+# keeps POLICY_CENTER_ENABLED=false, so an unprovisioned service stays inert.
+"$SCRIPT_DIR/../sync-policy-center-secrets.sh" "$NAMESPACE"
+
 # Provision OTel ingest credentials for the OpenObserve backend (SPEC-005
 # completion) unless skipped. Requires OO_ROOT_USER_EMAIL/OO_ROOT_USER_PASSWORD
 # exported; otherwise it skips and push fails open. SKIP_OTEL_SECRETS=true for CI.

@@ -61,6 +61,26 @@ harness (`shared/shared-contracts/policies/policy-scenarios.yaml`,
 | `POLICY_CENTER_IDENTITY_JWKS_CACHE_SECONDS` | `300` | JWKS key-cache lifetime |
 | `POLICY_CENTER_HOST` / `POLICY_CENTER_PORT` | `0.0.0.0` / `8000` | Bind address |
 
+## Deployment (dev-k8s)
+
+The dev-k8s base overlay ships the Deployment/Service plus an Ingress-only
+NetworkPolicy admitting namespace-local callers — **cluster-network-only, no
+HTTPRoute/Ingress**. `POLICY_CENTER_ENABLED=false` in the base
+(`runtime-config.env`); the env-only `policy-center-dev` runtime-profile
+flips it on for dev-k8s together with `POLICY_CENTER_STORE_BACKEND=postgres`.
+The pod mounts the shared `platform-policy` ConfigMap, so a bundle rollout
+(SPEC-048) reaches this engine exactly like the gateways.
+
+`shared/platform-ops/gitops/sync-policy-center-secrets.sh` (wired into
+`deploy.sh`) provisions the `policy-center-runtime-secrets` Secret — the
+machine token and the approval-queue DSN on a dedicated `policy_center`
+database/user whose password is generated at deploy time (custody pattern,
+reused on re-runs, never committed). Until it runs, an enabled service fails
+startup validation — fail-closed, never an unauthenticated decision. The
+decide audience needs no secret: human identity-broker JWTs are verified via
+JWKS (dev accepts the broker's single `platform-gateway` audience; the code
+default stays `policy-center`).
+
 ## Development
 
 ```sh

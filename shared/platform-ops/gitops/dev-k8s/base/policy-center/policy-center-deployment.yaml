@@ -1,0 +1,68 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: policy-center
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: policy-center
+  template:
+    metadata:
+      labels:
+        app: policy-center
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: /metrics
+        prometheus.io/port: "8000"
+    spec:
+      # Service-link env vars (POLICY_CENTER_PORT=tcp://…) collide with the
+      # service's own bind-port knob; service discovery uses DNS names instead.
+      enableServiceLinks: false
+      containers:
+        - name: policy-center
+          image: luban-aiops/policy-center:dev-local
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+            seccompProfile:
+              type: RuntimeDefault
+          envFrom:
+            - configMapRef:
+                name: platform-runtime-config
+            - secretRef:
+                name: policy-center-runtime-secrets
+                optional: true
+          ports:
+            - containerPort: 8000
+          # Shared canonical bundle (SPEC-048): policy-center reads the same
+          # mounted policy.yaml the gateways read, so a bundle rollout reaches
+          # all three engines at once (POLICY_CENTER_POLICY_PATH).
+          volumeMounts:
+            - name: platform-policy
+              mountPath: /etc/luban/policy
+              readOnly: true
+          # Probes need headroom beyond the 1s default: while the dev host is
+          # under load (e.g. after VM sleep/wake) healthy responses were taking
+          # 2-4s, which triggered needless liveness kills and crash loops.
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 4
+      volumes:
+        - name: platform-policy
+          configMap:
+            name: platform-policy

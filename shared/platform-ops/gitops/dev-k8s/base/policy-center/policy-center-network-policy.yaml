@@ -1,0 +1,32 @@
+# SPEC-089 R-5: policy-center is cluster-network-only — no HTTPRoute/Ingress
+# is shipped for it anywhere in this repo. This Ingress-only policy admits
+# namespace-local callers on the Service port (the co-deployed first-party
+# consumer, luban-ci-mcp, once the recorded cross-cluster dependency is
+# resolved); cross-namespace callers need an explicit operator amendment.
+#
+# Egress is deliberately unrestricted, matching every other repo
+# NetworkPolicy except the delegated-dev least-privilege posture: the pod
+# needs DNS, the dev-k8s Postgres (5432), and the identity-broker JWKS
+# endpoint (8000), and an Egress policy here would silently starve them on
+# a policy-enforcing CNI.
+#
+# Enforcement note: the dev kind cluster's default CNI (kindnet) does not
+# enforce NetworkPolicy; this object is the declarative admission boundary
+# that a policy-capable CNI enforces unchanged (same posture as the
+# servicenow-mock Ingress-only policy).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: policy-center-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app: policy-center
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector: {}
+      ports:
+        - protocol: TCP
+          port: 8000

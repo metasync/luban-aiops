@@ -34,6 +34,7 @@ EXECUTION_RUNTIME_IMAGE="${EXECUTION_RUNTIME_IMAGE:-}"
 IDENTITY_SERVICE_IMAGE="${IDENTITY_SERVICE_IMAGE:-}"
 INCIDENT_SERVICE_IMAGE="${INCIDENT_SERVICE_IMAGE:-}"
 PLATFORM_GATEWAY_IMAGE="${PLATFORM_GATEWAY_IMAGE:-}"
+POLICY_CENTER_IMAGE="${POLICY_CENTER_IMAGE:-}"
 SKILLS_HUB_IMAGE="${SKILLS_HUB_IMAGE:-}"
 TOOL_GATEWAY_IMAGE="${TOOL_GATEWAY_IMAGE:-}"
 WEB_UI_IMAGE="${WEB_UI_IMAGE:-}"
@@ -49,6 +50,7 @@ EXECUTION_RUNTIME_IMAGE="${EXECUTION_RUNTIME_IMAGE:-luban-aiops/execution-runtim
 IDENTITY_SERVICE_IMAGE="${IDENTITY_SERVICE_IMAGE:-luban-aiops/identity-service:$IMAGE_TAG}"
 INCIDENT_SERVICE_IMAGE="${INCIDENT_SERVICE_IMAGE:-luban-aiops/incident-service:$IMAGE_TAG}"
 PLATFORM_GATEWAY_IMAGE="${PLATFORM_GATEWAY_IMAGE:-luban-aiops/platform-gateway:$IMAGE_TAG}"
+POLICY_CENTER_IMAGE="${POLICY_CENTER_IMAGE:-luban-aiops/policy-center:$IMAGE_TAG}"
 SKILLS_HUB_IMAGE="${SKILLS_HUB_IMAGE:-luban-aiops/skills-hub:$IMAGE_TAG}"
 TOOL_GATEWAY_IMAGE="${TOOL_GATEWAY_IMAGE:-luban-aiops/tool-gateway:$IMAGE_TAG}"
 WEB_UI_IMAGE="${WEB_UI_IMAGE:-luban-aiops/web-ui:$IMAGE_TAG}"
@@ -70,7 +72,7 @@ if printf '%s\n' "$APPLY_OUTPUT" \
   echo "Env/policy ConfigMap changed; restarting app deployments to pick up new values..."
   for deployment in web-ui platform-gateway tool-gateway agent-service \
     execution-runtime identity-service audit-service skills-hub \
-    incident-service; do
+    incident-service policy-center; do
     kubectl -n "$NAMESPACE" rollout restart "deployment/$deployment"
   done
 fi
@@ -93,6 +95,8 @@ kubectl -n "$NAMESPACE" set image deployment/skills-hub \
   "skills-hub=$SKILLS_HUB_IMAGE"
 kubectl -n "$NAMESPACE" set image deployment/incident-service \
   "incident-service=$INCIDENT_SERVICE_IMAGE"
+kubectl -n "$NAMESPACE" set image deployment/policy-center \
+  "policy-center=$POLICY_CENTER_IMAGE"
 
 kubectl -n "$NAMESPACE" rollout status deployment/web-ui --timeout=120s
 kubectl -n "$NAMESPACE" rollout status deployment/platform-gateway --timeout=120s
@@ -103,6 +107,16 @@ kubectl -n "$NAMESPACE" rollout status deployment/identity-service --timeout=120
 kubectl -n "$NAMESPACE" rollout status deployment/audit-service --timeout=120s
 kubectl -n "$NAMESPACE" rollout status deployment/skills-hub --timeout=120s
 kubectl -n "$NAMESPACE" rollout status deployment/incident-service --timeout=120s
+# policy-center (SPEC-089 R-5) fails startup validation until its machine
+# token + DSN secret exists (fail-closed), and deploy.sh provisions that
+# secret AFTER the overlay applies. Wait for the rollout only when the
+# secret is already present; sync-policy-center-secrets.sh owns the
+# authoritative wait on the provisioning path.
+if kubectl -n "$NAMESPACE" get secret policy-center-runtime-secrets >/dev/null 2>&1; then
+  kubectl -n "$NAMESPACE" rollout status deployment/policy-center --timeout=120s
+else
+  echo "policy-center-runtime-secrets not provisioned yet; sync-policy-center-secrets.sh will roll out policy-center."
+fi
 
 # The thin mock Ansible MCP server (SPEC-069 R-6) reuses the tool-gateway
 # image but is not one of the nine platform services, so retag it to the

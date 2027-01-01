@@ -141,3 +141,26 @@ unwritten so neither side runs open. CI makes no live external call (OQ-5):
 the mock is what the overlay validates against, and the real-instance check
 is a gated operator step. Like the other postures, it is wired into `dev-k8s`
 permanently and is never selected as the sole runtime profile.
+
+## Policy delegation dev posture
+
+`policy-center-dev` is **not** an LLM provider profile: it is the committed
+policy-delegation posture for dev environments (SPEC-089 R-5). It is
+env-only (the `secrets-dev` precedent) — just `policy-center.env` providing
+`POLICY_CENTER_ENABLED=true` and `POLICY_CENTER_STORE_BACKEND=postgres`,
+which the `dev-k8s` overlay merges into the `platform-runtime-config`
+ConfigMap. The tenth product's Deployment, Service, and Ingress-only
+NetworkPolicy live in the dev-k8s base (cluster-network-only; no HTTPRoute),
+default-off: the base keeps `POLICY_CENTER_ENABLED=false`, so any overlay
+without the profile stays inert — a consumer's call fails and it denies,
+never an allow. The machine token (`POLICY_CENTER_MACHINE_TOKEN`) and the
+durable approval-queue DSN (`POLICY_CENTER_DB_URL`, dedicated
+`policy_center` database/user with a deploy-generated password) are synced
+out of band via `sync-policy-center-secrets.sh` into
+`policy-center-runtime-secrets`; until that runs, an enabled policy-center
+fails startup validation (fail-closed), and `deploy-overlay.sh` skips its
+rollout wait for exactly that reason. `SKIP_POLICY_CENTER_SECRETS=true`
+leaves the secret unwritten for externally injected CI secrets. Like the
+other postures, it is wired into `dev-k8s` permanently
+(`select-runtime-profile.sh` preserves it when switching LLM profiles) and
+is never selected as the sole runtime profile.

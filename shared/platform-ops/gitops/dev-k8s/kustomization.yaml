@@ -16,6 +16,7 @@ configMapGenerator:
       - ../runtime-profiles/browser-dev/browser.env
       - ../runtime-profiles/ansible-dev/ansible.env
       - ../runtime-profiles/servicenow-dev/servicenow.env
+      - ../runtime-profiles/policy-center-dev/policy-center.env
       - ../runtime-profiles/secrets-dev/secrets.env
       - ../runtime-profiles/model-router-dev/model-router.env
 patches:

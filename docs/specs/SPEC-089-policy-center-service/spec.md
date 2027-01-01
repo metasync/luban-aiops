@@ -557,3 +557,32 @@ into the requirements, and each keeps the approved intent intact.
   tool-gateway 1127 suites green with no gateway file touched. R-5 ops
   (Secret/DB provisioning, overlay, NetworkPolicy) and the delivery gate
   remain.
+- 2027-01-01: Stage 4 landed — the R-5 ops surfaces: the dev-k8s base overlay
+  gains `base/policy-center/` (Deployment mounting the shared
+  `platform-policy` bundle, Service, Ingress-only NetworkPolicy admitting
+  namespace-local callers — no HTTPRoute anywhere; `runtime-config.env`
+  keeps `POLICY_CENTER_ENABLED=false`, OQ-5), `infra/create-policy-center-db.sql`
+  for fresh clusters, and the env-only `policy-center-dev` runtime-profile
+  (the `secrets-dev` precedent) flipping the knob + `postgres` backend for
+  dev-k8s, wired permanently into the overlay and preserved by
+  `select-runtime-profile.sh`. `sync-policy-center-secrets.sh` (in
+  `deploy.sh`'s chain, `SKIP_POLICY_CENTER_SECRETS` for CI) provisions the
+  `policy-center-runtime-secrets` Secret — machine token plus the
+  approval-queue DSN on a dedicated `policy_center` database/user whose
+  password is generated at deploy time, reused on re-runs, streamed to psql
+  via a 0600 stdin file (never argv/committed; `kubectl exec` does not
+  propagate client env, so the custody script's `\getenv` prefix is not
+  reusable). `deploy-overlay.sh` gained the coordinated `POLICY_CENTER_IMAGE`
+  participation and a Secret-guarded rollout wait: an enabled policy-center
+  fails startup validation until provisioning (fail-closed), and the overlay
+  applies before the sync scripts run, so the sync script owns the
+  authoritative wait. Dev decide-audience configuration note (no requirement
+  change): the dev broker signs human tokens with issuer
+  `luban-identity-broker` and the single audience `platform-gateway`, so the
+  dev `runtime-config.env` accepts that audience; the code default stays
+  `policy-center`. Green: `make overlays` (all seven overlays render;
+  dev-k8s shows the knob `true` via the profile, the base-layering
+  delegated-dev overlay stays `false`), configuration-reference rows
+  (activation matrix, per-service table, Secret contract, profile list) and
+  the product README deployment section. R-6 diff guards and the delivery
+  gate remain.

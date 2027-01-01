@@ -15,6 +15,7 @@ configMapGenerator:
       - skills-hub/runtime-config.env
       - incident-service/runtime-config.env
       - execution-runtime/runtime-config.env
+      - policy-center/runtime-config.env
   - name: platform-policy
     files:
       - shared/policy.yaml
@@ -38,6 +39,11 @@ configMapGenerator:
       - infra/create-incidents-db.sql
       - infra/create-sessions-db.sql
       - infra/create-custody-db.sql
+      # create-policy-center-db.sql only creates the EMPTY `policy_center`
+      # database. The dedicated role, its generated password, and ownership
+      # are applied by sync-policy-center-secrets.sh at deploy time — never
+      # committed (the custody pattern above; SPEC-089 R-5).
+      - infra/create-policy-center-db.sql
 resources:
   - shared/namespace.yaml
   - infra/redis-deployment.yaml
@@ -65,3 +71,8 @@ resources:
   - incident-service/incident-service-service.yaml
   - execution-runtime/execution-runtime-deployment.yaml
   - execution-runtime/execution-runtime-service.yaml
+  # SPEC-089: tenth product, cluster-network-only (Service + Ingress-only
+  # NetworkPolicy; no HTTPRoute). Default-off via runtime-config.env.
+  - policy-center/policy-center-deployment.yaml
+  - policy-center/policy-center-service.yaml
+  - policy-center/policy-center-network-policy.yaml
