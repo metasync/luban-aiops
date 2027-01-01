@@ -1,6 +1,6 @@
 # Spike: Policy-Center Approval UX — the Portal Inbox for SPEC-089 Approvals (SPEC-090 candidate)
 
-Status: spike complete — OQ-1…OQ-6 ratified by the operator 2027-01-01 (all recommendations accepted); promotion to a spec draft is the next separate gate
+Status: promoted — drafted as [SPEC-090](../specs/SPEC-090-policy-approvals-inbox/spec.md) 2027-01-02; OQ-1…OQ-6 ratified by the operator 2027-01-01 (all recommendations accepted). This memo is now the historical spike record; the spec is the living document.
 Date: 2027-01-01
 Roadmap home: SPEC-089 deferred items — "portal approval UX" (the tenth product's operator story)
 Verified against: HEAD `03750373`, policy-center as delivered v0.71.0 (SPEC-089 closed, S5 joint live acceptance green)
@@ -205,3 +205,8 @@ change to the `luban-ci-mcp` client repo.
 - 2027-01-01 — operator ratified all six recommendations (OQ-1…OQ-6);
   the recommended shape in §4 is the ratified candidate. Spec drafting,
   approval, and implementation remain separate gates.
+- 2027-01-02 — promoted to [SPEC-090](../specs/SPEC-090-policy-approvals-inbox/spec.md)
+  (`draft`); the ratified resolutions are recorded in the spec's Open
+  Questions, with OQ-7 (target version, recommended v0.72.0) the only
+  question blocking approval. Approval and implementation remain separate
+  gates.
