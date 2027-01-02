@@ -28,7 +28,9 @@ waves and validation outcomes rather than published product releases.
     delivered SPEC-089 wire contract or the S5 client. An 11-test RTL UI
     pass caught + fixed a latent antd v6 `Space` deprecation; root
     `make verify` exit 0 (policy-center 134, platform-gateway 573, portal
-    639). Deployment + live walkthrough remain a separate gate.
+    639). Deployed to dev-k8s (`0.72.0-dev-k8s-69efa950`); live browser
+    walkthrough passed 2027-01-02 (approver inbox + approve/deny + history
+    attribution + operator nav denial, audit correlated by request id).
 - `2027-01-01-spec-089-policy-center.md`
   - minor (v0.71.0) — SPEC-089 policy-center: the standalone tenth product,
     a central PDP + approval hub for first-party MCP servers (first

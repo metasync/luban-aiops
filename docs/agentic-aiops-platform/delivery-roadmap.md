@@ -738,7 +738,12 @@ one additive `feat(spec-090)` commit (`f9555a3c`); a pre-commit 11-test RTL
 UI pass caught + fixed a latent antd v6 `Space` deprecation. policy-center
 134, platform-gateway 573, portal 639; root `make verify` exit 0; pushed
 after a clean L3 deep review and released as v0.72.0 (31-surface lockstep).
-Deployment to dev-k8s + the live browser walkthrough remain a separate gate.
+Deployed to dev-k8s at the coordinated tag `0.72.0-dev-k8s-69efa950`
+(`make deploy` exit 0; the `PLATFORM_GATEWAY_POLICY_CENTER_URL` knob live);
+the live browser walkthrough passed 2027-01-02 — approver inbox render with
+live TTL countdown, approve + deny with history attribution, and the
+operator role correctly denied the nav — with gateway ↔ policy-center audit
+events correlated by request id.
 
 The theme's central scoping finding (recorded in the
 [machine-consumer credential memo](../workspace/machine-consumer-credential-model-spike.md)):

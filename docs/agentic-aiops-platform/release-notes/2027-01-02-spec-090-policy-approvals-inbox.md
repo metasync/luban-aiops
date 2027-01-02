@@ -97,6 +97,10 @@ Non-Goals held: no machine-identity plane, no Plane-1 MCP-ingestion wiring or
 session/transcript deep-links on cards, no notification channels (polling
 matches SPEC-031), no `allow_with_conditions` or beyond-`tier_2` governance,
 no snd/prd or GitOps posture change beyond the additive bundle sync and the
-dev-k8s proxy knob. Deployment to dev-k8s and the live browser walkthrough
-remain a separate gate. Evidence and the full task record live in the spec's
+dev-k8s proxy knob. Deployed to dev-k8s at `0.72.0-dev-k8s-69efa950`
+(`make deploy` exit 0); the live browser walkthrough passed 2027-01-02 —
+approver inbox render with live TTL countdown, approve + deny with history
+attribution, operator role denied the nav — with gateway ↔ policy-center
+audit events correlated by request id. Evidence and the full task record
+live in the spec's
 [tasks.md](../../specs/SPEC-090-policy-approvals-inbox/tasks.md).

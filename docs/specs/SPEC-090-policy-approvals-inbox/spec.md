@@ -20,8 +20,8 @@
   dev-k8s knob (R-6). An 11-test RTL UI pass rendered the real view/hook and
   caught + fixed a latent antd v6 `Space` deprecation. policy-center **134**,
   platform-gateway **573**, portal **639**; root `make verify` exit 0.
-  Released as **v0.72.0**; deployment + the live browser walkthrough remain a
-  separate gate.
+  Released as **v0.72.0** and deployed to dev-k8s (`0.72.0-dev-k8s-69efa950`);
+  the live browser walkthrough passed 2027-01-02 (see the Changelog).
 - release slice: R5 control-plane remainder — the operator surface for the
   tenth product; target **v0.72.0**, pinned on approval
 - related ADRs: none required — contract-first; the decision-contract family
@@ -358,5 +358,25 @@ question remains.
   exit 0 (SPEC-063 campaign 797 passed / 2 deselected). `tasks.md` fully
   ticked; spec index, delivery-roadmap, operator + portal guides, CHANGELOG
   0.72.0, and the release note updated. Pushed after a clean L3 deep review;
-  released as **v0.72.0** (31-surface lockstep). Deployment to dev-k8s + the
-  live browser walkthrough remain a separate gate.
+  released as **v0.72.0** (31-surface lockstep, annotated tag pushed).
+- 2027-01-02: **deployed to dev-k8s + live browser walkthrough passed** —
+  `make build` exit 0 (ten images at the coordinated tag
+  `0.72.0-dev-k8s-69efa950`, clean tree at the release commit `69efa950`);
+  `make deploy` exit 0 (all ten deployments rolled, the
+  `PLATFORM_GATEWAY_POLICY_CENTER_URL=http://policy-center:8000` knob live in
+  `platform-runtime-config`, gateway `/health/ready` at 0.72.0 with the
+  additive bundle fingerprint matching policy-center's). Three pending
+  approvals seeded via the machine-token create path (`luban-ci.register_location`,
+  requester `luban-ci-mcp-s5`, target payments/snd/dev-k8s, matched rule
+  `require-approval-luban-ci-mutate`). The browser walkthrough (canonical
+  metasync.cc origin) passed 8/8: approver sign-in at the v0.72.0 chip, the
+  role-gated "Policy approvals" nav with pending badge, three metadata-only
+  cards with a live TTL countdown, one-click approve + deny (the SPEC-031
+  pattern — `reason` stays an optional contract field), history attribution
+  to `luban-approver` newest-first with the totals advancing 26→28, one
+  pending left, and the `operator` role correctly shown no nav entry.
+  Server-side evidence: `policy_approvals_inbox_listed` /
+  `policy_approval_decision_proxied` (gateway) correlated by `request_id`
+  with `policy_center_approvals_listed` / `policy_center_approval_decided`
+  (policy-center), all under the verified human principal. Screenshots in
+  `.qoder/s90-live-step*.png`.
