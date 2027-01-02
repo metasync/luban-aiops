@@ -317,6 +317,49 @@ orphan (its live session or registry entry is gone) answers `410
 confirmation expired` and reconciles the durable record to `expired`
 (SPEC-087) — an outcome, not a disappearance.
 
+### Policy-center approval inbox (SPEC-089/SPEC-090)
+
+Policy-center approvals are a **separate resource** from the HITL
+confirmation inbox above — a different authority (the standalone
+policy-center PDP, SPEC-089), a different card field set, and a different
+policy action. They do not merge into the SPEC-031 inbox; the portal renders
+them in their own **"Policy approvals"** view (Control section).
+
+- **What it lists.** `GET /api/v1/policy-approvals/inbox` (portal Policy
+  approvals view, decider roles only) proxies to policy-center's
+  human-authenticated `GET /approvals`, returning pending approvals
+  (always-complete) plus paginated decided history (`history_limit` /
+  `history_offset`, newest first, with a `history_total`). The list runs
+  policy-center's expiry sweep first, so a past-TTL pending never appears —
+  TTL-as-authority stays the only expiry source.
+- **The proxy forwards your bearer unchanged.** platform-gateway resolves
+  your identity, enforces the policy action, then forwards your own human
+  JWT to policy-center verbatim. policy-center stays the **sole verifier** of
+  decider identity, `decided_by_roles`, self-approval, claim-once, and
+  expiry — the gateway adds no identity of its own and needs no machine
+  credential. The proxy is configured by `PLATFORM_GATEWAY_POLICY_CENTER_URL`;
+  when it is unset both routes fail closed 503 (the same posture as the
+  tool-gateway proxy).
+- **Deciding.** Approve/Deny sends `{decision, reason}` through
+  `POST /api/v1/policy-approvals/{approval_id}/decision`. Cards are
+  **metadata only** — requester, tool, target (project/environment/cluster),
+  reason, matched rule, and a TTL countdown from `expires_at`; no session or
+  transcript deep-link exists or is fabricated.
+- **Race and outage semantics.** A racing decide answers `409
+  already_resolved` with the winner's truthful outcome (status, approver,
+  decided_at); the portal flips your card to that outcome and refreshes
+  rather than offering a doomed retry or a false "expired". A `403` renders
+  policy-center's decider-forbidden reason; a transport failure or upstream
+  `5xx` maps to `502` and renders a distinct outage state — an outage never
+  masquerades as an empty inbox.
+
+Inbox access is the `policy_approvals:list` action and deciding is
+`policy_approvals:decide` (bundle rules `allow-approvers-policy-approvals-list`
+/ `allow-approvers-policy-approvals-decide`), both granted to `approver` and
+`platform-admin` — the same decider roles as the confirmation inbox, but a
+distinct action vocabulary so the live policy matrix and audit trail stay
+legible. Everyone else receives the standard audited policy 403.
+
 ### Signed execution requests and receipts (SPEC-037)
 
 An approval is only meaningful if the executed call is the one the

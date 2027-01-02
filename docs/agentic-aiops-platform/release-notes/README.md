@@ -10,6 +10,25 @@ waves and validation outcomes rather than published product releases.
 
 ## Available Notes
 
+- `2027-01-02-spec-090-policy-approvals-inbox.md`
+  - minor (v0.72.0) — SPEC-090 policy-center approval inbox: the portal
+    operator surface for SPEC-089 approvals. A human-authenticated
+    `GET /approvals` list endpoint + `ApprovalStore` list methods (InMemory
+    and Postgres parity, no migration) serve the new versioned
+    `approval-inbox` envelope; two platform-gateway proxy routes forward the
+    caller's human bearer **verbatim** (policy-center stays the sole
+    verifier; empty `PLATFORM_GATEWAY_POLICY_CENTER_URL` = fail-closed 503,
+    upstream 4xx incl. 409/403 pass through, 5xx/transport → 502); two
+    additive `policy_approvals:list`/`decide` bundle rules (approver /
+    platform-admin) synced byte-identical to all copies; a distinct portal
+    "Policy approvals" view reusing the SPEC-031/087 inbox + race patterns
+    (metadata-only cards, TTL countdown, truthful 409). Additive-only
+    governance: gateway sha256 diff-pin re-baseline, dev-k8s proxy knob, no
+    NetworkPolicy/ingress/Secret/migration change. Zero change to any
+    delivered SPEC-089 wire contract or the S5 client. An 11-test RTL UI
+    pass caught + fixed a latent antd v6 `Space` deprecation; root
+    `make verify` exit 0 (policy-center 134, platform-gateway 573, portal
+    639). Deployment + live walkthrough remain a separate gate.
 - `2027-01-01-spec-089-policy-center.md`
   - minor (v0.71.0) — SPEC-089 policy-center: the standalone tenth product,
     a central PDP + approval hub for first-party MCP servers (first

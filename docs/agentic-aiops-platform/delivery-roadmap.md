@@ -725,7 +725,7 @@ operator-ratified co-deployment path — joint live acceptance green (see the
 SPEC-089 changelog); vendor MCP-ingestion governance stays in the
 gateways permanently.
 
-**SPEC-090 approved (2027-01-02, target v0.72.0)** — the policy-center
+**SPEC-090 delivered (2027-01-02, v0.72.0)** — the policy-center
 approval inbox: the portal operator surface for SPEC-089 approvals (its
 deferred "portal approval UX" Non-Goal), promoted from the
 operator-ratified [approval UX spike](../workspace/policy-center-approval-ux-spike.md).
@@ -733,7 +733,12 @@ A purely additive slice — human-authenticated list endpoint + store list
 methods in policy-center, two platform-gateway proxy routes forwarding the
 caller's bearer unchanged, two additive bundle actions, and a distinct
 portal view reusing the SPEC-031/087 patterns; no delivered SPEC-089 wire
-contract, client, or network-posture change.
+contract, client, or network-posture change. All six requirements landed in
+one additive `feat(spec-090)` commit (`f9555a3c`); a pre-commit 11-test RTL
+UI pass caught + fixed a latent antd v6 `Space` deprecation. policy-center
+134, platform-gateway 573, portal 639; root `make verify` exit 0; pushed
+after a clean L3 deep review and released as v0.72.0 (31-surface lockstep).
+Deployment to dev-k8s + the live browser walkthrough remain a separate gate.
 
 The theme's central scoping finding (recorded in the
 [machine-consumer credential memo](../workspace/machine-consumer-credential-model-spike.md)):

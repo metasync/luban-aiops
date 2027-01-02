@@ -2,7 +2,7 @@
 
 ## Status
 
-- status: `approved`
+- status: `delivered`
 - owner: chi
 - created: 2027-01-02
 - approved: 2027-01-02 — OQ-7 resolved at operator decision (target
@@ -10,6 +10,18 @@
   the spike memo). The binding [plan](plan.md) / [tasks](tasks.md)
   authorize implementation to *begin*; commit/push, version bump, release,
   and deployment remain separate gates.
+- delivered: 2027-01-02 as **v0.72.0** — all six requirements landed in one
+  additive `feat(spec-090)` commit (`f9555a3c`): policy-center human-auth
+  `GET /approvals` + the `approval-inbox` envelope + store list methods
+  (R-1/R-2), the platform-gateway bearer-forwarding proxy + knob (R-3),
+  additive `policy_approvals:list`/`decide` bundle rules synced byte-identical
+  to all copies (R-4), the distinct portal "Policy approvals" view + role-gated
+  nav (R-5), and additive-only governance with the diff-pin re-baseline +
+  dev-k8s knob (R-6). An 11-test RTL UI pass rendered the real view/hook and
+  caught + fixed a latent antd v6 `Space` deprecation. policy-center **134**,
+  platform-gateway **573**, portal **639**; root `make verify` exit 0.
+  Released as **v0.72.0**; deployment + the live browser walkthrough remain a
+  separate gate.
 - release slice: R5 control-plane remainder — the operator surface for the
   tenth product; target **v0.72.0**, pinned on approval
 - related ADRs: none required — contract-first; the decision-contract family
@@ -321,3 +333,30 @@ question remains.
   and rejected alternatives) and [tasks](tasks.md) (per-R-N checklists +
   Delivery Gate) are authored and authorize implementation to *begin*.
   Commit/push, version bump, release, and deployment remain separate gates.
+- 2027-01-02: **delivered as v0.72.0** — implementation authorized at approval
+  ran across all four plan stages in one additive `feat(spec-090)` commit
+  (`f9555a3c`, 29 files): R-1 human-authenticated `GET /approvals` +
+  `approval-inbox.schema.json` envelope (items serialize the delivered
+  `approval.schema.json` field set; expiry sweep before listing;
+  `policy_center_approvals_listed` audit); R-2 additive
+  `list_pending`/`list_history`/`count_history` on both store backends
+  (deterministic newest-first, no migration); R-3 the
+  `PLATFORM_GATEWAY_POLICY_CENTER_URL` knob + bearer-forwarding proxy client +
+  two routes (4xx verbatim incl. the truthful 409, 5xx/transport → 502);
+  R-4 additive `policy_approvals:list`/`decide` rules + scenarios synced
+  byte-identical to all five copies, constants registered in
+  `PROTECTED_ACTIONS`; R-5 the distinct portal "Policy approvals" view + hook
+  + role-gated nav (metadata-only cards, live TTL countdown, 409/403/502·503
+  states; `ApprovalsView` byte-frozen); R-6 additive-only governance — the
+  tool-gateway engine pin and platform-gateway evaluation-core pin stayed
+  byte-identical while the full-file pin re-baselined under SPEC-090 authority,
+  dev-k8s knob wired (no NetworkPolicy widening), configuration-reference
+  updated. A pre-commit RTL UI pass (11 tests) rendered the real view/hook and
+  caught + fixed a latent antd v6 `Space direction→orientation` deprecation the
+  mocked `App.studio` test had never exercised. policy-center **134**,
+  platform-gateway **573**, portal **639** (46 files); root `make verify`
+  exit 0 (SPEC-063 campaign 797 passed / 2 deselected). `tasks.md` fully
+  ticked; spec index, delivery-roadmap, operator + portal guides, CHANGELOG
+  0.72.0, and the release note updated. Pushed after a clean L3 deep review;
+  released as **v0.72.0** (31-surface lockstep). Deployment to dev-k8s + the
+  live browser walkthrough remain a separate gate.

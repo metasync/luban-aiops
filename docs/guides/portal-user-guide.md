@@ -35,7 +35,8 @@ switch — a half-typed chat draft survives a detour into the audit trail.
 - **Chat** stands alone at the top, with **Studio** beside it for the
   authoring roles (`platform-admin`, `approver`, `operator`) — see
   [Studio](#studio).
-- **Control** gathers Incidents, Audit trail, and Permissions.
+- **Control** gathers Incidents, Audit trail, and Permissions — plus the
+  Approvals and Policy approvals inboxes for decider roles.
 - **Workspace** gathers Documents, Tools, Skills, and Settings.
 
 Entries you lack the role for are hidden, and a section header disappears
@@ -386,6 +387,34 @@ carries a badge with the number of pending items.
 Inbox access is the `approvals:list` action; the gateway re-enforces it,
 so non-deciders receive a 403 even if they call the API directly.
 
+## Policy Approvals (Control)
+
+The Policy approvals view is the designated approver's inbox for
+**policy-center** approvals (SPEC-090) — a separate resource from the
+Approvals view above, with its own authority and card fields. It appears in
+the Control section only for signed-in users with a decider role (`approver`
+or `platform-admin`).
+
+- **Pending** lists every waiting policy-center approval with Approve/Deny
+  buttons and a reason field; **History** lists decided approvals, most
+  recent first, paginated server-side with a total count.
+- Each card is metadata only — requester, tool, target
+  (project/environment/cluster), reason, matched rule, and a live TTL
+  countdown. There is no link into a chat session or transcript.
+- The inbox refreshes on the same short interval and on window focus. If
+  another approver decides first, your card flips to their truthful outcome
+  (`already_resolved`) and the inbox refreshes, rather than deciding twice.
+- If policy-center is unreachable or not configured, the view shows a
+  distinct outage notice — never an empty inbox pretending nothing is
+  waiting.
+
+Access is the `policy_approvals:list` action (deciding is
+`policy_approvals:decide`); the gateway re-enforces both, and policy-center
+re-verifies the decider on every decision, so non-deciders receive a 403 even
+if they call the API directly. See
+[Approval and HITL Governance](approval-and-hitl.md#policy-center-approval-inbox-spec-089spec-090)
+for the full model.
+
 ## Documents (Workspace)
 
 The Documents view is the operations document repository (SPEC-039). It
@@ -668,6 +697,11 @@ from the gateway.
 Studio is exactly the authoring power: it is offered to the roles that hold
 the skill-graduation grant and to nobody else, and opening a development
 session is refused at the gateway for any other role.
+
+The **Approvals inbox** column is the SPEC-031 confirmation inbox. The
+separate **Policy approvals** view (SPEC-090) is gated to the same decider
+roles — `approver` and `platform-admin` — under its own
+`policy_approvals:list` / `policy_approvals:decide` actions.
 
 The authoritative answer is always the Permissions view — it reflects the
 deployed bundle, including any local grants your administrators added. See

@@ -11,10 +11,55 @@ portal is enforced by `make validate-version`.
 Versions prior to 0.1.0 were not numbered; Release 0 foundation work and
 Release 1 entries are grouped retrospectively under 0.1.0.
 
-## Unreleased
+## 0.72.0 — 2027-01-02
+
+SPEC-090 policy-center approval inbox — the portal operator surface for
+SPEC-089 approvals. The slice is purely additive: a human-authenticated
+`GET /approvals` list endpoint + `ApprovalStore` list methods in
+policy-center, two platform-gateway proxy routes forwarding the caller's
+human bearer unchanged, two additive bundle actions, a new inbox envelope
+schema, and a distinct portal "Policy approvals" view reusing the
+SPEC-031/087 inbox patterns. **Zero change** to any delivered SPEC-089 wire
+contract, the S5 client (`luban-ci-mcp`), or the cluster-network-only
+posture.
 
 ### Added
 
+- **SPEC-090 policy-center list endpoint + store list capability (R-1/R-2)** —
+  human-authenticated `GET /approvals` (the same `require_human_identity`
+  JWKS dependency as decide; the machine token is rejected 401 before any
+  store access) returning the new versioned `approval-inbox.schema.json`
+  envelope `{"pending": [...], "history": [...], "history_total": N}` —
+  pending always-complete, history paginated (`history_limit` 1–50 default
+  10, `history_offset`, newest first). Items serialize via the existing
+  `serialize(record)` (byte-for-byte the delivered approval field set); the
+  route runs the expiry sweep before listing so a past-TTL pending never
+  appears. The `ApprovalStore` protocol gains `list_pending`/`list_history`/
+  `count_history`, implemented with parity in the InMemory and Postgres
+  backends (no schema migration; Postgres failures map to the fail-closed
+  503 path). New `policy_center_approvals_listed` audit event.
+- **SPEC-090 platform-gateway proxy (R-3)** — new
+  `PLATFORM_GATEWAY_POLICY_CENTER_URL` knob (default empty = both routes
+  fail closed 503, the delivered `tool_gateway_url` posture).
+  `GET /api/v1/policy-approvals/inbox` and
+  `POST /api/v1/policy-approvals/{approval_id}/decision` resolve identity,
+  enforce the new policy actions, then proxy to policy-center forwarding the
+  caller's `Authorization` header **verbatim** — policy-center stays the
+  sole verifier of decider identity, self-approval, claim-once, and expiry.
+  Upstream 4xx passes through unchanged (incl. the 409 `already_resolved`
+  detail and the 403 decider-forbidden reason); transport failures and
+  upstream 5xx map to 502 (an outage never masquerades as an empty inbox).
+- **SPEC-090 bundle actions + portal view (R-4/R-5)** — two additive allow
+  rules granting `policy_approvals:list` / `policy_approvals:decide` to
+  `approver` and `platform-admin` (deny-by-default for every other role
+  unchanged), with allow + deny scenarios synced byte-identical to all
+  bundle copies and the dev-k8s overlay. A distinct portal **"Policy
+  approvals"** view (Control section, decider roles only) reuses the
+  SPEC-031 inbox patterns: polling, pending always-complete, paginated
+  history, approve/deny with reason, a TTL countdown, and the SPEC-087 race
+  UX (a 409 renders the winner's truthful outcome and refreshes; 403 renders
+  the denial reason; 502/503 renders a distinct outage state). Cards are
+  metadata-only — no session/transcript deep-link exists or is fabricated.
 - **SPEC-089 S5 joint live-acceptance drive** —
   `shared/platform-ops/e2e/policy-center-s5-acceptance.sh`: closes the
   recorded R-5 network dependency by the operator-ratified co-deployment
@@ -27,6 +72,17 @@ Release 1 entries are grouped retrospectively under 0.1.0.
 
 ### Changed
 
+- **SPEC-090 governance posture (R-6)** — the platform-gateway sha256 diff
+  pins re-baseline with an **additive-only** verified diff (no delivered
+  gateway behavior edited); the three-engine scenario harness and
+  coarse-guard suites stay green. dev-k8s `platform-runtime-config` gains
+  `PLATFORM_GATEWAY_POLICY_CENTER_URL=http://policy-center:8000` — the
+  existing same-namespace NetworkPolicy already admits the gateway, so no
+  NetworkPolicy widening, ingress, Secret, or database-migration change.
+  An 11-test React Testing Library UI pass rendered the real view/hook and
+  caught + fixed a latent antd v6 `Space` deprecation before commit.
+  Verification at the delivery gate: policy-center **134**, platform-gateway
+  **573**, portal **639**; root `make verify` exit 0.
 - **SPEC-089 final close-out review remediations** — drive-script hygiene
   (credentials via stdin instead of curl argv, restore flags cleared only
   after successful restore, pre-churn TTL captured for restore, serving
