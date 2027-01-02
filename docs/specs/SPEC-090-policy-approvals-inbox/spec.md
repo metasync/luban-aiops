@@ -2,11 +2,16 @@
 
 ## Status
 
-- status: `draft`
+- status: `approved`
 - owner: chi
 - created: 2027-01-02
+- approved: 2027-01-02 — OQ-7 resolved at operator decision (target
+  **v0.72.0** pinned; OQ-1…OQ-6 already carried dated ratifications from
+  the spike memo). The binding [plan](plan.md) / [tasks](tasks.md)
+  authorize implementation to *begin*; commit/push, version bump, release,
+  and deployment remain separate gates.
 - release slice: R5 control-plane remainder — the operator surface for the
-  tenth product; provisional target **v0.72.0** (pinned on approval)
+  tenth product; target **v0.72.0**, pinned on approval
 - related ADRs: none required — contract-first; the decision-contract family
   already exists (`approval`, SPEC-089) and this spec adds one versioned
   envelope schema plus additive bundle rules
@@ -23,6 +28,13 @@
   409 `already_resolved` race posture mirrored here);
   [SPEC-019](../SPEC-019-portal-transparency-navigation/spec.md) R-4 (the
   gateway additive-proxy pattern: empty URL = disabled 503)
+
+> **Approved 2027-01-02:** the operator directed the approval gate with
+> OQ-7 resolved as recommended — target **v0.72.0** pinned (`draft →
+> approved`; OQ-1…OQ-6 carry their 2027-01-01 spike ratifications). The
+> binding [plan](plan.md) / [tasks](tasks.md) authorize implementation to
+> *begin*. Commit/push, version bump, release, and deployment remain
+> separate gates.
 
 ## Summary
 
@@ -261,7 +273,8 @@ Acceptance criteria:
 OQ-1…OQ-6 were resolved by the operator's ratification of the spike memo
 (2027-01-01, "Ratify all six") before drafting; per the SPEC-078 exemplar
 their full text is retained with dated resolutions — the ratified set is the
-design basis of this draft. Only OQ-7 remains open, and it blocks approval.
+design basis of this spec. OQ-7 was resolved at the approval gate; no open
+question remains.
 
 - **OQ-1 — separate view vs merged inbox.** Should policy-center approvals
   appear in their own portal view or merge into the SPEC-031 confirmation
@@ -291,7 +304,8 @@ design basis of this draft. Only OQ-7 remains open, and it blocks approval.
   SPEC-031 inbox; channels are a separately deferred SPEC-089 item.
 - **OQ-7 — target version.** Recommendation: **v0.72.0** (the next minor
   after v0.71.0; the slice spans three products + contracts, which the
-  house rules make a minor, not a patch). *Open — pinned on approval.*
+  house rules make a minor, not a patch). *Resolved (approved 2027-01-02):
+  target **v0.72.0** pinned.*
 
 ## Changelog
 
@@ -301,3 +315,9 @@ design basis of this draft. Only OQ-7 remains open, and it blocks approval.
   question blocking approval. Drafting is authorized by the ratification;
   approval, plan/tasks authoring, implementation, commit/push, version bump,
   release, and deployment remain separate gates.
+- 2027-01-02: **approved** at operator direction — OQ-7 resolved as
+  recommended (target **v0.72.0** pinned); `draft → approved`. The binding
+  [plan](plan.md) (four stages, real source paths, per-requirement design
+  and rejected alternatives) and [tasks](tasks.md) (per-R-N checklists +
+  Delivery Gate) are authored and authorize implementation to *begin*.
+  Commit/push, version bump, release, and deployment remain separate gates.
