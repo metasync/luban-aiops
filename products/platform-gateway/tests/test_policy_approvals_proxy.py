@@ -202,6 +202,34 @@ class DecisionProxyTests(PolicyApprovalsProxyBase):
         ):
             self.assertEqual(self._decide(fake).status_code, 502)
 
+    def test_crafted_approval_id_is_quoted_into_upstream_path(self) -> None:
+        # A percent-encoded ?/# decodes into the path parameter; the client
+        # must re-quote it so the upstream path/query cannot be shifted
+        # (agent_client quote precedent, post-release review L-1).
+        fake = _FakeAsyncClient(response=_FakeResponse(200, {"approval_id": "apr-1", "status": "approved"}))
+        with self._patch_identity("approver"), self._patch_httpx(fake):
+            response = self.client.post(
+                "/api/v1/policy-approvals/apr-1%3Fx%3Dy%23z/decision",
+                headers={"authorization": "Bearer human-session-token"},
+                json={"decision": "approve"},
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            fake.calls[0]["url"],
+            "http://policy-center:8000/approvals/apr-1%3Fx%3Dy%23z/decision",
+        )
+
+    def test_upstream_redirect_maps_to_502_not_500(self) -> None:
+        # follow_redirects=False: a 3xx with an empty body must take the
+        # honest 502 outage mapping, never fall through to .json() (L-1).
+        class _EmptyBodyResponse(_FakeResponse):
+            def json(self):
+                raise ValueError("empty body")
+
+        fake = _FakeAsyncClient(response=_EmptyBodyResponse(307, None))
+        response = self._decide(fake)
+        self.assertEqual(response.status_code, 502)
+
 
 if __name__ == "__main__":
     unittest.main()

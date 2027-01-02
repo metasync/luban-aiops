@@ -18,6 +18,7 @@ outcome rather than a generic outage.
 from __future__ import annotations
 
 import logging
+from urllib.parse import quote
 
 import httpx
 from fastapi import HTTPException
@@ -97,7 +98,9 @@ async def submit_decision(
     reason: str | None,
 ) -> dict:
     """Proxy POST /approvals/{id}/decision — the decider's verdict (R-1)."""
-    url = f"{_base_url(settings)}{INBOX_PATH}/{approval_id}/decision"
+    # Quote the id (agent_client precedent): a crafted id carrying ?/# must
+    # not shift the upstream path/query.
+    url = f"{_base_url(settings)}{INBOX_PATH}/{quote(approval_id, safe='')}/decision"
     body: dict[str, object] = {"decision": decision}
     if reason is not None:
         body["reason"] = reason
@@ -112,6 +115,6 @@ async def submit_decision(
         raise HTTPException(
             status_code=502, detail="policy center unavailable"
         ) from exc
-    if response.status_code >= 400:
+    if response.status_code != 200:
         _raise_upstream(response)
     return response.json()

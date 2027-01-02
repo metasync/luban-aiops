@@ -380,3 +380,18 @@ question remains.
   with `policy_center_approvals_listed` / `policy_center_approval_decided`
   (policy-center), all under the verified human principal. Screenshots in
   `.qoder/s90-live-step*.png`.
+- 2027-01-02: **post-release code & doc review — PASSED-WITH-NITS, L-1 fixed**
+  (untagged polish, no version bump; `v0.72.0` stays at `69efa950`). The
+  review of the full train (`f9555a3c~1..b590fee6`) confirmed: all five bundle
+  copies byte-identical, the list endpoint's human-auth posture (machine
+  token rejected before store access), 31-surface version lockstep, honest
+  governance re-baseline (evaluation-core pin byte-identical), and doc-vs-code
+  accuracy across CHANGELOG/release note/guides/index. One Low finding
+  (L-1) in `policy_center_client.submit_decision`: the `approval_id` was
+  interpolated unquoted into the upstream URL (a crafted `?`/`#` id could
+  shift the path/query) and the response guard was `>= 400` instead of
+  `!= 200` (a 3xx with an empty body under `follow_redirects=False` fell
+  through to `.json()` → opaque 500). Fixed with `quote(approval_id, safe='')`
+  (the `agent_client` precedent) and the `!= 200` guard; +2 regression tests
+  (crafted-id quoting, 3xx → honest 502). platform-gateway suite **575**
+  passed (573 + 2).
