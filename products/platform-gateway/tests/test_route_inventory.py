@@ -86,6 +86,12 @@ EXPECTED_ROUTES = {
     # Approval inbox (SPEC-031 R-3): cross-session confirmation discovery
     # for the designated decider roles.
     ("GET", "/api/v1/approvals/inbox"),
+    # Policy-center approval inbox (SPEC-090 R-3): the operator surface for
+    # the tenth product's approvals — a distinct resource from the SPEC-031
+    # confirmation inbox, so it rides its own namespace and actions. The
+    # caller's own human bearer is forwarded unchanged (OQ-3).
+    ("GET", "/api/v1/policy-approvals/inbox"),
+    ("POST", "/api/v1/policy-approvals/{approval_id}/decision"),
     # Operations document repository (SPEC-039 R-1/R-2): draft/publish
     # lifecycle for typed documents, visibility matrix enforced upstream.
     ("POST", "/api/v1/documents"),

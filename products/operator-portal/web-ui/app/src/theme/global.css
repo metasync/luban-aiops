@@ -463,6 +463,36 @@ body {
   color: var(--text-muted);
 }
 
+/* SPEC-090 R-5: the policy-center approval inbox is a distinct view from the
+   SPEC-031 confirmation inbox, so its cards get their own anchored style —
+   a metadata-only card (tool, requester, target, reason, matched rule, live
+   TTL countdown) with no session deep-link. Kept visually consistent with the
+   confirmation entries via the same border/surface/radius tokens. */
+.policy-approval-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.policy-approval-card .ant-card-head {
+  min-height: 44px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.policy-approval-card .ant-card-head-title {
+  padding: 8px 0;
+}
+
+.policy-approval-card .ant-card-body {
+  padding: 10px 12px;
+}
+
+.policy-approval-card .ant-typography {
+  margin-bottom: 0;
+  font-size: 13px;
+}
+
 /* --- Markdown rendered content (ported from legacy styles.css) --- */
 .md-content h1, .md-content h2, .md-content h3,
 .md-content h4, .md-content h5, .md-content h6 {

@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict
 
 from policy_center.core.config import PolicyCenterSettings, get_settings
@@ -127,6 +127,39 @@ def create_approval(
         request_id=request.headers.get("x-request-id"),
     )
     return handle
+
+
+@router.get("/approvals")
+def list_approvals(
+    request: Request,
+    history_limit: int = Query(default=10, ge=1, le=50),
+    history_offset: int = Query(default=0, ge=0),
+    identity: IdentityContext = Depends(require_human_identity),
+    settings: PolicyCenterSettings = Depends(get_settings),
+) -> dict[str, object]:
+    """The approver's inbox (SPEC-090 R-1): pending always-complete,
+    history paginated. Human-authenticated like decide — the machine token
+    is never accepted. The expiry sweep runs before listing, so a past-TTL
+    pending never shows as live (TTL stays the only expiry authority)."""
+    store = _store(settings)
+    try:
+        inbox = approvals.list_inbox(store, history_limit, history_offset)
+    except approvals.ApprovalStoreUnavailable as exc:
+        LOGGER.error("approval inbox list failed: %s", exc)
+        raise HTTPException(
+            status_code=503,
+            detail={"status": "degraded", "reason": "approval_store_unavailable"},
+        ) from exc
+    log_event(
+        LOGGER,
+        "policy_center_approvals_listed",
+        approver=identity.username,
+        pending_count=len(inbox["pending"]),  # type: ignore[arg-type]
+        history_count=len(inbox["history"]),  # type: ignore[arg-type]
+        history_total=inbox["history_total"],
+        request_id=request.headers.get("x-request-id"),
+    )
+    return inbox
 
 
 @router.get("/approvals/{approval_id}")

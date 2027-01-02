@@ -338,7 +338,10 @@ class ContractAlignmentTests(unittest.TestCase):
         # feature-flag inventory read (SPEC-072 R-5). remediate:stage guards the
         # operator-initiated diagnose→act staging trigger (SPEC-077 R-3), enforced
         # on this gateway's POST /api/v1/remediate proxy and registered in both
-        # engines' vocabularies for policy-matrix parity.
+        # engines' vocabularies for policy-matrix parity. policy_approvals:list/
+        # policy_approvals:decide guard the policy-center approval inbox proxy
+        # (SPEC-090 R-4) — a distinct resource from approvals:list, so it gets
+        # its own honest vocabulary granted to the same tier_2 decider roles.
         self.assertEqual(
             PROTECTED_ACTIONS,
             frozenset({
@@ -352,6 +355,7 @@ class ContractAlignmentTests(unittest.TestCase):
                 "incident:read", "incident:create", "incident:triage",
                 "policy:read", "tools:list", "tools:mutate", "secrets:deliver", "skills:read",
                 "models:list", "approvals:list",
+                "policy_approvals:list", "policy_approvals:decide",
                 "documents:create", "documents:read",
                 "runtime:flags",
                 "remediate:stage",

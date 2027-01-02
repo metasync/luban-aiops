@@ -5,12 +5,15 @@ Two proof families, both test-enforced:
 1. **Gateway-unchanged diff guards.** SPEC-089 changes no delivered gateway
    behavior: tool-gateway's engine is byte-identical to the pre-implementation
    baseline (the approved-docs commit ``7ed0cffb``), and platform-gateway's
-   engine gains ONLY the ratified A-1 load-time skip — its evaluation core
-   (``def evaluate(`` to EOF) is byte-identical to the baseline. The pins
-   below are change-detectors: a future spec that legitimately touches either
-   engine updates them under its own authority, never silently. The lift
-   guard in ``test_policy_engine.py`` completes the chain (policy-center's
-   core == platform-gateway's current core modulo renames).
+   engine gains ONLY the ratified A-1 load-time skip plus — under SPEC-090
+   R-4's own authority — the additive ``policy_approvals:list`` /
+   ``policy_approvals:decide`` vocabulary constants. Both deltas live upstream
+   of the evaluation core (``def evaluate(`` to EOF), which is byte-identical
+   to the baseline across SPEC-089 AND SPEC-090. The pins below are
+   change-detectors: a future spec that legitimately touches either engine
+   updates them under its own authority, never silently. The lift guard in
+   ``test_policy_engine.py`` completes the chain (policy-center's core ==
+   platform-gateway's current core modulo renames).
 
 2. **Coarse-guard proofs.** policy-center is authoritative for action
    outcomes only (spec R-6): an ``allow`` is advisory outcome data, never an
@@ -48,12 +51,20 @@ SCHEMAS = REPO_ROOT / "shared/shared-contracts/schemas"
 TOOL_GATEWAY_SHA256 = (
     "c35e5489dbb8cb5fdccf11d957e10deef4475918644fa1886e4b0e6f5dcd47b2"
 )
-# platform-gateway post-A-1 full-file pin (the A-1 skip is the only delta).
+# platform-gateway full-file pin. SPEC-089 A-1 added the load-time skip;
+# SPEC-090 R-4 additively registers the policy_approvals:list /
+# policy_approvals:decide vocabulary constants (and their live-matrix set
+# entries) strictly upstream of ``def evaluate(``. Both deltas are load-path
+# only — the evaluation core pin below is unchanged across SPEC-090, which
+# is the additive-only proof. Re-baselined under SPEC-090's own authority
+# per the change-detector contract in this module's docstring.
 PLATFORM_GATEWAY_SHA256 = (
-    "7937acc1b26bdf8030921ec7ab12234c6e66b7a3c166c6fdf03718d75f477032"
+    "7240625d64b16f3f853ce5dcb50964348f55c0ae4a66b904cc39ae047df0d370"
 )
 # platform-gateway evaluation core (``def evaluate(`` to EOF): identical
-# before and after A-1 — the skip lives in _parse_rules, upstream of it.
+# before and after A-1 AND after SPEC-090 R-4 — both deltas live upstream of
+# the evaluation core (A-1 in _parse_rules, SPEC-090 in the action
+# vocabulary), so evaluate() semantics never move.
 PLATFORM_GATEWAY_EVALUATE_SHA256 = (
     "919bf34484e57321b5667c71e9f0dd9b8add5054d0249cb307e080391e5ec090"
 )
@@ -87,7 +98,9 @@ class GatewayDiffGuardTests(unittest.TestCase):
             _sha256(text),
             PLATFORM_GATEWAY_SHA256,
             "platform-gateway's policy_engine.py changed beyond the ratified "
-            "A-1 state — SPEC-089 R-6 allows only the A-1 load-time skip",
+            "A-1 + SPEC-090 R-4 state — SPEC-089 R-6 allows only the A-1 "
+            "load-time skip and SPEC-090 R-4 only the additive policy_approvals "
+            "vocabulary, both upstream of the evaluation core",
         )
         # The A-1 skip is present and lives in the load path (_parse_rules),
         # strictly upstream of the evaluation core.
@@ -142,7 +155,7 @@ class CoarseGuardTests(unittest.TestCase):
             {path: sorted(ops) for path, ops in paths.items()},
             {
                 "/policy/evaluate": ["post"],
-                "/approvals": ["post"],
+                "/approvals": ["get", "post"],
                 "/approvals/{approval_id}": ["get"],
                 "/approvals/{approval_id}/decision": ["post"],
                 "/health/live": ["get"],

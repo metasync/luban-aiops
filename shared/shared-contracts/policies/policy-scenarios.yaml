@@ -182,6 +182,12 @@ api:
     action: approvals:list
     expect: allow
 
+  # allow-approvers-policy-approvals-list / -decide (SPEC-090): the same
+  # decider roles only, for the policy-center approval inbox.
+  - roles: ["approver", "platform-admin"]
+    actions: ["policy_approvals:list", "policy_approvals:decide"]
+    expect: allow
+
   # allow-operators-documents / -skill-draft / -incident-skill-draft /
   # -skill-graduate: operational authoring roles only (documents-create grant
   # pattern). session:skill_graduate (SPEC-055) is the higher-trust executable
@@ -213,6 +219,8 @@ api:
       - policy:read
       - skills:read
       - approvals:list
+      - policy_approvals:list
+      - policy_approvals:decide
       - documents:create
       - documents:read
       - session:skill_draft
@@ -230,6 +238,8 @@ api:
       - incident:create
       - incident:triage
       - approvals:list
+      - policy_approvals:list
+      - policy_approvals:decide
       - audit:read
       - documents:create
       - documents:read
@@ -245,6 +255,8 @@ api:
     actions:
       - audit:read
       - approvals:list
+      - policy_approvals:list
+      - policy_approvals:decide
       - documents:create
       - documents:read
       - session:skill_draft
@@ -255,7 +267,7 @@ api:
 
   # Named denial — operator is not a governance role.
   - role: operator
-    actions: ["audit:read", "approvals:list"]
+    actions: ["audit:read", "approvals:list", "policy_approvals:list", "policy_approvals:decide"]
     expect: deny
 
   # Deny-by-default floor: ungranted role, ungranted action.

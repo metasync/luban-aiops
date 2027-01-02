@@ -611,6 +611,7 @@ Config fragment: `shared/platform-ops/gitops/dev-k8s/base/platform-gateway/runti
 | `PLATFORM_GATEWAY_SKILLS_HUB_URL` | skills-hub base URL for the portal Skills proxy (unset = route fails closed 503) | *(none)* | runtime-config |
 | `PLATFORM_GATEWAY_SKILLS_CLIENT_ID` | Skills query client id | `platform-gateway` | runtime-config |
 | `PLATFORM_GATEWAY_SKILLS_CLIENT_SECRET` | Skills query credential | *(none)* | **runtime-secrets** |
+| `PLATFORM_GATEWAY_POLICY_CENTER_URL` | policy-center base URL for the portal Policy approvals proxy (SPEC-090 R-3). The caller's own human bearer is forwarded unchanged, so **no client credential** is configured — policy-center stays the sole verifier of the decider (unset = both `/api/v1/policy-approvals` routes fail closed 503) | *(none)* | runtime-config |
 
 Request field (SPEC-022 R-2): `POST /api/v1/chat` accepts an optional
 `input_modality` (`text` | `voice`, default `text`). It is metadata only —

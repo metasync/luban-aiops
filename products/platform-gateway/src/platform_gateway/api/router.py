@@ -12,6 +12,7 @@ from platform_gateway.api.routes import (
     incidents,
     models,
     policy,
+    policy_approvals,
     runtime,
     sessions,
     skills,
@@ -33,4 +34,5 @@ router.include_router(tools.router)
 router.include_router(skills.router)
 router.include_router(models.router)
 router.include_router(approvals.router)
+router.include_router(policy_approvals.router)
 router.include_router(documents.router)

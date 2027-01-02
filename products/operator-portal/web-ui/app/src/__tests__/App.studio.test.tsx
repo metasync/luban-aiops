@@ -44,6 +44,14 @@ vi.mock("../views/control/ApprovalsView", () => ({
   },
 }));
 
+// SPEC-090 R-5: the policy-center approval inbox is a distinct App-owned
+// poll; stub its pending list so the badge is inert and no fetch fires during
+// the sidebar/navigation assertions.
+vi.mock("../views/control/PolicyApprovalsView", () => ({
+  default: () => <div data-testid="policy-approvals-view" />,
+  usePolicyApprovalsInbox: () => ({ pending: [] }),
+}));
+
 vi.mock("../chat/ChatView", () => ({
   default: ({
     workspace,
@@ -262,7 +270,9 @@ describe("App sidebar scroll containment (SPEC-079 visual follow-up)", () => {
     expect(getComputedStyle(menu).flexShrink).toBe("0");
     expect(getComputedStyle(footer).flexShrink).toBe("0");
     expect(getComputedStyle(brand).flexShrink).toBe("0");
-    expect(within(navigation).getAllByRole("menuitem")).toHaveLength(signedIn ? 10 : 2);
+    // 11 signed-in entries: the SPEC-090 policy-approvals inbox adds one
+    // decider-gated item beside the SPEC-031 approvals entry.
+    expect(within(navigation).getAllByRole("menuitem")).toHaveLength(signedIn ? 11 : 2);
   }
 
   it.each([

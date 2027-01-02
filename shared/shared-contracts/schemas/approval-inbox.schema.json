@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://metasync.github.io/luban-aiops/schemas/approval-inbox.schema.json",
+  "title": "Policy Center Approval Inbox (v1)",
+  "description": "Response envelope for GET /approvals — the human-approver view of the policy-center approval queue (SPEC-090 R-1). Mirrors the SPEC-031 confirmation-inbox shape: the pending queue is always-complete, and history (settled or expired approvals) is paginated newest-first via history_limit/history_offset with an honest history_total. Items serialize exactly the approval.schema.json field set — the envelope adds no field to the approval resource itself (the client's extra=\"forbid\" model is untouched).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["pending", "history", "history_total"],
+  "properties": {
+    "pending": {
+      "type": "array",
+      "items": { "$ref": "approval.schema.json" },
+      "description": "Every live pending approval, newest-first, always-complete (never paginated). Past-TTL pendings are swept to expired before listing, so a stale pending can never appear."
+    },
+    "history": {
+      "type": "array",
+      "items": { "$ref": "approval.schema.json" },
+      "description": "The requested page of settled approvals (approved/denied/expired), newest-first."
+    },
+    "history_total": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Total number of settled approvals across all pages (SPEC-036 R-4 pagination posture)."
+    }
+  }
+}

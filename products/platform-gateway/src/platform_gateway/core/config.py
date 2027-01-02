@@ -63,6 +63,10 @@ class PlatformGatewaySettings:
     skills_hub_url: str = ""
     skills_client_id: str = "platform-gateway"
     skills_client_secret: str = ""
+    # Policy-center approval inbox proxy (SPEC-090 R-3): the operator
+    # surface for the tenth product's approvals. Empty URL = proxy
+    # disabled (503), the SPEC-019 R-4 additive-proxy pattern.
+    policy_center_url: str = ""
 
     @classmethod
     def from_env(cls) -> "PlatformGatewaySettings":
@@ -143,6 +147,7 @@ class PlatformGatewaySettings:
             skills_client_secret=os.getenv(
                 "PLATFORM_GATEWAY_SKILLS_CLIENT_SECRET", ""
             ),
+            policy_center_url=os.getenv("PLATFORM_GATEWAY_POLICY_CENTER_URL", ""),
         )
 
 

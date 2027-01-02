@@ -163,6 +163,17 @@ class PolicyMatrixScopingTests(PolicyMatrixBase):
         self.assertFalse(matrix["developer"]["approvals:list"])
         self.assertFalse(matrix["read-only-observer"]["approvals:list"])
         self.assertFalse(matrix["auditor"]["approvals:list"])
+        # SPEC-090 R-4: the policy-center approval inbox is a distinct
+        # resource, so it carries its own honest vocabulary granted to the
+        # same tier_2 decider roles — never a reuse of approvals:list.
+        for action in ("policy_approvals:list", "policy_approvals:decide"):
+            self.assertIn(action, payload["actions"])
+            self.assertTrue(matrix["approver"][action])
+            self.assertTrue(matrix["platform-admin"][action])
+            self.assertFalse(matrix["operator"][action])
+            self.assertFalse(matrix["developer"][action])
+            self.assertFalse(matrix["read-only-observer"][action])
+            self.assertFalse(matrix["auditor"][action])
         # SPEC-039 R-2: documents actions are granted to the operational
         # authoring roles only — developer and observer stay read-only on
         # sessions, so they hold neither documents action.

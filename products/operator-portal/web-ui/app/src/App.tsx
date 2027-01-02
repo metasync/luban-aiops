@@ -46,6 +46,9 @@ import AuditView from "./views/audit/AuditView";
 import ApprovalsView, {
   useApprovalsInbox,
 } from "./views/control/ApprovalsView";
+import PolicyApprovalsView, {
+  usePolicyApprovalsInbox,
+} from "./views/control/PolicyApprovalsView";
 import PermissionsView from "./views/control/PermissionsView";
 import DocumentsView from "./views/workspace/DocumentsView";
 import SettingsView from "./views/control/SettingsView";
@@ -59,6 +62,7 @@ export type ViewId =
   | "studio"
   | "incidents"
   | "approvals"
+  | "policy-approvals"
   | "documents"
   | "audit"
   | "permissions"
@@ -104,6 +108,7 @@ function SidebarContent({
   onNavigate,
   collapsed,
   pendingApprovals,
+  pendingPolicyApprovals,
 }: {
   active: ViewId;
   onNavigate: (view: ViewId) => void;
@@ -111,6 +116,9 @@ function SidebarContent({
   // SPEC-031 R-5: pending-count badge on the Approvals entry; the count
   // shares the inbox poll owned by App (no second request stream).
   pendingApprovals: number;
+  // SPEC-090 R-5: pending-count badge on the distinct Policy approvals
+  // entry; shares the policy-inbox poll owned by App.
+  pendingPolicyApprovals: number;
 }) {
   const { username, roles, session, login, logout, authError } = useAuth();
   const { mode, toggleTheme } = useThemeMode();
@@ -145,6 +153,11 @@ function SidebarContent({
     // The inbox is decider-only (client-side mirror of approvals:list;
     // the gateway re-enforces it on every request).
     approvals: signedIn && hasAnyRole(roles, APPROVAL_DECIDER_ROLES),
+    // SPEC-090 R-5: the policy-center approval inbox is a distinct resource
+    // from the SPEC-031 confirmation inbox, so it gets its own nav entry —
+    // gated by the same decider roles (client-side mirror of
+    // policy_approvals:list; the gateway re-enforces it on every request).
+    policyApprovals: signedIn && hasAnyRole(roles, APPROVAL_DECIDER_ROLES),
     audit: hasAnyRole(roles, AUDIT_ROLES),
     permissions: signedIn,
   };
@@ -186,6 +199,17 @@ function SidebarContent({
         label: (
           <Badge count={pendingApprovals} size="small" offset={[10, 0]}>
             <span>Approvals</span>
+          </Badge>
+        ),
+      });
+    }
+    if (controlVisible.policyApprovals) {
+      controlItems.push({
+        key: "policy-approvals",
+        icon: <SafetyCertificateOutlined />,
+        label: (
+          <Badge count={pendingPolicyApprovals} size="small" offset={[10, 0]}>
+            <span>Policy approvals</span>
           </Badge>
         ),
       });
@@ -251,7 +275,7 @@ function SidebarContent({
     }
     return entries;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [roles, signedIn, pendingApprovals]);
+  }, [roles, signedIn, pendingApprovals, pendingPolicyApprovals]);
 
   return (
     <div className="sidebar-content">
@@ -414,6 +438,16 @@ export default function App() {
     },
   );
 
+  // SPEC-090 R-5: the policy-center approval inbox is a distinct resource
+  // with no session deep-link, so its decisions never drive the session
+  // panels — it owns a single independent poll for the nav badge and view.
+  const policyApprovals = usePolicyApprovalsInbox(
+    Boolean(username) && hasAnyRole(roles, APPROVAL_DECIDER_ROLES),
+  );
+  const pendingPolicyApprovals = policyApprovals.pending.filter(
+    (record) => record.status === "pending",
+  ).length;
+
   const navigate = useCallback((view: ViewId) => {
     setActive(view);
     setDrawerOpen(false);
@@ -472,6 +506,7 @@ export default function App() {
           onNavigate={navigate}
           collapsed={siderCollapsed}
           pendingApprovals={approvals.pendingCount}
+          pendingPolicyApprovals={pendingPolicyApprovals}
         />
       </Layout.Sider>
       <Layout>
@@ -494,6 +529,8 @@ export default function App() {
             />
           ) : active === "approvals" ? (
             <ApprovalsView inbox={approvals} />
+          ) : active === "policy-approvals" ? (
+            <PolicyApprovalsView inbox={policyApprovals} />
           ) : active === "documents" ? (
             <DocumentsView workspace={operationWorkspace} />
           ) : active === "audit" ? (
@@ -519,7 +556,7 @@ export default function App() {
         onClose={() => setDrawerOpen(false)}
         styles={{ body: { padding: 0 } }}
       >
-        <SidebarContent active={active} onNavigate={navigate} collapsed={false} pendingApprovals={approvals.pendingCount} />
+        <SidebarContent active={active} onNavigate={navigate} collapsed={false} pendingApprovals={approvals.pendingCount} pendingPolicyApprovals={pendingPolicyApprovals} />
       </Drawer>
       <Button
         className="mobile-menu-button"

@@ -104,6 +104,11 @@ def _parse_iso(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
+def _newest_first(record: dict[str, Any]) -> tuple[str, str]:
+    """Deterministic newest-first ordering (ISO strings sort lexicographically)."""
+    return (record["created_at"], record["approval_id"])
+
+
 def serialize(record: dict[str, Any]) -> dict[str, Any]:
     """Project a record onto exactly the approval.schema.json field set."""
     payload: dict[str, Any] = {
@@ -180,6 +185,18 @@ class ApprovalStore(Protocol):
 
     def expire_stale_pending(self) -> list[str]:
         """Sweep every past-TTL pending row; returns reconciled ids."""
+        ...
+
+    def list_pending(self) -> list[dict[str, Any]]:
+        """Every live pending record, newest-first (SPEC-090 R-2)."""
+        ...
+
+    def list_history(self, limit: int, offset: int) -> list[dict[str, Any]]:
+        """One page of settled records (approved/denied/expired), newest-first."""
+        ...
+
+    def count_history(self) -> int:
+        """Total settled records across all pages (honest history_total)."""
         ...
 
     def is_ready(self) -> bool: ...
@@ -266,6 +283,33 @@ class InMemoryApprovalStore:
                 reconciled.append(approval_id)
         return reconciled
 
+    def list_pending(self) -> list[dict[str, Any]]:
+        with self._lock:
+            records = [
+                dict(record)
+                for record in self._by_id.values()
+                if record["status"] == "pending"
+                and _parse_iso(record["expires_at"]) > _utc_now()
+            ]
+        return sorted(records, key=_newest_first, reverse=True)
+
+    def list_history(self, limit: int, offset: int) -> list[dict[str, Any]]:
+        with self._lock:
+            records = [
+                dict(record)
+                for record in self._by_id.values()
+                if record["status"] != "pending"
+            ]
+        return sorted(records, key=_newest_first, reverse=True)[
+            offset : offset + limit
+        ]
+
+    def count_history(self) -> int:
+        with self._lock:
+            return sum(
+                1 for record in self._by_id.values() if record["status"] != "pending"
+            )
+
     def is_ready(self) -> bool:
         return True
 
@@ -337,6 +381,28 @@ UPDATE policy_center_approvals
  WHERE status = 'pending'
    AND expires_at <= now()
 RETURNING approval_id
+"""
+
+# SPEC-090 R-2 list queries — the TTL guard keeps the pending queue truthful
+# even if a sweep has not run yet; ordering matches the in-memory backend
+# (created_at newest-first, approval_id as the deterministic tie-break).
+_LIST_PENDING = f"""
+SELECT {_COLUMNS} FROM policy_center_approvals
+ WHERE status = 'pending'
+   AND expires_at > now()
+ ORDER BY created_at DESC, approval_id DESC
+"""
+
+_LIST_HISTORY = f"""
+SELECT {_COLUMNS} FROM policy_center_approvals
+ WHERE status <> 'pending'
+ ORDER BY created_at DESC, approval_id DESC
+ LIMIT %(limit)s OFFSET %(offset)s
+"""
+
+_COUNT_HISTORY = """
+SELECT count(*) FROM policy_center_approvals
+ WHERE status <> 'pending'
 """
 
 SyncConnectFactory = Callable[[], Iterator[Any]]
@@ -522,6 +588,34 @@ class PostgresApprovalStore:
             raise ApprovalStoreUnavailable(str(exc)) from exc
         return [row[0] for row in rows]
 
+    def list_pending(self) -> list[dict[str, Any]]:
+        return self._list(_LIST_PENDING, None)
+
+    def list_history(self, limit: int, offset: int) -> list[dict[str, Any]]:
+        return self._list(_LIST_HISTORY, {"limit": limit, "offset": offset})
+
+    def _list(self, sql: str, params: dict[str, Any] | None) -> list[dict[str, Any]]:
+        try:
+            with self._connect() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(sql, params)
+                    rows = cur.fetchall()
+                conn.commit()
+        except Exception as exc:
+            raise ApprovalStoreUnavailable(str(exc)) from exc
+        return [_row_to_record(row) for row in rows]
+
+    def count_history(self) -> int:
+        try:
+            with self._connect() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(_COUNT_HISTORY)
+                    row = cur.fetchone()
+                conn.commit()
+        except Exception as exc:
+            raise ApprovalStoreUnavailable(str(exc)) from exc
+        return int(row[0]) if row is not None else 0
+
     def is_ready(self) -> bool:
         try:
             with self._connect() as conn:
@@ -603,6 +697,27 @@ def lookup_approval(store: ApprovalStore, approval_id: str) -> dict[str, Any]:
     if record is None:
         raise ApprovalNotFound(approval_id)
     return serialize(_reconcile(store, record))
+
+
+def list_inbox(
+    store: ApprovalStore, history_limit: int = 10, history_offset: int = 0
+) -> dict[str, Any]:
+    """The approver's inbox envelope (SPEC-090 R-1).
+
+    The expiry sweep runs first so the queue is truthful — a past-TTL
+    pending is settled to expired before listing, never shown as live.
+    Pending is always-complete; history is the requested page with an
+    honest total (the SPEC-036 R-4 posture).
+    """
+    store.expire_stale_pending()
+    return {
+        "pending": [serialize(record) for record in store.list_pending()],
+        "history": [
+            serialize(record)
+            for record in store.list_history(history_limit, history_offset)
+        ],
+        "history_total": store.count_history(),
+    }
 
 
 def _approval_spec_for_rule(

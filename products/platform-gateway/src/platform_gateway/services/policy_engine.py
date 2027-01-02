@@ -60,6 +60,14 @@ ACTION_MODELS_LIST = "models:list"
 # designated approvers; the bundle grants it to the tier_2 decider roles
 # only, mirroring decided_by_roles by authoring.
 ACTION_APPROVALS_LIST = "approvals:list"
+# Policy-center approval inbox (SPEC-090 R-3/R-4): a distinct resource from
+# the SPEC-031 confirmation inbox above, so it gets its own honest
+# vocabulary. policy_approvals:list gates the inbox proxy; policy_approvals:
+# decide gates the decision proxy. The bundle grants both to the tier_2
+# decider roles; policy-center re-verifies the decider on every decide, so
+# these gateway grants are defense-in-depth, never a second authority.
+ACTION_POLICY_APPROVALS_LIST = "policy_approvals:list"
+ACTION_POLICY_APPROVALS_DECIDE = "policy_approvals:decide"
 # Operations document repository (SPEC-039 R-2): documents:create gates
 # create/publish/delete of one's own documents; documents:read gates
 # list/get. The agent layer enforces the visibility matrix server-side.
@@ -128,6 +136,8 @@ PROTECTED_ACTIONS = frozenset(
         ACTION_SECRETS_DELIVER,
         ACTION_MODELS_LIST,
         ACTION_APPROVALS_LIST,
+        ACTION_POLICY_APPROVALS_LIST,
+        ACTION_POLICY_APPROVALS_DECIDE,
         ACTION_DOCUMENTS_CREATE,
         ACTION_DOCUMENTS_READ,
         ACTION_SESSION_UPDATE,

@@ -355,6 +355,34 @@ rules:
     decision:
       outcome: allow
 
+  # policy_approvals:list / policy_approvals:decide serve the policy-center
+  # approval inbox (SPEC-090) — a distinct resource from the SPEC-031
+  # confirmation inbox above, so it gets its own honest vocabulary. Granted
+  # to the same roles that may actually decide: policy-center re-verifies
+  # the decider (decided_by_roles + self-approval) on every decide, so these
+  # gateway grants are defense-in-depth, never a second authority.
+  - id: allow-approvers-policy-approvals-list
+    domain: action_authz
+    description: Approvers and platform admins may list the policy-center approval inbox.
+    priority: 100
+    enabled: true
+    match:
+      roles_any: ["approver", "platform-admin"]
+      actions_any: ["policy_approvals:list"]
+    decision:
+      outcome: allow
+
+  - id: allow-approvers-policy-approvals-decide
+    domain: action_authz
+    description: Approvers and platform admins may decide policy-center approvals through the gateway proxy.
+    priority: 100
+    enabled: true
+    match:
+      roles_any: ["approver", "platform-admin"]
+      actions_any: ["policy_approvals:decide"]
+    decision:
+      outcome: allow
+
   # Operations document repository (SPEC-039 R-2): documents:create gates
   # create/publish/delete of one's own documents; documents:read gates list/get.
   # The agent layer enforces the visibility matrix (drafts owner-only, published
