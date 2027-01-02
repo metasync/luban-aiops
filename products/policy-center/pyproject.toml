@@ -1,6 +1,6 @@
 [project]
 name = "policy-center"
-version = "0.71.0"
+version = "0.72.0"
 description = "Central policy decision and approval hub for first-party MCP servers (SPEC-089)."
 requires-python = ">=3.11"
 dependencies = [
